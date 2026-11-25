@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.0.10</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>dev.fleetrelay</groupId>
+  <artifactId>fleetrelay-parent</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <name>FleetRelay (Java)</name>
+  <description>Java 25 / Spring Boot 4 implementation of FleetRelay behind the unchanged Go contracts.</description>
+
+  <modules>
+    <module>fleetrelay-contract</module>
+    <module>fleetrelay-core</module>
+    <module>fleetrelay-store</module>
+    <module>control-api</module>
+    <module>dispatcher</module>
+    <module>stream-gateway</module>
+    <module>device-sim</module>
+    <module>loadgen</module>
+    <module>wsprobe</module>
+    <module>benchmarks</module>
+    <module>jcstress-tests</module>
+  </modules>
+
+  <properties>
+    <java.version>25</java.version>
+    <maven.compiler.release>25</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+    <!--
+      grpc-java 1.86.0 is built against Netty 4.2 (4.2.17), which is the Netty line Boot 4.0.10 manages
+      (4.2.20). Spring gRPC 1.0.3's own BOM pins grpc 1.77.1, which is built against Netty 4.1; see ADR-020.
+    -->
+    <grpc.version>1.86.0</grpc.version>
+    <!-- protobuf-java and protoc must stay identical; 4.33.4 is the version Spring gRPC 1.0.3 is tested with. -->
+    <protobuf.version>4.33.4</protobuf.version>
+    <spring-grpc.version>1.0.3</spring-grpc.version>
+    <hdrhistogram.version>2.2.2</hdrhistogram.version>
+    <jmh.version>1.37</jmh.version>
+    <jcstress.version>0.16</jcstress.version>
+    <protobuf-maven-plugin.version>5.1.12</protobuf-maven-plugin.version>
+    <!-- Lettuce, Caffeine, PostgreSQL JDBC, HikariCP, Netty and Testcontainers 2.0.x are managed by Boot 4.0.10. -->
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>dev.fleetrelay</groupId>
+        <artifactId>fleetrelay-contract</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.fleetrelay</groupId>
+        <artifactId>fleetrelay-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.fleetrelay</groupId>
+        <artifactId>fleetrelay-store</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <!-- Imported before Spring gRPC's BOM so these versions win. -->
+      <dependency>
+        <groupId>io.grpc</groupId>
+        <artifactId>grpc-bom</artifactId>
+        <version>${grpc.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>com.google.protobuf</groupId>
+        <artifactId>protobuf-bom</artifactId>
+        <version>${protobuf.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.springframework.grpc</groupId>
+        <artifactId>spring-grpc-dependencies</artifactId>
+        <version>${spring-grpc.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.hdrhistogram</groupId>
+        <artifactId>HdrHistogram</artifactId>
+        <version>${hdrhistogram.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.openjdk.jmh</groupId>
+        <artifactId>jmh-core</artifactId>
+        <version>${jmh.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.openjdk.jmh</groupId>
+        <artifactId>jmh-generator-annprocess</artifactId>
+        <version>${jmh.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.openjdk.jcstress</groupId>
+        <artifactId>jcstress-core</artifactId>
+        <version>${jcstress.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>io.github.ascopes</groupId>
+          <artifactId>protobuf-maven-plugin</artifactId>
+          <version>${protobuf-maven-plugin.version}</version>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
+
+  <profiles>
+    <!--
+      Some distro Java 25 packages (e.g. Ubuntu's openjdk-25 runtime with jdk.compiler) ship without lib/ct.sym,
+      so javac rejects "release 25" even on JDK 25. Fall back to -source/-target 25 there; Temurin (Docker, CI)
+      keeps using release=25.
+    -->
+    <profile>
+      <id>no-ct-sym</id>
+      <activation>
+        <file>
+          <missing>${java.home}/lib/ct.sym</missing>
+        </file>
+      </activation>
+      <properties>
+        <maven.compiler.release></maven.compiler.release>
+        <maven.compiler.source>${java.version}</maven.compiler.source>
+        <maven.compiler.target>${java.version}</maven.compiler.target>
+      </properties>
+    </profile>
+    <!-- Phase-0 throwaway: gRPC bidi streaming + virtual threads in 256 MiB. Not part of the default reactor. -->
+    <profile>
+      <id>spike</id>
+      <modules>
+        <module>spike</module>
+      </modules>
+    </profile>
+  </profiles>
+</project>

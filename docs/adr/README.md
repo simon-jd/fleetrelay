@@ -23,6 +23,7 @@
 | [ADR-017](017-prototype-delivery-intents.md) | 原型 attempt + delivery intent 原子提交与稳定 ID 重发 | Accepted（仅原型范围）；ADR-014 生产 claim/permit 仍 Proposed |
 | [ADR-018](018-outbox-retry-isolation.md) | 原型 outbox 持久退避、超时隔离、指标及迁移 | Accepted（仅原型范围） |
 | [ADR-019](019-local-docker-recovery-and-bounded-dispatch.md) | Docker 故障证据、模拟器持久结果记录及有界 outbox 跟进发布 | Accepted（仅原型/模拟器范围） |
+| [ADR-020](020-java-port.md) | Java 25 / Spring Boot 4 实现线：契约不变、JdbcClient、Lettuce Streams、Spring gRPC、虚拟线程、256 MiB JVM 参数 | Accepted（java/ 实现线） |
 
 ## 新 ADR 模板
 

@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Phase-0 spike measurement: run fleetrelay-java-spike:dev under the lab container limits, drive it with the
+host-side LoadClient and record startup-to-readyz, RSS (docker stats), thread/pid count, JVM pools and OOM state.
+
+Usage (from the repo root):
+  java/scripts/spike-measure LABEL "JAVA_TOOL_OPTIONS value" [streams] [duration_s]
+An empty options string keeps the image's default JAVA_TOOL_OPTIONS.
+Writes docs/evidence/2026-11-25-java-spike/<LABEL>/ (host-state.txt, run.txt, container.log, client.log).
+The container is named frj-spike and is removed at the end. It runs without --rm so State.OOMKilled can still
+be inspected if the JVM dies; cleanup is explicit (docker rm -f).
+"""
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+EVIDENCE = os.path.join(ROOT, 'docs', 'evidence', '2026-11-25-java-spike')
+IMAGE = 'fleetrelay-java-spike:dev'
+NAME = 'frj-spike'
+JAR = os.path.join(ROOT, 'java', 'spike', 'target', 'spike-0.1.0-SNAPSHOT.jar')
+
+
+def sh(*cmd, check=False):
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise SystemExit(f'{cmd} failed: {p.stderr}')
+    return p.stdout.strip()
+
+
+def get(url, timeout=2):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.status, r.read().decode()
+
+
+def docker_stats():
+    out = sh('docker', 'stats', '--no-stream', '--format', '{{json .}}', NAME)
+    return json.loads(out) if out else {}
+
+
+def main():
+    label = sys.argv[1]
+    opts = sys.argv[2] if len(sys.argv) > 2 else ''
+    streams = sys.argv[3] if len(sys.argv) > 3 else '200'
+    duration = sys.argv[4] if len(sys.argv) > 4 else '180'
+    out_dir = os.path.join(EVIDENCE, label)
+    os.makedirs(out_dir, exist_ok=True)
+    log = open(os.path.join(out_dir, 'run.txt'), 'w')
+
+    def say(*a):
+        line = ' '.join(str(x) for x in a)
+        print(line)
+        log.write(line + '\n')
+        log.flush()
+
+    with open(os.path.join(out_dir, 'host-state.txt'), 'w') as f:
+        f.write(sh(os.path.join(ROOT, 'java', 'scripts', 'host-state'), f'java-spike-{label}') + '\n')
+
+    sh('docker', 'rm', '-f', NAME)
+    run = ['docker', 'run', '-d', '--name', NAME, '--cpus', '1', '--memory', '256m', '--pids-limit', '128',
+           '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+           '-p', '127.0.0.1::8081', '-p', '127.0.0.1::9090']
+    if opts:
+        run += ['-e', f'JAVA_TOOL_OPTIONS={opts}']
+    run.append(IMAGE)
+    say('label:', label)
+    say('image:', IMAGE, sh('docker', 'image', 'inspect', '--format', '{{.Id}}', IMAGE))
+    say('docker_run:', ' '.join(run))
+    say('java_tool_options:', opts or '(image default)')
+    t0 = time.monotonic()
+    sh(*run, check=True)
+    http = sh('docker', 'port', NAME, '8081/tcp').splitlines()[0].rsplit(':', 1)[1]
+    grpc = sh('docker', 'port', NAME, '9090/tcp').splitlines()[0].rsplit(':', 1)[1]
+    base = f'http://127.0.0.1:{http}'
+    ready_ms = None
+    while time.monotonic() - t0 < 60:
+        try:
+            if get(base + '/readyz', 0.5)[0] == 200:
+                ready_ms = int((time.monotonic() - t0) * 1000)
+                break
+        except Exception:
+            pass
+        time.sleep(0.05)
+    say('startup_to_readyz_ms (docker run -> first 200, includes container start):', ready_ms)
+    if ready_ms is None:
+        say('NOT READY; logs follow')
+        say(sh('docker', 'logs', NAME))
+        sh('docker', 'rm', '-f', NAME)
+        sys.exit(1)
+
+    def sample(tag):
+        s = docker_stats()
+        try:
+            j = json.loads(get(base + '/spike/stats', 5)[1])
+        except Exception as e:
+            j = {'error': str(e)}
+        say(f'sample {tag}: docker mem={s.get("MemUsage")} cpu={s.get("CPUPerc")} pids={s.get("PIDs")}')
+        say(f'sample {tag}: jvm', json.dumps(j, sort_keys=False))
+        return s, j
+
+    time.sleep(3)
+    started = [l for l in subprocess.run(['docker', 'logs', NAME], capture_output=True, text=True).stdout.splitlines()
+               if 'Started SpikeApplication' in l]
+    say('spring_started_line:', started[0].split(': ', 1)[-1] if started else '?')
+    sample('idle')
+    client_cmd = ['java', '-Dloader.main=dev.fleetrelay.spike.client.LoadClient', '-cp', JAR,
+                  'org.springframework.boot.loader.launch.PropertiesLauncher', '--target', f'127.0.0.1:{grpc}',
+                  '--streams', streams, '--duration-s', duration, '--report-s', '15']
+    say('client:', ' '.join(client_cmd))
+    with open(os.path.join(out_dir, 'client.log'), 'w') as clog:
+        client = subprocess.Popen(client_cmd, stdout=clog, stderr=subprocess.STDOUT)
+        peak_kib = 0
+        n = 0
+        while client.poll() is None:
+            time.sleep(15)
+            if client.poll() is not None:
+                break
+            n += 1
+            s, _ = sample(f'load+{n * 15}s')
+            used = s.get('MemUsage', '0MiB').split('/')[0].strip()
+            kib = float(used[:-3]) * (1024 if used.endswith('MiB') else 1048576 if used.endswith('GiB') else 1)
+            peak_kib = max(peak_kib, kib)
+        say('client_exit_code:', client.returncode)
+    sample('after-load')
+    say('peak_sampled_docker_mem_mib:', round(peak_kib / 1024, 1))
+    state = json.loads(sh('docker', 'inspect', '--format', '{{json .State}}', NAME))
+    say('state:', json.dumps({k: state.get(k) for k in ('Status', 'Running', 'OOMKilled', 'ExitCode', 'Error')}))
+    with open(os.path.join(out_dir, 'client.log')) as f:
+        summary = [l for l in f if l.startswith('summary')]
+    say('client_summary:', summary[-1].strip() if summary else '?')
+    with open(os.path.join(out_dir, 'container.log'), 'w') as f:
+        p = subprocess.run(['docker', 'logs', NAME], capture_output=True, text=True)
+        f.write(p.stdout + p.stderr)
+    sh('docker', 'rm', '-f', NAME)
+    say('container_removed:', NAME)
+
+
+if __name__ == '__main__':
+    main()

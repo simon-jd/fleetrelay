@@ -1,0 +1,45 @@
+# Java counterpart of go-service.Dockerfile. Build context: repository root.
+#   docker build -f deploy/docker/java-service.Dockerfile --build-arg SERVICE=stream-gateway -t fleetrelay-java-stream-gateway:dev .
+# SERVICE is a Maven module under java/ that produces a Spring Boot executable jar. MAVEN_ARGS adds flags, e.g.
+# "-Pspike" for the phase-0 spike module, which is outside the default reactor.
+#
+# Runtime contract (matches tests/docker/compose.yml): read-only root fs, only /tmp writable (tmpfs), all caps
+# dropped, no-new-privileges, 1 CPU / 256 MiB / 128 pids, healthcheck `wget -q -O /dev/null http://127.0.0.1:PORT/readyz`.
+ARG JAVA_VERSION=25
+
+FROM eclipse-temurin:${JAVA_VERSION}-jdk AS build
+ARG SERVICE
+ARG MAVEN_ARGS=""
+WORKDIR /src
+COPY api/ api/
+COPY java/ java/
+# The cache mount keeps ~/.m2 (wrapper distribution + dependencies) across builds; it is not part of any layer.
+RUN --mount=type=cache,target=/root/.m2 \
+    test -n "${SERVICE}" \
+ && chmod +x java/mvnw \
+ && java/mvnw -f java/pom.xml -B -q ${MAVEN_ARGS} -pl "${SERVICE}" -am package -DskipTests \
+ && cp "java/${SERVICE}/target/${SERVICE}-"*.jar /src/app.jar \
+ && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
+
+FROM eclipse-temurin:${JAVA_VERSION}-jre
+# uid 100 / gid 101 is what the Go images (alpine adduser -S) use, so the device-sim journal volume
+# (/var/lib/fleetrelay) stays writable when a lab run swaps a Go image for a Java one.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends wget \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 101 fleetrelay \
+ && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay \
+ && mkdir -p /var/lib/fleetrelay /app \
+ && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+WORKDIR /app
+# Least to most frequently changing, so a code change only rebuilds the last layer.
+COPY --from=build /src/extracted/dependencies/ ./
+COPY --from=build /src/extracted/spring-boot-loader/ ./
+COPY --from=build /src/extracted/snapshot-dependencies/ ./
+COPY --from=build /src/extracted/application/ ./
+# JVM sizing for a 256 MiB / 1 CPU container; measured in docs/evidence/2026-11-25-java-spike (ADR-020).
+# Override per service with JAVA_TOOL_OPTIONS at run time. -Djava.io.tmpdir keeps Tomcat/Netty scratch files on /tmp.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dio.netty.native.workdir=/tmp"
+USER 100:101
+# Netty loads its epoll transport via System.loadLibrary; allow it explicitly instead of warning on every start.
+ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-jar", "/app/app.jar"]
