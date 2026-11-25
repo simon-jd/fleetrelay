@@ -1,0 +1,125 @@
+sh scripts/test-integration.sh
+ Network frj-integration_default Creating 
+ Network frj-integration_default Created 
+ Container frj-integration-postgres-1 Creating 
+ Container frj-integration-redis-1 Creating 
+ Container frj-integration-postgres-1 Created 
+ Container frj-integration-redis-1 Created 
+ Container frj-integration-redis-1 Starting 
+ Container frj-integration-postgres-1 Starting 
+ Container frj-integration-postgres-1 Started 
+ Container frj-integration-redis-1 Started 
+ Container frj-integration-postgres-1 Waiting 
+ Container frj-integration-redis-1 Waiting 
+ Container frj-integration-redis-1 Healthy 
+ Container frj-integration-postgres-1 Healthy 
+BEGIN
+CREATE SCHEMA
+SET
+SET
+ pg_advisory_xact_lock 
+-----------------------
+ 
+(1 row)
+
+CREATE EXTENSION
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE INDEX
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+INSERT 0 1
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE INDEX
+ALTER TABLE
+UPDATE 0
+CREATE INDEX
+INSERT 0 1
+SET
+ pg_advisory_xact_lock 
+-----------------------
+ 
+(1 row)
+
+DO
+DROP INDEX
+ALTER TABLE
+DO
+SET
+ pg_advisory_xact_lock 
+-----------------------
+ 
+(1 row)
+
+ALTER TABLE
+UPDATE 1
+CREATE INDEX
+DO
+ROLLBACK
+PASS: fresh bootstrap, repeat bootstrap, rollback and existing-row upgrade
+=== RUN   TestAttemptAndDeliveryCommitTogether
+--- PASS: TestAttemptAndDeliveryCommitTogether (0.08s)
+=== RUN   TestUnpublishedAttemptSurvivesReopenWithoutBudgetConsumption
+--- PASS: TestUnpublishedAttemptSurvivesReopenWithoutBudgetConsumption (0.12s)
+=== RUN   TestConcurrentAttemptCreatorsHaveOneDurableIntent
+--- PASS: TestConcurrentAttemptCreatorsHaveOneDurableIntent (0.17s)
+=== RUN   TestDeliveryFencesAndExpiry
+=== RUN   TestDeliveryFencesAndExpiry/session_replacement
+=== RUN   TestDeliveryFencesAndExpiry/lease_release
+=== RUN   TestDeliveryFencesAndExpiry/command_expiry
+=== RUN   TestDeliveryFencesAndExpiry/terminal_ack
+--- PASS: TestDeliveryFencesAndExpiry (0.38s)
+    --- PASS: TestDeliveryFencesAndExpiry/session_replacement (0.10s)
+    --- PASS: TestDeliveryFencesAndExpiry/lease_release (0.08s)
+    --- PASS: TestDeliveryFencesAndExpiry/command_expiry (0.10s)
+    --- PASS: TestDeliveryFencesAndExpiry/terminal_ack (0.09s)
+=== RUN   TestOutboxRetrySurvivesReopenAndRejectsStaleFailure
+--- PASS: TestOutboxRetrySurvivesReopenAndRejectsStaleFailure (0.09s)
+=== RUN   TestOutboxRetryMigrationPreservesExistingRows
+--- PASS: TestOutboxRetryMigrationPreservesExistingRows (0.06s)
+=== RUN   TestOutboxDeferralCancellationAndBounds
+--- PASS: TestOutboxDeferralCancellationAndBounds (0.06s)
+PASS
+ok  	github.com/fleetrelay/fleetrelay/internal/control/postgres	1.981s
+=== RUN   TestRedisPublicationFailureReusesDurableDelivery
+=== RUN   TestRedisPublicationFailureReusesDurableDelivery/before_xadd
+=== RUN   TestRedisPublicationFailureReusesDurableDelivery/after_xadd_lost_reply
+--- PASS: TestRedisPublicationFailureReusesDurableDelivery (0.26s)
+    --- PASS: TestRedisPublicationFailureReusesDurableDelivery/before_xadd (0.14s)
+    --- PASS: TestRedisPublicationFailureReusesDurableDelivery/after_xadd_lost_reply (0.13s)
+=== RUN   TestConfirmationFailureDefersSameDelivery
+--- PASS: TestConfirmationFailureDefersSameDelivery (0.12s)
+=== RUN   TestOutboxMetricsIncludeDelayedRowsAndFailClosed
+--- PASS: TestOutboxMetricsIncludeDelayedRowsAndFailClosed (0.07s)
+=== RUN   TestOutboxItemTimeoutDoesNotCancelNextRow
+--- PASS: TestOutboxItemTimeoutDoesNotCancelNextRow (2.08s)
+=== RUN   TestOutboxBatchPublishesNewCommittedIntentWithoutAnotherTick
+--- PASS: TestOutboxBatchPublishesNewCommittedIntentWithoutAnotherTick (0.11s)
+=== RUN   TestOutboxBatchMakesProgressPastPoisonRows
+    outbox_progress_integration_test.go:123: 64 malformed delivery envelopes retained; healthy event published within 3 polling batches
+--- PASS: TestOutboxBatchMakesProgressPastPoisonRows (0.13s)
+=== RUN   TestPublicationBackoffBounds
+--- PASS: TestPublicationBackoffBounds (0.00s)
+PASS
+ok  	github.com/fleetrelay/fleetrelay/cmd/dispatcher	3.795s
+=== RUN   TestRealServicesDeliverCommandToSimulator
+    runtime_test.go:184: REST -> PostgreSQL intent -> Redis Stream -> Gateway -> gRPC simulator -> ACK: SUCCEEDED; duplicate same command; attempts=1 intents=1
+--- PASS: TestRealServicesDeliverCommandToSimulator (3.75s)
+PASS
+ok  	github.com/fleetrelay/fleetrelay/tests/integration	4.763s
+ Container frj-integration-postgres-1 Stopping 
+ Container frj-integration-redis-1 Stopping 
+ Container frj-integration-postgres-1 Stopped 
+ Container frj-integration-postgres-1 Removing 
+ Container frj-integration-postgres-1 Removed 
+ Container frj-integration-redis-1 Stopped 
+ Container frj-integration-redis-1 Removing 
+ Container frj-integration-redis-1 Removed 
+ Network frj-integration_default Removing 
+ Network frj-integration_default Removed 
+make test-integration: ok

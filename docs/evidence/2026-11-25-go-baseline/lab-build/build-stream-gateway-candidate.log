@@ -1,0 +1,102 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from go-service.Dockerfile
+#1 transferring dockerfile: 767B done
+#1 DONE 0.1s
+
+#2 [internal] load metadata for docker.io/library/golang:1.26.8-alpine
+#2 DONE 0.6s
+
+#3 [internal] load metadata for docker.io/library/alpine:3.22
+#3 DONE 1.1s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 166B done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 DONE 0.0s
+
+#6 [build 1/7] FROM docker.io/library/golang:1.26.8-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c
+#6 resolve docker.io/library/golang:1.26.8-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c 0.0s done
+#6 DONE 0.0s
+
+#7 [stage-1 1/3] FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+#7 resolve docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f 0.0s done
+#7 DONE 0.0s
+
+#7 [stage-1 1/3] FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+#7 ...
+
+#8 [build 2/7] WORKDIR /src
+#8 CACHED
+
+#5 [internal] load build context
+#5 transferring context: 652.73kB done
+#5 DONE 0.0s
+
+#7 [stage-1 1/3] FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+#7 sha256:710f3da1112f360bed5d2908205aeee86b9d04ecd471354cf7049a2f0bdb5c72 0B / 3.79MB 0.2s
+#7 sha256:710f3da1112f360bed5d2908205aeee86b9d04ecd471354cf7049a2f0bdb5c72 3.79MB / 3.79MB 0.3s done
+#7 extracting sha256:710f3da1112f360bed5d2908205aeee86b9d04ecd471354cf7049a2f0bdb5c72 0.1s done
+#7 DONE 0.4s
+
+#9 [stage-1 2/3] RUN apk add --no-cache ca-certificates tzdata wget && addgroup -S fleetrelay && adduser -S -G fleetrelay fleetrelay     && mkdir -p /var/lib/fleetrelay && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#9 0.142 fetch https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/APKINDEX.tar.gz
+#9 0.354 fetch https://dl-cdn.alpinelinux.org/alpine/v3.22/community/x86_64/APKINDEX.tar.gz
+#9 0.576 (1/6) Installing ca-certificates (20261020-r0)
+#9 0.606 (2/6) Installing tzdata (2026f-r0)
+#9 ...
+
+#10 [build 3/7] RUN apk add --no-cache ca-certificates git
+#10 0.676 ( 1/12) Installing brotli-libs (1.2.1-r0)
+#10 0.717 ( 2/12) Installing c-ares (1.34.9-r0)
+#10 0.737 ( 3/12) Installing libunistring (1.4.2-r0)
+#10 0.795 ( 4/12) Installing libidn2 (2.3.8-r0)
+#10 0.827 ( 5/12) Installing nghttp2-libs (1.70.0-r0)
+#10 0.861 ( 6/12) Installing libpsl (0.21.5-r3)
+#10 0.895 ( 7/12) Installing zstd-libs (1.6.0-r1)
+#10 0.929 ( 8/12) Installing libcurl (8.23.0-r0)
+#10 0.958 ( 9/12) Installing libexpat (2.11.0-r0)
+#10 1.004 (10/12) Installing pcre2 (10.49-r0)
+#10 1.035 (11/12) Installing git (2.54.1-r0)
+#10 1.162 (12/12) Installing git-init-template (2.54.1-r0)
+#10 1.185 Executing busybox-1.37.0-r31.trigger
+#10 1.189 OK: 20.6 MiB in 29 packages
+#10 DONE 1.2s
+
+#11 [build 4/7] COPY go.mod go.sum ./
+#11 DONE 0.0s
+
+#9 [stage-1 2/3] RUN apk add --no-cache ca-certificates tzdata wget && addgroup -S fleetrelay && adduser -S -G fleetrelay fleetrelay     && mkdir -p /var/lib/fleetrelay && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#9 0.728 (3/6) Installing libunistring (1.3-r0)
+#9 0.755 (4/6) Installing libidn2 (2.3.7-r0)
+#9 0.767 (5/6) Installing pcre2 (10.46-r1)
+#9 0.790 (6/6) Installing wget (1.25.0-r1)
+#9 0.809 Executing busybox-1.37.0-r20.trigger
+#9 0.813 Executing ca-certificates-20261020-r0.trigger
+#9 0.834 OK: 11 MiB in 22 packages
+#9 DONE 0.9s
+
+#12 [build 5/7] RUN go mod download
+#12 DONE 2.4s
+
+#13 [build 6/7] COPY . .
+#13 DONE 0.1s
+
+#14 [build 7/7] RUN test -n "stream-gateway" && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/service "./cmd/stream-gateway"
+#14 DONE 8.5s
+
+#15 [stage-1 3/3] COPY --from=build /out/service /usr/local/bin/fleetrelay
+#15 DONE 0.0s
+
+#16 exporting to image
+#16 exporting layers
+#16 exporting layers 0.6s done
+#16 exporting manifest sha256:e44f3b96d48243c8969318be6d1c863103223747ee2fe3972dcb34921c4e75d4 0.0s done
+#16 exporting config sha256:652bbaddbe7b60a3bae6c96f45e8b78f9d796b1a3dba5a80d937b82544c14728 0.0s done
+#16 exporting attestation manifest sha256:e13b129b571a15b09804f0ab33db2b87f60e8d96a0972bb64a7279761dcb23fe 0.0s done
+#16 exporting manifest list sha256:c277704247abbd4c66e238a21dfcb98ac52690477edc64054b1c3172ff5e29c0 0.0s done
+#16 naming to docker.io/library/fleetrelay-lab-stream-gateway:candidate done
+#16 unpacking to docker.io/library/fleetrelay-lab-stream-gateway:candidate 0.1s done
+#16 DONE 0.8s
