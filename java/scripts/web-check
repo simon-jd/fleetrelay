@@ -1,0 +1,13 @@
+#!/bin/sh
+# Console checks without rewriting web/package-lock.json.
+# `npm ci` (Makefile web-check) refuses the committed lockfile under npm 11 because optional
+# @esbuild/* platform entries are missing; this installs from package.json instead and leaves the
+# lockfile untouched, then runs the same lint, test and build steps.
+set -eu
+cd "$(dirname "$0")/../../web"
+echo "node $(node --version) npm $(npm --version)"
+npm install --no-audit --no-fund --package-lock=false
+npm run lint
+npm test
+npm run build
+echo "web-check: ok"

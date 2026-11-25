@@ -27,6 +27,27 @@ COMPOSE = ['docker', 'compose', '-p', 'fleetrelay-evidence-lab', '-f', str(ROOT 
 TOKEN = 'lab-operator-only'
 DEVICE_IDS = [f'lab-device-{n}' for n in range(1, 5)]
 ENV = dict(os.environ, LAB_TAG='candidate', DISPATCHER_IMAGE='fleetrelay-lab-dispatcher:candidate')
+# Image sets: the Go images keep their original names; the Java port builds fleetrelay-java-<service>:<variant>.
+IMAGE_PREFIX = {'go': 'fleetrelay-lab-', 'java': 'fleetrelay-java-'}
+IMAGE_VARS = {'control-api': ('CONTROL_API_IMAGE', 'control-api'), 'gateway-a': ('GATEWAY_A_IMAGE', 'stream-gateway'),
+              'gateway-b': ('GATEWAY_B_IMAGE', 'stream-gateway'), 'dispatcher': ('DISPATCHER_IMAGE', 'dispatcher'),
+              'device-sim': ('DEVICE_SIM_IMAGE', 'device-sim')}
+DISPATCHER_PREFIX = IMAGE_PREFIX['go']
+
+
+def select_images(image_set, overrides):
+    """Choose the image set per lab service; only image names change, never the test logic."""
+    global DISPATCHER_PREFIX
+    chosen = {service: image_set for service in IMAGE_VARS}
+    for item in overrides:
+        service, _, value = item.partition('=')
+        if service not in IMAGE_VARS or value not in IMAGE_PREFIX:
+            raise SystemExit(f'--service expects one of {sorted(IMAGE_VARS)}=go|java, got {item!r}')
+        chosen[service] = value
+    for service, (var, image) in IMAGE_VARS.items():
+        ENV[var] = IMAGE_PREFIX[chosen[service]] + image + ':candidate'
+    DISPATCHER_PREFIX = IMAGE_PREFIX[chosen['dispatcher']]
+    return {service: ENV[var] for service, (var, _) in IMAGE_VARS.items()}
 
 
 def shell(cmd, binary=False, **kwargs):
@@ -277,7 +298,7 @@ def performance(out, api):
     for pair in range(5):
         order = ['baseline','candidate'] if pair%2 == 0 else ['candidate','baseline']
         for variant in order:
-            ENV['DISPATCHER_IMAGE']='fleetrelay-lab-dispatcher:'+variant
+            ENV['DISPATCHER_IMAGE']=DISPATCHER_PREFIX+'dispatcher:'+variant
             compose('up','-d','--no-deps','--force-recreate','--wait','dispatcher')
             eventually('devices before load', lambda: online(api))
             workload(api,4)  # Excluded warm-up: four commands per simulated device.
@@ -288,7 +309,7 @@ def performance(out, api):
             results.append(result)
             (out/'performance.json').write_text(json.dumps(results,indent=2)+'\n')
             print('RESULT',pair+1,variant,'p95_ms',round(result['p95_seconds']*1000,2),'commands_s',round(result['throughput_commands_per_second'],2),flush=True)
-    ENV['DISPATCHER_IMAGE']='fleetrelay-lab-dispatcher:candidate'
+    ENV['DISPATCHER_IMAGE']=DISPATCHER_PREFIX+'dispatcher:candidate'
     compose('up','-d','--no-deps','--force-recreate','--wait','dispatcher')
     medians={v:statistics.median([r['p95_seconds'] for r in results if r['variant']==v]) for v in ['baseline','candidate']}
     report={'mode':'local_docker_simulated_device_closed_loop','pairs':5,'concurrent_devices':4,'commands_per_device_per_run':25,'measured_commands_per_variant':500,'warmup_commands_per_device_per_run':4,'client_poll_interval_seconds':.02,'adapter_delay_ms':25,'lease_fixture':'Lease deadlines extended to one hour with SQL before each workload; command creation and result observation use REST.','p95_method':'Nearest-rank p95 per 100-command run; report median across five runs per variant.','median_run_p95_seconds':medians,'p95_reduction_percent':(medians['baseline']-medians['candidate'])/medians['baseline']*100,'formula':'(baseline median run p95 - candidate median run p95) / baseline median run p95 * 100','all_measured_commands_succeeded':all(r['requests']==100 and r['failures']==0 for r in results),'comparison_scope':'Only Dispatcher image changes; other services use the same candidate images, durable simulator journals and resource limits. Same local database grows across alternating AB/BA runs. No dedicated CPU isolation; not open-loop capacity, physical-device latency or production SLO.'}
@@ -300,7 +321,14 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,default=Path('/tmp/fleetrelay-docker-lab'))
     parser.add_argument('--phase',choices=['all','reliability','performance'],default='all')
+    parser.add_argument('--image-set',choices=sorted(IMAGE_PREFIX),default='go',help='default image set for every application service')
+    parser.add_argument('--service',action='append',default=[],metavar='SERVICE=SET',help='per-service override, e.g. gateway-b=java or device-sim=go; repeatable')
+    parser.add_argument('--project',default='fleetrelay-evidence-lab',help='disposable compose project name (fleetrelay-evidence-lab or frj-*)')
     args=parser.parse_args();out=args.output;out.mkdir(parents=True,exist_ok=True)
+    if args.project!='fleetrelay-evidence-lab' and not args.project.startswith('frj-'):parser.error('--project must be fleetrelay-evidence-lab or start with frj-')
+    COMPOSE[COMPOSE.index('-p')+1]=args.project
+    images=select_images(args.image_set,args.service)
+    (out/(args.phase+'-images.json')).write_text(json.dumps({'project':args.project,'image_set':args.image_set,'overrides':args.service,'images':images},indent=2)+'\n')
     try:
         compose('up','-d','--wait')
         api,prom=endpoint('control-api',8080),endpoint('prometheus',9090)

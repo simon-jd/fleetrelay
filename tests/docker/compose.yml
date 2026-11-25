@@ -55,7 +55,7 @@ services:
       postgres: {condition: service_healthy}
   control-api:
     <<: *app
-    image: fleetrelay-lab-control-api:${LAB_TAG:-candidate}
+    image: ${CONTROL_API_IMAGE:-fleetrelay-lab-control-api:${LAB_TAG:-candidate}}
     environment:
       <<: *env
       HTTP_ADDR: :8080
@@ -70,7 +70,7 @@ services:
       retries: 30
   gateway-a: &gateway
     <<: *app
-    image: fleetrelay-lab-stream-gateway:${LAB_TAG:-candidate}
+    image: ${GATEWAY_A_IMAGE:-fleetrelay-lab-stream-gateway:${LAB_TAG:-candidate}}
     environment: &gateway-env
       <<: *env
       GATEWAY_ID: gateway-a
@@ -86,6 +86,7 @@ services:
       retries: 30
   gateway-b:
     <<: *gateway
+    image: ${GATEWAY_B_IMAGE:-fleetrelay-lab-stream-gateway:${LAB_TAG:-candidate}}
     environment:
       <<: *gateway-env
       GATEWAY_ID: gateway-b
@@ -105,7 +106,7 @@ services:
       retries: 30
   device-1: &device
     <<: *app
-    image: fleetrelay-lab-device-sim:${LAB_TAG:-candidate}
+    image: ${DEVICE_SIM_IMAGE:-fleetrelay-lab-device-sim:${LAB_TAG:-candidate}}
     environment: &device-env
       DEVICE_ID: lab-device-1
       GATEWAY_GRPC_ADDR: gateway-a:9090,gateway-b:9090

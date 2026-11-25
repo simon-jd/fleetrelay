@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Print the measurement context: time, git SHA, machine, versions, load and container stats.
+
+Containers that do not belong to FleetRelay (compose projects fleetrelay-* / frj-*) are shared-host
+neighbours; their names are replaced with a stable placeholder so the public evidence does not list
+unrelated workloads, but their CPU and memory use is kept so interference stays visible.
+Usage: java/scripts/host-state [label]
+"""
+import datetime as dt
+import json
+import os
+import platform
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
+    except Exception as exc:  # tool missing is recorded, not fatal
+        return f'unavailable: {exc}'
+
+
+def mine(name):
+    return name.startswith(('fleetrelay', 'frj-'))
+
+
+def main():
+    label = sys.argv[1] if len(sys.argv) > 1 else ''
+    print('label:', label)
+    print('utc:', dt.datetime.now(dt.timezone.utc).isoformat())
+    print('git_sha:', run('git', '-C', ROOT, 'rev-parse', 'HEAD'))
+    print('git_dirty_files:', len([l for l in run('git', '-C', ROOT, 'status', '--porcelain').splitlines() if l]))
+    # The real hostname embeds a local account name; publish a fixed machine label instead.
+    print('machine:', os.environ.get('FLEETRELAY_HOST_LABEL', 'home-ubuntu'), platform.machine(), 'nproc', os.cpu_count())
+    print('kernel:', platform.release())
+    with open('/proc/meminfo') as f:
+        mem = {k: v.strip() for k, v in (line.split(':', 1) for line in f)}
+    print('mem_total:', mem.get('MemTotal'), 'mem_available:', mem.get('MemAvailable'))
+    with open('/proc/cpuinfo') as f:
+        model = next((l.split(':', 1)[1].strip() for l in f if l.startswith('model name')), '?')
+    print('cpu_model:', model)
+    print('uptime:', run('uptime'))
+    print('docker:', run('docker', 'version', '--format', '{{.Server.Version}}'))
+    print('java:', run('java', '-version') or subprocess.run(['java', '-version'], capture_output=True, text=True).stderr.splitlines()[0])
+    print('go:', run('go', 'version'))
+    print('mvn:', (run('mvn', '-v').splitlines() or ['?'])[0])
+    print('python:', platform.python_version())
+    rows = []
+    for line in run('docker', 'stats', '--no-stream', '--format', '{{json .}}').splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            pass
+    others, cpu_other = 0, 0.0
+    print('docker_stats_no_stream:')
+    for r in sorted(rows, key=lambda r: r.get('Name', '')):
+        name = r.get('Name', '')
+        cpu = float(r.get('CPUPerc', '0%').rstrip('%') or 0)
+        if not mine(name):
+            others += 1
+            cpu_other += cpu
+            name = f'neighbour-{others}'
+        print(f"  {name} cpu={r.get('CPUPerc')} mem={r.get('MemUsage')} pids={r.get('PIDs')}")
+    print(f'neighbour_containers: {others} neighbour_cpu_percent_sum: {cpu_other:.1f}')
+
+
+if __name__ == '__main__':
+    main()
