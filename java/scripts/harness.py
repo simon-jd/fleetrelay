@@ -101,6 +101,23 @@ def _signal_tree(pid, sig):
         pass
 
 
+def terminate_on_signals():
+    """Turn SIGTERM and SIGHUP into SystemExit(128 + signum) so finally blocks still remove frj-<label>-*
+    and stop child process groups when a runner or a terminal stops the script."""
+    def _exit(signum, frame):
+        raise SystemExit(128 + signum)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _exit)
+
+
+def kill_group(pgid, sig):
+    """Signal a process group whose leader we started with start_new_session; never falls back to a bare pid."""
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def stop_pid(pid, grace=10.0):
     """SIGTERM the process group, then SIGKILL if it is still alive after grace seconds."""
     pid = int(pid)

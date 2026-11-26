@@ -124,14 +124,22 @@ def run_go_test(root, bin_dir, dsn, redis_addr, log_path, timeout_s=240):
             command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
         try:
-            proc.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            harness._signal_tree(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=20)
+            try:
+                proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                harness.kill_group(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=20)
+        finally:
+            # Also on SystemExit from harness.terminate_on_signals: the go test, its test binary and the services
+            # it spawned share this process group, which outlives this script otherwise.
+            harness.kill_group(proc.pid, signal.SIGTERM)
+            harness.kill_group(proc.pid, signal.SIGKILL)
+            if proc.returncode is None:
+                try:
+                    proc.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    pass
         code = proc.returncode if proc.returncode is not None else 1
-        pid = proc.pid
-    harness._signal_tree(pid, signal.SIGTERM)
-    harness._signal_tree(pid, signal.SIGKILL)
     return code
 
 
@@ -184,4 +192,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    harness.terminate_on_signals()
     sys.exit(main())

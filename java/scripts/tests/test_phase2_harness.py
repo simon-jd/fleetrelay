@@ -157,26 +157,83 @@ class GoldenTest(unittest.TestCase):
             self.assertEqual(check_go.compare_discovered(root), 1)
 
 
+JCSTRESS_PREFLIGHT = "\n".join([
+    "----- [OK] Trying to set global affinity with taskset",
+    "----- [OK] Checking for C2 availability",
+    "    Test selection: \"dev.fleetrelay.jcstress.selftest.ForbiddenSanity.*\"",
+])
+
+
+def jcstress_log(status, name, rows, summary, tail=""):
+    """A jcstress 0.16 -v log shaped like the real output (build/jcstress/*/stdout.txt)."""
+    pad = "." * max(0, 15 - len(status) - 3)
+    block = "\n".join([
+        f"{pad} [{status}] {name}",
+        "  (fork: #1, JVM args: [])",
+        "  RESULT      SAMPLES     FREQ      EXPECT  DESCRIPTION",
+        *rows,
+        "",
+    ])
+    return "\n".join([JCSTRESS_PREFLIGHT, block, block, "RUN RESULTS:", *summary, tail])
+
+
 class JcstressClassifyTest(unittest.TestCase):
-    def test_pass_forbidden_and_no_match(self):
-        self.assertEqual(jcstress.classify("SUCCESS\nACCEPTABLE the actor stored 1\n", 0), 0)
-        self.assertEqual(jcstress.classify("FORBIDDEN\nFAILED the actor always stores 1\n", 1), 1)
-        self.assertEqual(jcstress.classify("No matching tests.\n", 1), 2)
+    PASS = "dev.fleetrelay.jcstress.selftest.PassSanityStress"
+    FORBID = "dev.fleetrelay.jcstress.selftest.ForbiddenSanityStress"
+    PASSED_SUMMARY = ["  Interesting tests: No matches.", "  Failed tests: No matches.", "  Error tests: No matches."]
+
+    def test_pass_with_only_acceptable_outcomes(self):
+        log = jcstress_log("OK", self.PASS, ["       1  104,374,291  100.00%  Acceptable  the actor stored 1"],
+                           self.PASSED_SUMMARY)
+        self.assertEqual(jcstress.classify(log, 0), 0)
+
+    def test_declared_but_unobserved_forbidden_outcome_passes(self):
+        # Real tests declare FORBIDDEN outcomes; jcstress lists them with 0 samples when they did not happen.
+        log = jcstress_log("OK", "dev.fleetrelay.jcstress.probe.UnobservedForbiddenStress", [
+            "       0            0    0.00%   Forbidden  lost update, impossible here",
+            "       1  187,904,011  100.00%  Acceptable  stored",
+        ], self.PASSED_SUMMARY)
+        self.assertEqual(jcstress.classify(log, 0), 0)
+
+    def test_multi_value_result_column_with_unobserved_forbidden_passes(self):
+        log = jcstress_log("OK", self.PASS, [
+            "    0, 0            0    0.00%   Forbidden  both lost",
+            "    1, 1   55,123,456  100.00%  Acceptable  both seen",
+        ], self.PASSED_SUMMARY)
+        self.assertEqual(jcstress.classify(log, 0), 0)
+
+    def test_observed_forbidden_outcome_fails(self):
+        log = jcstress_log("FAILED", self.FORBID, [
+            "       0            0    0.00%  Acceptable  not produced",
+            "       1  103,114,771  100.00%   Forbidden  the actor always stores 1",
+        ], ["  Failed tests: 1 matching test results."],
+            tail=f"{self.FORBID} []: Observed forbidden state: 1 (the actor always stores 1)")
+        self.assertEqual(jcstress.classify(log, 1), 1)
+
+    def test_observed_forbidden_row_fails_even_if_status_and_exit_look_clean(self):
+        log = jcstress_log("OK", self.FORBID, [
+            "       1            3    0.00%   Forbidden  rare race",
+            "       0  103,114,771  100.00%  Acceptable  fine",
+        ], self.PASSED_SUMMARY)
+        self.assertEqual(jcstress.classify(log, 0), 1)
+
+    def test_non_ok_status_fails(self):
+        for status in ("FAILED", "ERROR", "TIMEOUT", "VM ERROR", "API MISMATCH"):
+            with self.subTest(status=status):
+                log = jcstress_log(status, self.PASS, [], ["  Error tests: 1 matching test results."])
+                self.assertEqual(jcstress.classify(log, 0), 1)
+
+    def test_nonzero_jcstress_exit_fails(self):
+        log = jcstress_log("OK", self.PASS, ["       1  104,374,291  100.00%  Acceptable  the actor stored 1"],
+                           self.PASSED_SUMMARY)
+        self.assertEqual(jcstress.classify(log, 1), 1)
+
+    def test_nothing_ran_is_a_harness_error(self):
+        self.assertEqual(jcstress.classify("FATAL: No matching tests.\n", 0), 2)
         self.assertEqual(jcstress.classify("", 1), 2)
-        self.assertEqual(jcstress.classify("ACCEPTABLE\n", 1), 1)
-        passed = "\n".join([
-            "[OK] dev.fleetrelay.jcstress.selftest.PassSanityStress",
-            "Failed tests: No matches.",
-            "0 failed, 0 soft errs, 0 hard errs",
-            "1  100.00%  Acceptable  the actor stored 1",
-        ])
-        self.assertEqual(jcstress.classify(passed, 0), 0)
-        forbidden = "\n".join([
-            "[FAILED] dev.fleetrelay.jcstress.selftest.ForbiddenSanityStress",
-            "1  100.00%   Forbidden  the actor always stores 1",
-            "Observed forbidden state: 1",
-        ])
-        self.assertEqual(jcstress.classify(forbidden, 1), 1)
+        # Environment probes print "[OK]" too; they are not test results.
+        self.assertEqual(jcstress.classify(JCSTRESS_PREFLIGHT + "\n", 0), 2)
+        self.assertEqual(jcstress.classify(JCSTRESS_PREFLIGHT + "\nException in thread \"main\"\n", 1), 2)
 
 
 class RuntimeMatrixTest(unittest.TestCase):
@@ -227,6 +284,71 @@ class RuntimeMatrixTest(unittest.TestCase):
         self.assertEqual(result["exit_code"], 2)
         self.assertEqual(result["combination"], "none")
         self.assertFalse(result["started"])
+
+    def test_interrupted_go_test_kills_its_whole_process_group(self):
+        # The go test runs in its own session, so nothing else stops it or the services it spawned when this
+        # script is interrupted (SIGTERM becomes SystemExit through harness.terminate_on_signals).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fake = root / "fakebin"
+            fake.mkdir()
+            child_file = root / "child.pid"
+            (fake / "go").write_text('#!/bin/sh\nsleep 300 &\necho $! > "$P21_CHILD_PID_FILE"\nwait\n')
+            (fake / "go").chmod(0o755)
+            saved_env = {key: os.environ.get(key) for key in ("PATH", "P21_CHILD_PID_FILE")}
+            os.environ["PATH"] = f"{fake}{os.pathsep}{os.environ['PATH']}"
+            os.environ["P21_CHILD_PID_FILE"] = str(child_file)
+
+            def interrupt(signum, frame):
+                raise SystemExit(128 + signal.SIGTERM)
+
+            previous = signal.signal(signal.SIGALRM, interrupt)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 1.5)
+                with self.assertRaises(SystemExit):
+                    matrix.run_go_test(root, root / "bin", "dsn", "127.0.0.1:1", root / "go-test.log", timeout_s=60)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, previous)
+                for key, value in saved_env.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+            child = int(child_file.read_text())
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and process_running(child):
+                time.sleep(0.05)
+            self.assertFalse(process_running(child), "a grandchild of the go test survived the interrupt")
+
+
+def process_running(pid):
+    """True while /proc shows the pid in a state other than zombie."""
+    try:
+        text = pathlib.Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return text[text.rfind(")") + 2:].split()[0] != "Z"
+
+
+class TerminateOnSignalsTest(unittest.TestCase):
+    def test_sigterm_runs_finally_blocks_and_exits_143(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = pathlib.Path(tmp) / "cleaned"
+            code = (
+                "import os, signal, sys, time\n"
+                f"sys.path.insert(0, {scriptload.SCRIPTS!r})\n"
+                "import harness\n"
+                "harness.terminate_on_signals()\n"
+                "try:\n"
+                "    os.kill(os.getpid(), signal.SIGTERM)\n"
+                "    time.sleep(30)\n"
+                "finally:\n"
+                f"    open({str(marker)!r}, 'w').write('cleanup ran')\n"
+            )
+            proc = subprocess.run([sys.executable, "-c", code], timeout=20)
+            self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+            self.assertEqual(marker.read_text(), "cleanup ran")
 
 
 class FrstackTest(unittest.TestCase):
