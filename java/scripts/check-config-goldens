@@ -1,0 +1,21 @@
+#!/bin/sh
+# Regenerates the fleetrelay-config differential table with Go and compares it to the fixture.
+# Run from the repository root. Exit 0 only when the bytes match.
+set -eu
+
+if [ ! -f java/fleetrelay-config/pom.xml ]; then
+  echo "check-config-goldens: run from the repository root" >&2
+  exit 2
+fi
+
+mkdir -p build/config-gen
+cp java/fleetrelay-config/src/test/resources/go-fixtures/config-gen.go.txt build/config-gen/main.go
+go run build/config-gen/main.go > build/config-gen/config-differential.txt
+
+fixture=java/fleetrelay-config/src/test/resources/go-fixtures/config-differential.txt
+if cmp -s "$fixture" build/config-gen/config-differential.txt; then
+  echo "config differential fixture matches Go"
+else
+  echo "config differential fixture differs from Go; see build/config-gen/config-differential.txt" >&2
+  exit 1
+fi
