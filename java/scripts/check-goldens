@@ -1,0 +1,25 @@
+#!/bin/sh
+# Regenerates the WP3 Go goldens into a temp directory and compares them to the committed fixtures.
+# Exit 0 only when every file matches byte for byte. Usage, from anywhere: java/scripts/check-goldens
+set -eu
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+src="$root/java/fleetrelay-core/src/test/resources/go-fixtures"
+work="$root/build/_wp3gen"
+rm -rf "$work"
+mkdir -p "$work"
+cp "$src/wp3gen.go.txt" "$work/main.go"
+
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+(cd "$work" && go run . "$out")
+
+fail=0
+for f in json-compact.json time-rfc3339.json json-decode.json; do
+  if ! cmp -s "$src/$f" "$out/$f"; then
+    echo "golden mismatch: $f" >&2
+    diff -u "$src/$f" "$out/$f" | head -n 80 >&2 || true
+    fail=1
+  fi
+done
+exit "$fail"

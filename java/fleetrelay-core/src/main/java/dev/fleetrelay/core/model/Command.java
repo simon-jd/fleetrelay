@@ -3,8 +3,10 @@ package dev.fleetrelay.core.model;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import dev.fleetrelay.core.json.EmptyJsonString;
 import dev.fleetrelay.core.json.GoTime;
 import dev.fleetrelay.core.json.RawJson;
+import dev.fleetrelay.core.json.ZeroStringEnum;
 import java.time.Instant;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
@@ -28,12 +30,14 @@ public record Command(
         @JsonProperty("command_type") String type,
         @JsonProperty("payload") @JsonSerialize(using = RawJson.Serializer.class)
                 @JsonDeserialize(using = RawJson.Deserializer.class) String payload,
-        @JsonProperty("delivery_policy") DeliveryPolicy deliveryPolicy,
-        @JsonProperty("expires_at") Instant expiresAt,
-        @JsonProperty("status") CommandStatus status,
+        @JsonProperty("delivery_policy") @JsonSerialize(nullsUsing = EmptyJsonString.class)
+                @JsonDeserialize(using = ZeroStringEnum.class) DeliveryPolicy deliveryPolicy,
+        @JsonProperty("expires_at") GoTime.Value expiresAt,
+        @JsonProperty("status") @JsonSerialize(nullsUsing = EmptyJsonString.class)
+                @JsonDeserialize(using = ZeroStringEnum.class) CommandStatus status,
         @JsonProperty("result_detail") @JsonInclude(JsonInclude.Include.NON_EMPTY) String resultDetail,
-        @JsonProperty("created_at") Instant createdAt,
-        @JsonProperty("updated_at") Instant updatedAt) {
+        @JsonProperty("created_at") GoTime.Value createdAt,
+        @JsonProperty("updated_at") GoTime.Value updatedAt) {
 
     public Command {
         id = id == null ? "" : id;
@@ -51,7 +55,7 @@ public record Command(
     /** Copy with a new status, result detail and update time (the store's state-change write). */
     public Command withStatus(CommandStatus newStatus, String detail, Instant now) {
         return new Command(id, idempotencyKey, operatorId, deviceId, deviceSequence, leaseId, leaseEpoch, type, payload,
-                deliveryPolicy, expiresAt, newStatus, detail, createdAt, now);
+                deliveryPolicy, expiresAt, newStatus, detail, createdAt, GoTime.utc(now));
     }
 
     /** Copy with a new status and update time, keeping the result detail. */

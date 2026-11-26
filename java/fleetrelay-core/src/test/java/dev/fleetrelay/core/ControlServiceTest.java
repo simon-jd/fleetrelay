@@ -4,10 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import dev.fleetrelay.core.json.GoJson;
+import dev.fleetrelay.core.json.GoTime;
 import dev.fleetrelay.core.memory.MemoryStore;
 import dev.fleetrelay.core.model.Ack;
 import dev.fleetrelay.core.model.Command;
-import dev.fleetrelay.core.model.CommandOutcome;
 import dev.fleetrelay.core.model.CommandStatus;
 import dev.fleetrelay.core.model.CreateCommandRequest;
 import dev.fleetrelay.core.model.DeliveryPolicy;
@@ -33,8 +34,8 @@ class ControlServiceTest {
     private static Fixture fixture() {
         Instant now = Instant.parse("2026-08-31T20:00:00Z");
         MemoryStore store = new MemoryStore();
-        ControlService svc = new ControlService(store, null, Duration.ofSeconds(30))
-                .withClock(Clock.fixed(now, ZoneOffset.UTC));
+        ControlService svc = new ControlService(store, null, Duration.ofSeconds(30),
+                Clock.fixed(now, ZoneOffset.UTC));
         DeviceSession sess = svc.registerSession(
                 new Device("vacuum-2", "", "sim", List.of("PAUSE_TASK", "RETURN_HOME"), null, ""), "gw-a");
         return new Fixture(svc, store, sess, now);
@@ -54,11 +55,11 @@ class ControlServiceTest {
                 .matches(e -> ControlException.is(e, ErrorKind.CONFLICT));
 
         CreateCommandRequest req = request(lease.id(), "browser-1", "PAUSE_TASK", f.now);
-        CommandOutcome created = f.svc.createCommand(req);
-        assertThat(created.flag()).as("duplicate").isFalse();
+        var created = f.svc.createCommand(req);
+        assertThat(created.duplicate()).as("duplicate").isFalse();
         Command c = created.command();
-        CommandOutcome again = f.svc.createCommand(req);
-        assertThat(again.flag()).as("idempotency duplicate").isTrue();
+        var again = f.svc.createCommand(req);
+        assertThat(again.duplicate()).as("idempotency duplicate").isTrue();
         assertThat(again.command().id()).isEqualTo(c.id());
 
         f.store.createAttempt(c.id(), "gw-a", f.sess.generation(), f.now, f.now.plusSeconds(1));
@@ -66,10 +67,10 @@ class ControlServiceTest {
 
         Ack ack = new Ack(c.id(), c.deviceId(), "gw-a", f.sess.generation(), c.leaseEpoch(), c.deviceSequence(),
                 CommandStatus.SUCCEEDED, "ok");
-        CommandOutcome done = f.svc.acknowledge(ack);
-        assertThat(done.flag()).isFalse();
+        var done = f.svc.acknowledge(ack);
+        assertThat(done.duplicate()).isFalse();
         assertThat(done.command().status()).isEqualTo(CommandStatus.SUCCEEDED);
-        assertThat(f.svc.acknowledge(ack).flag()).as("duplicate ack must not change state").isTrue();
+        assertThat(f.svc.acknowledge(ack).duplicate()).as("duplicate ack must not change state").isTrue();
     }
 
     @Test
@@ -143,13 +144,13 @@ class ControlServiceTest {
 
         Ack good = new Ack(c.id(), c.deviceId(), "gw-a", f.sess.generation(), c.leaseEpoch(), c.deviceSequence(),
                 CommandStatus.SUCCEEDED, "");
-        CommandOutcome done = f.svc.acknowledge(good);
-        assertThat(done.flag()).isFalse();
+        var done = f.svc.acknowledge(good);
+        assertThat(done.duplicate()).isFalse();
         assertThat(done.command().status()).isEqualTo(CommandStatus.SUCCEEDED);
 
-        CommandOutcome late = f.svc.markDispatched(
+        var late = f.svc.markDispatched(
                 new DispatchReceipt(c.id(), c.deviceId(), "gw-a", f.sess.generation()));
-        assertThat(late.flag()).as("late dispatch reconciliation").isTrue();
+        assertThat(late.duplicate()).as("late dispatch reconciliation").isTrue();
     }
 
     @Test
@@ -159,5 +160,60 @@ class ControlServiceTest {
         assertThat(devices).hasSize(1);
         assertThat(devices.getFirst().id()).isEqualTo("vacuum-2");
         assertThat(devices.getFirst().state()).isEqualTo("ONLINE");
+    }
+
+    @Test
+    void registerSessionRejectsAMissingDevice() {
+        Fixture f = fixture();
+        assertThatThrownBy(() -> f.svc.registerSession(null, "gw-a"))
+                .matches(e -> ControlException.is(e, ErrorKind.INVALID))
+                .hasMessageContaining("device_id and gateway_id are required");
+        assertThatThrownBy(() -> f.svc.registerSession(new Device("", "", "", null, null, ""), "gw-a"))
+                .matches(e -> ControlException.is(e, ErrorKind.INVALID));
+        assertThatThrownBy(() -> f.svc.registerSession(new Device("vacuum-2", "", "", null, null, ""), ""))
+                .matches(e -> ControlException.is(e, ErrorKind.INVALID));
+        assertThatThrownBy(() -> f.svc.registerSession(new Device("vacuum-2", "", "", null, null, ""), null))
+                .matches(e -> ControlException.is(e, ErrorKind.INVALID));
+    }
+
+    @Test
+    void presenceFailureRestoresTheInterruptFlag() {
+        Instant now = Instant.parse("2026-08-31T20:00:00Z");
+        MemoryStore store = new MemoryStore();
+        Clock clock = Clock.fixed(now, ZoneOffset.UTC);
+        ControlService setup = new ControlService(store, null, Duration.ZERO, clock);
+        assertThat(setup.leaseTtl()).isEqualTo(Duration.ofSeconds(30));
+        setup.registerSession(new Device("vacuum-2", "", "sim", List.of("PAUSE_TASK"), null, ""), "gw-a");
+        Lease lease = setup.acquireLease(Role.OPERATOR, "vacuum-2", "alice");
+        Presence down = id -> {
+            throw new RuntimeException(new InterruptedException("stop"));
+        };
+        ControlService svc = new ControlService(store, down, Duration.ofSeconds(-1), clock);
+        assertThat(svc.leaseTtl()).isEqualTo(Duration.ofSeconds(30));
+        CreateCommandRequest req = request(lease.id(), "p", "PAUSE_TASK", now);
+        try {
+            assertThat(Thread.currentThread().isInterrupted()).isFalse();
+            assertThatThrownBy(() -> svc.createCommand(req))
+                    .matches(e -> ControlException.is(e, ErrorKind.UNAVAILABLE))
+                    .hasMessageContaining("presence: ");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            assertThatThrownBy(svc::listDevices)
+                    .matches(e -> ControlException.is(e, ErrorKind.UNAVAILABLE))
+                    .hasMessageContaining("dependency unavailable: presence: ");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void expiresAtEchoesTheRequestOffset() {
+        Fixture f = fixture();
+        Lease lease = f.svc.acquireLease(Role.OPERATOR, "vacuum-2", "alice");
+        GoTime.Value exp = GoTime.parse("2030-01-01T12:00:00.5+02:00");
+        Command c = f.svc.createCommand(request(lease.id(), "off", "PAUSE_TASK", f.now).withExpiresAt(exp)).command();
+        assertThat(GoTime.format(c.expiresAt())).isEqualTo("2030-01-01T12:00:00.5+02:00");
+        assertThat(GoJson.write(c)).contains("\"expires_at\":\"2030-01-01T12:00:00.5+02:00\"");
+        assertThat(GoTime.format(GoTime.parse("2030-01-01T12:00:00+00:00"))).isEqualTo("2030-01-01T12:00:00Z");
+        assertThat(GoTime.format(GoTime.parse("2030-01-01T12:00:00Z"))).isEqualTo("2030-01-01T12:00:00Z");
     }
 }

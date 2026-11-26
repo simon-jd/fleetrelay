@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import dev.fleetrelay.core.json.GoTime;
 import dev.fleetrelay.core.json.RawJson;
-import java.time.Instant;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonSerialize;
 
@@ -16,7 +15,7 @@ public record OutboxItem(
         @JsonProperty("kind") String kind,
         @JsonProperty("payload") @JsonSerialize(using = RawJson.Serializer.class)
                 @JsonDeserialize(using = RawJson.Deserializer.class) String payload,
-        @JsonProperty("created_at") Instant createdAt,
+        @JsonProperty("created_at") GoTime.Value createdAt,
         @JsonProperty("publication_failures") int publicationFailures) {
 
     public OutboxItem {

@@ -7,17 +7,23 @@ import static org.assertj.core.api.Assertions.fail;
 import dev.fleetrelay.core.ControlException;
 import dev.fleetrelay.core.ErrorKind;
 import dev.fleetrelay.core.json.GoJson;
+import dev.fleetrelay.core.json.GoTime;
 import dev.fleetrelay.core.model.Ack;
 import dev.fleetrelay.core.model.Command;
 import dev.fleetrelay.core.model.CommandAttempt;
-import dev.fleetrelay.core.model.CommandOutcome;
 import dev.fleetrelay.core.model.CommandStatus;
+import dev.fleetrelay.core.model.CreateCommandRequest;
 import dev.fleetrelay.core.model.Delivery;
+import dev.fleetrelay.core.model.DeliveryPolicy;
+import dev.fleetrelay.core.model.DeviceSession;
+import dev.fleetrelay.core.model.Role;
 import dev.fleetrelay.core.model.Device;
 import dev.fleetrelay.core.model.OutboxItem;
 import dev.fleetrelay.core.model.RetryCandidate;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -107,8 +113,8 @@ class DeliveryIntegrationIT {
                 assertThat(reopened.listRetryCandidates(later, 64)).as("unpublished attempt entered retry scan")
                         .isEmpty();
             }
-            CommandOutcome prepared = reopened.prepareOutboxCommand(c.id(), now.plusSeconds(15));
-            assertThat(prepared.flag()).as("replayed command.created was not consumed").isTrue();
+            var prepared = reopened.prepareOutboxCommand(c.id(), now.plusSeconds(15));
+            assertThat(prepared.handled()).as("replayed command.created was not consumed").isTrue();
             Instant confirmed = now.plusSeconds(20);
             reopened.markOutboxPublished(item.id(), confirmed);
             assertThatThrownBy(() -> reopened.markOutboxPublished(item.id(), confirmed.plusSeconds(1)))
@@ -171,11 +177,11 @@ class DeliveryIntegrationIT {
                     "gw-b", now);
             case "lease_release" -> db.releaseLease(c.leaseId(), "alice", now);
             case "command_expiry" -> {
-                now = c.expiresAt().plusSeconds(1);
+                now = c.expiresAt().toInstant().plusSeconds(1);
                 List<RetryCandidate> rows = db.listRetryCandidates(now, 64);
                 assertThat(rows).as("unpublished expiry was hidden").hasSize(1);
-                CommandOutcome expired = db.resolveAttemptDeadline(c.id(), 3, now);
-                assertThat(expired.flag() && expired.command().status() == CommandStatus.EXPIRED)
+                var expired = db.resolveAttemptDeadline(c.id(), 3, now);
+                assertThat(expired.changed() && expired.command().status() == CommandStatus.EXPIRED)
                         .as("command did not expire").isTrue();
             }
             case "terminal_ack" -> db.acknowledge(new Ack(c.id(), c.deviceId(), "gw-a", gen, c.leaseEpoch(),
@@ -183,5 +189,27 @@ class DeliveryIntegrationIT {
             default -> throw new IllegalArgumentException(scenario);
         }
         assertThat(db.deliveryCurrent(d, now)).as("obsolete delivery accepted").isFalse();
+    }
+
+    /** The create response and the outbox keep the request offset; a PostgreSQL re-read is UTC, like pgx. */
+    @Test
+    void expiresAtEchoesTheRequestOffsetUntilPostgresRereadsIt() {
+        pg = PostgresTestSupport.create();
+        PostgresStore db = pg.store;
+        Instant now = Instant.parse("2026-08-31T20:00:00Z");
+        DeviceSession sess = db.registerSession(
+                new Device(UUID.randomUUID().toString(), "", "sim", List.of("PAUSE_TASK"), null, null), "gw-a", now);
+        var lease = db.acquireLease(sess.deviceId(), "alice", Duration.ofHours(1), now);
+        GoTime.Value exp = GoTime.parse("2030-01-01T12:00:00.5+02:00");
+        var created = db.createCommand(new CreateCommandRequest("alice", Role.OPERATOR, sess.deviceId(), lease.id(),
+                "off-1", "PAUSE_TASK", "{}", DeliveryPolicy.REQUIRE_ONLINE, now).withExpiresAt(exp), now);
+        assertThat(created.duplicate()).isFalse();
+        assertThat(GoTime.format(created.command().expiresAt())).isEqualTo("2030-01-01T12:00:00.5+02:00");
+        assertThat(GoJson.write(created.command())).contains("\"expires_at\":\"2030-01-01T12:00:00.5+02:00\"");
+        String outbox = pg.pool.sql("SELECT payload FROM outbox WHERE aggregate_id=? AND kind='command.created'")
+                .param(created.command().id()).query(String.class).single();
+        assertThat(outbox).contains("2030-01-01T12:00:00.5+02:00");
+        assertThat(GoTime.format(db.getCommand(created.command().id()).expiresAt()))
+                .isEqualTo("2030-01-01T10:00:00.5Z");
     }
 }

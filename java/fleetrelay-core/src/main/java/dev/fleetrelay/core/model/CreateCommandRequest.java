@@ -18,7 +18,7 @@ public record CreateCommandRequest(
         String type,
         String payload,
         String deliveryPolicy,
-        Instant expiresAt) {
+        GoTime.Value expiresAt) {
 
     public CreateCommandRequest {
         operatorId = operatorId == null ? "" : operatorId;
@@ -36,7 +36,7 @@ public record CreateCommandRequest(
     public CreateCommandRequest(String operatorId, Role role, String deviceId, String leaseId, String idempotencyKey,
             String type, String payload, DeliveryPolicy deliveryPolicy, Instant expiresAt) {
         this(operatorId, role == null ? "" : role.wire(), deviceId, leaseId, idempotencyKey, type, payload,
-                deliveryPolicy == null ? "" : deliveryPolicy.name(), expiresAt);
+                deliveryPolicy == null ? "" : deliveryPolicy.name(), GoTime.utc(expiresAt));
     }
 
     /** The parsed policy ({@code null} if empty or unknown). */
@@ -64,8 +64,12 @@ public record CreateCommandRequest(
                 expiresAt);
     }
 
-    public CreateCommandRequest withExpiresAt(Instant t) {
+    public CreateCommandRequest withExpiresAt(GoTime.Value t) {
         return new CreateCommandRequest(operatorId, role, deviceId, leaseId, idempotencyKey, type, payload,
                 deliveryPolicy, t);
+    }
+
+    public CreateCommandRequest withExpiresAt(Instant t) {
+        return withExpiresAt(GoTime.utc(t));
     }
 }

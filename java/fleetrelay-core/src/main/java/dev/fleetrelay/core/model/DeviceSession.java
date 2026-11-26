@@ -3,7 +3,6 @@ package dev.fleetrelay.core.model;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import dev.fleetrelay.core.json.GoTime;
-import java.time.Instant;
 
 /** {@code control.DeviceSession}. */
 @JsonPropertyOrder({"session_id", "device_id", "gateway_id", "session_generation", "started_at"})
@@ -12,7 +11,7 @@ public record DeviceSession(
         @JsonProperty("device_id") String deviceId,
         @JsonProperty("gateway_id") String gatewayId,
         @JsonProperty("session_generation") long generation,
-        @JsonProperty("started_at") Instant startedAt) {
+        @JsonProperty("started_at") GoTime.Value startedAt) {
 
     public DeviceSession {
         id = id == null ? "" : id;
