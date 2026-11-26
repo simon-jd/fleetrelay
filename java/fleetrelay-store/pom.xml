@@ -14,11 +14,6 @@
   <description>PostgreSQL store on Spring JdbcClient + HikariCP with SQL ported statement by statement from
     internal/control/postgres, plus dispatcher leadership on a dedicated advisory-lock connection.</description>
 
-  <properties>
-    <!-- The real schema; services never create tables, tests apply these files. -->
-    <fleetrelay.migrations.dir>${project.basedir}/../../migrations</fleetrelay.migrations.dir>
-  </properties>
-
   <dependencies>
     <dependency>
       <groupId>dev.fleetrelay</groupId>
@@ -53,30 +48,18 @@
       <scope>test</scope>
     </dependency>
     <dependency>
-      <groupId>org.testcontainers</groupId>
-      <artifactId>testcontainers-postgresql</artifactId>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-test-support</artifactId>
       <scope>test</scope>
     </dependency>
   </dependencies>
 
   <build>
     <plugins>
+      <!-- Goals and fleetrelay.migrations.dir come from the parent pluginManagement. -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
-        <executions>
-          <execution>
-            <goals>
-              <goal>integration-test</goal>
-              <goal>verify</goal>
-            </goals>
-          </execution>
-        </executions>
-        <configuration>
-          <systemPropertyVariables>
-            <fleetrelay.migrations.dir>${fleetrelay.migrations.dir}</fleetrelay.migrations.dir>
-          </systemPropertyVariables>
-        </configuration>
       </plugin>
     </plugins>
   </build>

@@ -32,8 +32,10 @@ sets no collector; a selector in both `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`
 
 | Module | Purpose |
 |---|---|
-| fleetrelay-contract | proto-generated gRPC/protobuf classes, WebSocket DTOs (inbound envelope, sorted-key outbound frames) |
+| fleetrelay-contract | proto-generated gRPC/protobuf classes, WebSocket DTOs (inbound envelope, sorted-key outbound frames), Redis key and stream names |
+| fleetrelay-config | Go-compatible environment and listen-address parsing (no Spring) |
 | fleetrelay-core | domain model, state machine, ControlService, Store interface, Go-compatible JSON, in-memory store (unit tests) |
+| fleetrelay-test-support | Shared PostgreSQL test fixture (container or FLEETRELAY_TEST_DATABASE_URL, migrations, schema lifecycle) |
 | fleetrelay-store | PostgreSQL store on JdbcClient + HikariCP (SQL ported verbatim), dispatcher advisory-lock leadership |
 | control-api, dispatcher, stream-gateway, device-sim | the four services |
 | loadgen, wsprobe | load generator, WebSocket e2e probe |

@@ -1,0 +1,199 @@
+# Go-generated differential table for fleetrelay-config. Do not edit.
+# Regenerate from config-gen.go.txt; check with java/scripts/check-config-goldens.
+# str: empty means unset, no trim (inventory section 9)
+STR "" "redis:6379" "redis:6379"
+STR "" ":8080" ":8080"
+STR "" ":8081" ":8081"
+STR "" ":8082" ":8082"
+STR "" ":9090" ":9090"
+STR "" "gateway-a" "gateway-a"
+STR "" "http://control-api:8080" "http://control-api:8080"
+STR "" "dev-internal-only" "dev-internal-only"
+STR "" "dev-operator-token" "dev-operator-token"
+STR "" "dev-viewer-token" "dev-viewer-token"
+STR "" "localhost:* 127.0.0.1:*" "localhost:* 127.0.0.1:*"
+STR "" "vacuum-floor-2" "vacuum-floor-2"
+STR "" "stream-gateway:9090" "stream-gateway:9090"
+STR "" "" ""
+STR "x" "d" "x"
+STR "0" "d" "0"
+STR " " "d" " "
+STR " true" "d" " true"
+STR "true " "d" "true "
+STR "\t" "d" "\t"
+STR "é" "d" "é"
+STR "a\"b" "d" "a\"b"
+STR "a\\b" "d" "a\\b"
+# required: panic text is the key plus " is required"
+REQ "DATABASE_URL" "" ERR "DATABASE_URL is required"
+REQ "DATABASE_URL" "postgres://localhost/fleet" OK "postgres://localhost/fleet"
+REQ "REDIS_ADDR" " " OK " "
+REQ "X" "0" OK "0"
+# dispatcherInt: uint32(envInt). 2^32 -> 0, 2^32+1 -> 1, above int64 -> default
+INT "" 3 3
+INT "3" 3 3
+INT "0" 3 3
+INT "-1" 3 3
+INT "1" 3 1
+INT "4" 3 4
+INT "+8" 3 8
+INT "0004" 3 4
+INT "03" 3 3
+INT " 3" 3 3
+INT "3 " 3 3
+INT "3abc" 3 3
+INT "abc" 3 3
+INT "1.5" 3 3
+INT "1e2" 3 3
+INT "1_000" 3 3
+INT "0x10" 3 3
+INT "+" 3 3
+INT "-" 3 3
+INT "--1" 3 3
+INT "true" 3 3
+INT "4294967295" 3 4294967295
+INT "2147483647" 3 2147483647
+INT "2147483648" 3 2147483648
+INT "4294967296" 3 0
+INT "4294967297" 3 1
+INT "8589934592" 3 0
+INT "8589934593" 3 1
+INT "9223372036854775807" 3 4294967295
+INT "9223372036854775808" 3 3
+INT "-9223372036854775808" 3 3
+INT "-9223372036854775809" 3 3
+INT "18446744073709551615" 3 3
+INT "18446744073709551616" 3 3
+INT "999999999999999999999" 3 3
+INT "0000000000000000001" 3 1
+INT "" 0 0
+INT "" -1 4294967295
+INT "5" -1 5
+INT "0" 7 7
+INT "nope" 7 7
+# simDelayMs: Atoi, invalid -> default, negative kept
+DELAY "" 25 25
+DELAY "25" 25 25
+DELAY "0" 25 0
+DELAY "-1" 25 -1
+DELAY "-25" 25 -25
+DELAY "+25" 25 25
+DELAY "025" 25 25
+DELAY "abc" 25 25
+DELAY "1.5" 25 25
+DELAY " 25" 25 25
+DELAY "25 " 25 25
+DELAY "9223372036854775807" 25 9223372036854775807
+DELAY "9223372036854775808" 25 25
+DELAY "-9223372036854775808" 25 -9223372036854775808
+DELAY "18446744073709551616" 25 25
+DELAY "" 7 7
+DELAY "-4" 7 -4
+# exactTrue: only the bytes true
+TRUE "" false
+TRUE "true" true
+TRUE "TRUE" false
+TRUE "True" false
+TRUE "1" false
+TRUE "yes" false
+TRUE "false" false
+TRUE " true" false
+TRUE "true " false
+TRUE "true\n" false
+TRUE "t" false
+# optional: raw getenv, empty stays empty
+OPT "" ""
+OPT "x" "x"
+OPT " " " "
+OPT "0" "0"
+OPT "true" "true"
+# strings.Fields (WS_ORIGINS) and Split+TrimSpace (GATEWAY_GRPC_ADDR)
+FIELDS "" 0
+FIELDS "localhost:* 127.0.0.1:*" 2 "localhost:*" "127.0.0.1:*"
+FIELDS "  a \t b\n" 2 "a" "b"
+FIELDS "a" 1 "a"
+FIELDS "a\u00a0b" 2 "a" "b"
+FIELDS "a\x1cb" 1 "a\x1cb"
+FIELDS "a\u2003b" 2 "a" "b"
+FIELDS "a\u200bb" 1 "a\u200bb"
+FIELDS " \u3000 " 0
+COMMA "" 1 ""
+COMMA "stream-gateway:9090" 1 "stream-gateway:9090"
+COMMA "a:1, b:2" 2 "a:1" "b:2"
+COMMA "a:1,b:2," 3 "a:1" "b:2" ""
+COMMA "," 2 "" ""
+COMMA " a , b " 2 "a" "b"
+COMMA "a,\t,b" 3 "a" "" "b"
+COMMA "\u00a0a\u00a0,\u00a0b" 2 "a" "b"
+COMMA "a,,b" 3 "a" "" "b"
+# listen address: SplitHostPort + LookupPort tcp + zone split. No DNS.
+ADDR "" OK "" "" 0
+ADDR ":8080" OK "" "" 8080
+ADDR ":8081" OK "" "" 8081
+ADDR ":8082" OK "" "" 8082
+ADDR ":9090" OK "" "" 9090
+ADDR ":0" OK "" "" 0
+ADDR ":" OK "" "" 0
+ADDR ":http" OK "" "" 80
+ADDR ":HTTP" OK "" "" 80
+ADDR ":https" OK "" "" 443
+ADDR ":ssh" OK "" "" 22
+ADDR ":smtp" OK "" "" 25
+ADDR "127.0.0.1:8080" OK "127.0.0.1" "" 8080
+ADDR "0.0.0.0:80" OK "0.0.0.0" "" 80
+ADDR "localhost:8080" OK "localhost" "" 8080
+ADDR "localhost:http" OK "localhost" "" 80
+ADDR "[::1]:8080" OK "::1" "" 8080
+ADDR "[::]:8080" OK "::" "" 8080
+ADDR "[::1]:80" OK "::1" "" 80
+ADDR "[::1]:http" OK "::1" "" 80
+ADDR "[::1%lo0]:80" OK "::1" "lo0" 80
+ADDR "[::1%lo0]:http" OK "::1" "lo0" 80
+ADDR "localhost%lo0:80" OK "localhost" "lo0" 80
+ADDR "host:" OK "host" "" 0
+ADDR "[::1]:" OK "::1" "" 0
+ADDR "127.0.0.1:" OK "127.0.0.1" "" 0
+ADDR "[]:80" OK "" "" 80
+ADDR ":65535" OK "" "" 65535
+ADDR ":65536" ERR "address 65536: invalid port"
+ADDR ":-1" ERR "address -1: invalid port"
+ADDR ":+80" OK "" "" 80
+ADDR ":080" OK "" "" 80
+ADDR ":+" OK "" "" 0
+ADDR ":-" OK "" "" 0
+ADDR "host:+" OK "host" "" 0
+ADDR "8080" ERR "address 8080: missing port in address"
+ADDR "127.0.0.1" ERR "address 127.0.0.1: missing port in address"
+ADDR "[::1]" ERR "address [::1]: missing port in address"
+ADDR "[fe80::1%lo0]" ERR "address [fe80::1%lo0]: missing port in address"
+ADDR "::1" ERR "address ::1: too many colons in address"
+ADDR "fe80::1%lo0" ERR "address fe80::1%lo0: too many colons in address"
+ADDR "fe80::1%lo0:80" ERR "address fe80::1%lo0:80: too many colons in address"
+ADDR "[foo:bar]" ERR "address [foo:bar]: missing port in address"
+ADDR "[foo:bar]baz" ERR "address [foo:bar]baz: missing port in address"
+ADDR "[foo]bar:baz" ERR "address [foo]bar:baz: missing port in address"
+ADDR "[foo]:[bar]:baz" ERR "address [foo]:[bar]:baz: too many colons in address"
+ADDR "[foo]:[bar]baz" ERR "address [foo]:[bar]baz: unexpected '[' in address"
+ADDR "foo[bar]:baz" ERR "address foo[bar]:baz: unexpected '[' in address"
+ADDR "foo]bar:baz" ERR "address foo]bar:baz: unexpected ']' in address"
+ADDR "golang.org" ERR "address golang.org: missing port in address"
+ADDR "localhost%lo0" ERR "address localhost%lo0: missing port in address"
+ADDR ":not-a-fleetrelay-port" ERR "lookup tcp/not-a-fleetrelay-port: unknown port"
+ADDR "host:not-a-fleetrelay-port" ERR "lookup tcp/not-a-fleetrelay-port: unknown port"
+ADDR ":65536" ERR "address 65536: invalid port"
+ADDR "h:9999999999" ERR "address 9999999999: invalid port"
+ADDR "h:4294967296" ERR "address 4294967296: invalid port"
+ADDR ":4294967300" OK "" "" 4
+ADDR ":4294967301" OK "" "" 5
+ADDR ":4294967309" OK "" "" 13
+ADDR ":42949673000" OK "" "" 40
+ADDR ":42949673065" OK "" "" 105
+ADDR ":+4294967300" OK "" "" 4
+ADDR ":04294967300" OK "" "" 4
+ADDR ":4294967300x" ERR "lookup tcp/4294967300x: unknown port"
+ADDR "127.0.0.1:4294967300" OK "127.0.0.1" "" 4
+ADDR "[::1]:4294967300" OK "::1" "" 4
+ADDR ":http " ERR "lookup tcp/http : unknown port"
+ADDR "golang.org:https%foo" ERR "lookup tcp/https%foo: unknown port"
+ADDR "[::1%lo0]:" OK "::1" "lo0" 0
+ADDR "host%zone%2:81" OK "host%zone" "2" 81
