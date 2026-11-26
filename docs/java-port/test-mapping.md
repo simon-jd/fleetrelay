@@ -1,8 +1,11 @@
 # Go to Java test mapping (phase 1)
 
-Status is the result of `java/mvnw -f java/pom.xml verify` (log: `build/phase1-verify.log`). Integration tests run
-against Testcontainers `postgres:17.6-alpine` with the real `migrations/*.up.sql` applied to an isolated schema per
-test (the Java port of `internal/testutil/postgres.go`).
+Status is the result of `java/scripts/mvn -B verify` (summary: `docs/evidence/2026-11-26-refactor-verify/`).
+That command runs Surefire unit tests and Failsafe Docker integration tests. The integration tests use
+Testcontainers `postgres:17.6-alpine` with the real `migrations/*.up.sql` applied to an isolated schema per
+test (the Java port of `internal/testutil/postgres.go`). `java/scripts/mvn` selects a JDK 25 when `JAVA_HOME`
+is older; `java/mvnw` alone follows `JAVA_HOME`. The old `build/phase1-verify.log` path is git-ignored and is
+not the record of this run.
 
 | Go file | Go test | Java class | Java method | Status |
 |---|---|---|---|---|
@@ -26,5 +29,29 @@ test (the Java port of `internal/testutil/postgres.go`).
 Summary: 13 Go test functions -> 13 Java test methods; counting the 4 subtests of TestDeliveryFencesAndExpiry
 individually (one parameterised invocation each), 16 Go test cases -> 16 Java test cases.
 
-Java-only tests with no Go counterpart: `GoJsonTest` (5, core), `ContractTest` (5, contract), `PgUrlAndSqlTest` (4,
-store), `DispatcherLeadershipIT` (1, store).
+Java tests with no single Go test function (JSON goldens, config differential, store contract, leadership and
+the other `*IT` classes) are outside the table above. They are not a port of those 13 functions.
+
+## Not yet ported
+
+16 Go test functions have no Java counterpart yet: journal 5, dispatcher 7, controlhttp 2, relay 1,
+`tests/integration` 1. Do not treat a nearby Java test as covering one of these.
+
+| Go file | Go test |
+|---|---|
+| cmd/device-sim/journal_test.go | TestJournalReplayAfterReopenAndFingerprintConflict |
+| cmd/device-sim/journal_test.go | TestJournalRejectsCorruptionWrongDeviceAndConcurrentOwner |
+| cmd/device-sim/journal_test.go | TestJournalPersistenceFailureRequiresRestart |
+| cmd/device-sim/journal_test.go | TestJournalConcurrentDuplicateHasOneSimulatedEffect |
+| cmd/device-sim/journal_test.go | TestJournalCancellationAndFences |
+| cmd/dispatcher/outbox_test.go | TestPublicationBackoffBounds |
+| cmd/dispatcher/delivery_integration_test.go | TestRedisPublicationFailureReusesDurableDelivery |
+| cmd/dispatcher/delivery_integration_test.go | TestConfirmationFailureDefersSameDelivery |
+| cmd/dispatcher/outbox_metrics_integration_test.go | TestOutboxMetricsIncludeDelayedRowsAndFailClosed |
+| cmd/dispatcher/outbox_metrics_integration_test.go | TestOutboxItemTimeoutDoesNotCancelNextRow |
+| cmd/dispatcher/outbox_progress_integration_test.go | TestOutboxBatchPublishesNewCommittedIntentWithoutAnotherTick |
+| cmd/dispatcher/outbox_progress_integration_test.go | TestOutboxBatchMakesProgressPastPoisonRows |
+| internal/controlhttp/server_test.go | TestInternalEndpointRequiresSharedToken |
+| internal/controlhttp/server_test.go | TestReadinessFailsClosed |
+| internal/relay/outbound_test.go | TestBoundedReliableAndCoalescedTelemetry |
+| tests/integration/runtime_test.go | TestRealServicesDeliverCommandToSimulator |

@@ -23,8 +23,11 @@ images have to run under those same limits.
    unchanged proto by `io.github.ascopes:protobuf-maven-plugin` 5.1.12 with `protoc-gen-grpc-java`, plus the
    WebSocket envelope record), `fleetrelay-core`, `fleetrelay-store`, `control-api`, `dispatcher`,
    `stream-gateway`, `device-sim`, `loadgen`, `wsprobe`, `benchmarks` (JMH 1.37), `jcstress-tests` (jcstress
-   0.16). `java/spike` is only built with `-Pspike`. One image recipe covers every service:
+   0.16), `fleetrelay-config` (Go environment parsing, no Spring) and `fleetrelay-test-support`.
+   `java/spike` is only built with `-Pspike`. One image recipe covers every service:
    `deploy/docker/java-service.Dockerfile` (`--build-arg SERVICE=<module>`).
+   `python3 scripts/build-docker-lab.py --image-set java` builds `fleetrelay-java-<service>:candidate`
+   from that recipe for every lab service. The default `--image-set` stays `go`.
 2. **Persistence: Spring `JdbcClient` with hand-written SQL on HikariCP, not JPA.** The store relies on
    `SELECT … FOR UPDATE`, conditional UPDATEs and session-level advisory locks, and each of these has to stay
    visible and match `postgres/store.go` statement by statement. The leader-election advisory lock uses its
@@ -33,6 +36,17 @@ images have to run under those same limits.
 3. **Redis: Lettuce Streams API directly** (`XREADGROUP`, `XAUTOCLAIM`, `XACK`; version managed by Boot,
    6.8.2). Calling Lettuce directly lets every command and its arguments be compared one-to-one with the Go
    code. Spring Data Redis abstractions are not used for Streams.
+
+   One shared Lettuce connection is the wrong topology. `XREADGROUP … BLOCK 2000` occupies the connection:
+   other commands on it waited up to 2028 ms, against 0.8 ms when the connection was free, and the alive
+   key's remaining TTL can fall to about 990 ms while its refresh sits behind that block. Nested `MULTI`
+   on a connection that is already in a transaction errors. An alive-key expiry does not by itself stop
+   the gateway: the refresh script sets the key again when it is missing.
+
+   Phase 2 uses three connections. A dedicated consumer connection, with a command timeout longer than the
+   2 s block, runs `XREADGROUP` and `XAUTOCLAIM`. One shared connection runs Lua, `SET`, `XADD` and `PING`.
+   `MULTI`/`EXEC` (the gateway's XACK+XDEL) uses a dedicated locked connection or a pool, not the Lua
+   connection.
 4. **gRPC: Spring gRPC 1.0.3 server starter (Netty transport) with grpc-java 1.86.0 and protobuf-java/protoc
    4.33.4.** The spike showed the starter works with Boot 4.0.10:
    - it registered `fleetrelay.v1.DeviceRelayService` (plus gRPC health and reflection), bound the configured
@@ -58,8 +72,9 @@ images have to run under those same limits.
    compares against platform threads.
 6. **Java 25, not 21.**
    - JEP 491 (JDK 24): virtual threads no longer pin their carrier inside `synchronized`. The gRPC
-     `StreamObserver` is not thread-safe and the obvious guard is `synchronized`; the spike does this on
-     every outbound frame.
+     `StreamObserver` is not thread-safe and the obvious guard is `synchronized`. The spike takes that
+     lock around every outbound frame, but the lock is uncontended and nothing parks inside it, so these
+     runs show nothing about pinning.
    - Generational ZGC is mature, and the AOT cache (JEPs 483/514/515) is available for startup work.
    - Boot 4 supports Java 25 as an LTS.
    - Phase 5 runs a Java 21 pinning comparison (eclipse-temurin:21) to measure whether the fix matters here.
@@ -68,19 +83,26 @@ images have to run under those same limits.
 
    ```
    -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m
-   -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
-   -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dio.netty.native.workdir=/tmp
+   -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError
+   -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp
    ```
-   plus `--enable-native-access=ALL-UNNAMED` in the entrypoint (Netty's epoll transport calls `System.loadLibrary`).
+   The entrypoint adds `--enable-native-access=ALL-UNNAMED` and `-Djava.library.path=/app/native`. The image
+   unpacks Netty's epoll `.so` into `/app/native` at build time. `JAVA_TOOL_OPTIONS` does not select a
+   collector and does not set `io.netty.native.workdir`.
 
    Why these flags:
    - A 128 MiB heap cap (50 %) leaves about 128 MiB for metaspace (~45 MiB used), code cache (~13 MiB), thread
      stacks and Netty direct buffers.
    - `MaxDirectMemorySize=32m` gives Netty a fixed direct-memory budget instead of one equal to the heap cap
      (122–186 MiB in runs A/B).
-   - SerialGC is what the JVM picks on 1 CPU anyway; setting it explicitly makes that a stated choice rather
-     than ergonomics.
+   - No garbage-collector selector is baked in. At 1 CPU the JVM's ergonomics select Serial. `JDK_JAVA_OPTIONS`
+     is the only place to set another collector (for example `-XX:+UseG1GC`). The `java` launcher does not
+     expand `@argfiles` in `JDK_JAVA_OPTIONS`. A selector in both variables aborts the process with
+     "Multiple garbage collectors selected". Replacing `JAVA_TOOL_OPTIONS` drops every cap above.
    - `ExitOnOutOfMemoryError` turns a heap OOM into a restart rather than a half-working process.
+   - The lab mounts `/tmp` `noexec`. Unpacking epoll there, including with `-Dio.netty.native.workdir=/tmp`,
+     leaves the server on NIO. Loading the library from `/app/native` is what makes epoll work under that
+     mount. `--enable-native-access` allows `System.loadLibrary`; it does not itself select the transport.
 
 ## Evidence (spike)
 
@@ -92,15 +114,28 @@ Raw output is in `docs/evidence/2026-11-25-java-spike/<run>/`: `run.txt`, `clien
 - Container flags: `--cpus 1 --memory 256m --pids-limit 128 --read-only --tmpfs /tmp --cap-drop ALL
   --security-opt no-new-privileges:true`. It ran without `--rm` so `State.OOMKilled` could be read
   afterwards, then `docker rm -f`.
-- Machine: home-ubuntu, 32 cores, Docker 29.10.1, Temurin 25.0.5.1 (image), Ubuntu 26.04 base.
+- Machine: home-ubuntu, i9-13900K, 24 cores / 32 logical CPUs, Docker 29.10.1, Temurin 25.0.5.1 (image).
+  The base image is `eclipse-temurin:25-jre`. These runs did not record `/etc/os-release`.
 - Load: host-side `LoadClient`, 200 bidi streams on 200 channels, one frame per stream every 100 ms (2,000
   frames/s offered), 180 s; the server answers every frame.
+- Server transport: NIO in every run below, including smoke. Each `container.log` line 8 says the epoll
+  library under `/tmp` could not be executed (`noexec`). `-Dio.netty.native.workdir=/tmp` does not fix that.
+  `--enable-native-access` only suppresses the restricted-native warning. The host-side load client was not
+  on that tmpfs and likely used epoll. Decision 7 is the later image, which loads epoll from `/app/native`.
+
+Spike image `JAVA_TOOL_OPTIONS` (what row c ran; not the flags in decision 7):
+
+```
+-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m
+-XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
+-XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dio.netty.native.workdir=/tmp
+```
 
 | Run | JAVA_TOOL_OPTIONS | docker run → readyz | Spring "Started" | docker mem idle | peak sampled under load | heap max / committed | Netty direct used / max | pids | OOMKilled | errors |
 |---|---|---|---|---|---|---|---|---|---|---|
-| a-jvm-defaults | `-XX:+ExitOnOutOfMemoryError` | 2,615 ms | 2.18 s | 133.3 MiB | 175.7 MiB | 121.8 / 39.2 MiB | 4.0 / 121.8 MiB | 24 | false | 0 |
-| b-ram75 | `-XX:MaxRAMPercentage=75 …` | 2,677 ms | 2.23 s | 133.7 MiB | 178.4 MiB | 185.6 / 39.1 MiB | 4.0 / 185.6 MiB | 24 | false | 0 |
-| c-tuned (chosen) | image default above | 3,574 ms | 3.10 s | 138.3 MiB | 177.1 MiB | 123.8 / 61.9 MiB | 2.0 / 32.0 MiB | 24 | false | 0 |
+| a-jvm-defaults (server on NIO) | `-XX:+ExitOnOutOfMemoryError -Djava.io.tmpdir=/tmp` | 2,615 ms | 2.18 s | 133.3 MiB | 175.7 MiB | 121.8 / 39.2 MiB | 4.0 / 121.8 MiB | 24 | false | 0 |
+| b-ram75 (server on NIO) | `-XX:MaxRAMPercentage=75 …` | 2,677 ms | 2.23 s | 133.7 MiB | 178.4 MiB | 185.6 / 39.1 MiB | 4.0 / 185.6 MiB | 24 | false | 0 |
+| c-tuned (chosen, server on NIO) | spike image default above | 3,574 ms | 3.10 s | 138.3 MiB | 177.1 MiB | 123.8 / 61.9 MiB | 2.0 / 32.0 MiB | 24 | false | 0 |
 
 What the runs show:
 - All runs delivered every frame: 360,267, 360,332 and 360,504 frames, 0 errors.
@@ -116,7 +151,10 @@ Limits of these numbers:
   direct-memory max), not in what the process actually uses.
 - The JDK already uses 50 % heap at this memory size (`MinRAMPercentage` rule), so set A is not "25 %".
 - The startup and latency differences are within shared-host noise. Neighbour CPU sum was 88 % for a, 188 % for
-  b and 326 % for c, with load average 6.2, 8.7 and 33.5.
+  b and 326 % for c, with load average 6.2, 8.7 and 33.5. Those sums leave out the compose project
+  `fleetrelay-evidence-lab`, which was running during the spike. On the c-tuned host-state its containers
+  add up to about 19 % CPU. The smoke run used an earlier image (`sha256:21a01274…`) whose build was not
+  recorded; `smoke/run.txt` prints `spring_started_line: ?` while `smoke/container.log` records 2.291 s.
 - A 2,000-stream stress run (`a2000-jvm-defaults`) was abandoned before load started and has no results.
   Heap and direct-memory behaviour at higher stream counts is still open for phase 5.
 - `docker stats` memory is cgroup usage and includes some file cache.
@@ -151,12 +189,33 @@ Limits of these numbers:
   `--release 25` fails there. The parent POM's `no-ct-sym` profile (activated when `${java.home}/lib/ct.sym` is
   missing) falls back to `-source/-target 25`. Temurin, used in Docker and CI, keeps `--release 25`.
 
+## Porting risks
+
+### gRPC `Send` vs `onNext` (grpc-java 1.86.0)
+
+grpc-go `Send` returns an error when the stream is finished. The Go gateway then returns before
+`POST /v1/commands/{id}/dispatched` and before XACK/XDEL, so the Redis entry stays in the pending list.
+
+grpc-java `ServerCallStreamObserver.onNext` does not consult `isReady`. With an `onCancelHandler` set,
+`onNext` after cancel returns normally and does not throw. A gateway that treated that return as a
+successful send would mark the command `DISPATCHED` and XACK a frame the device never got. No service
+code does that yet: `stream-gateway` is still a placeholder, and the spike only echoes.
+
+A command the peer did not receive is recovered by the 3 s ACK deadline and the dispatcher retry scan.
+`XAUTOCLAIM` only redelivers entries that were not acknowledged. Go can also mark `DISPATCHED` after
+`Send` returns nil for a message the device never processed, because `Send` means the transport accepted
+the message. grpc-java's outbound buffer is flow-controlled; it is not unbounded.
+
+Phase 2 stream-gateway waits until `isReady` and keeps a cancel flag that refuses further sends. Tests
+cover send-after-cancel and not-ready backpressure.
+
 ## Rollout, rollback, verification
 
 Rollout happens per service, behind lab image variables. Rollback means selecting the Go image again.
 Verification:
-- `java/mvnw -f java/pom.xml verify` runs the default reactor and `ContractTest`.
-- `-Pspike` builds the spike.
+- `java/scripts/mvn -B verify` runs the default reactor, unit tests, Docker integration tests and `ContractTest`.
+  `java/scripts/mvn` picks a JDK 25 when `JAVA_HOME` is older. `java/mvnw` alone follows `JAVA_HOME`.
+- `-Pspike` builds the spike (`java/scripts/mvn -Pspike package`).
 - `java/scripts/spike-measure` reproduces the table.
 - Phase 3 compares the behaviour of the Java and Go implementations; phase 4 compares their performance.
 

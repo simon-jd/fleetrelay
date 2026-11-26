@@ -54,7 +54,7 @@ public class EchoRelayService extends DeviceRelayServiceGrpc.DeviceRelayServiceI
                             .setExpiresAt(now()));
                     default -> resp.setHeartbeat(Relay.ServerHeartbeat.newBuilder().setServerTime(now()));
                 }
-                synchronized (call) { // StreamObserver is not thread-safe; also exercises JEP 491 (no pinning)
+                synchronized (call) { // StreamObserver is not thread-safe. The lock is uncontended and nothing parks in it, so this does not show JEP 491.
                     call.onNext(resp.build());
                 }
                 framesOut.incrementAndGet();

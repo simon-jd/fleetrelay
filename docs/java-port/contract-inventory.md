@@ -45,7 +45,7 @@ Command payload conversion (gateway main.go:273-276): `json.Unmarshal(c.Payload,
 | 5 | Register local connection (generation, command buffer 16); registering closes the previous connection's `Replaced` channel for the same device | 116-117, registry.go:29-41 |
 | 6 | Send `ServerHello{session_id, session_generation, heartbeat_interval_seconds=5, server_time=now}` | 122 |
 | 7 | Receive loop (goroutine): heartbeat/ack/telemetry/alert as in table 1.1; ACK POST timeout 3 s; ACK POST failure ends stream | 125-162 |
-| 8 | Main loop selects: ctx done → `ctx.Err()`; replaced → `codes.Aborted` `superseded by newer session generation`; recv error → returned; routed command → Send, then `POST /v1/commands/{id}/dispatched` (3 s timeout) `{"device_id","gateway_id","session_generation"}`, then XACK+XDEL; 5 s ticker → ServerHeartbeat | 163-192 |
+| 8 | Main loop selects: ctx done → `ctx.Err()`; replaced → `codes.Aborted` `superseded by newer session generation`; recv error → returned; routed command → `Send`, and **on Send error return immediately** (no `/dispatched` POST, no XACK/XDEL, entry stays in the PEL). On Send success: `POST /v1/commands/{id}/dispatched` (3 s timeout) `{"device_id","gateway_id","session_generation"}`, then XACK+XDEL. `Send` returning nil means grpc-go accepted the message; the device may still never see it, and the command can still be marked DISPATCHED. Recovery of a command the peer did not receive is the ACK deadline plus the dispatcher retry scan, not `XAUTOCLAIM` (`XAUTOCLAIM` only redelivers entries that were not XACK'd). 5 s ticker → ServerHeartbeat | 163-192 |
 | 9 | On exit: remove from registry only if same generation; delete presence key only if its value is still byte-equal to what this stream wrote (Lua) | 117-121, 44 |
 
 Errors returned without a gRPC status (ACK device mismatch, `persist ACK: ...`, `persist DISPATCHED: ...`, `ack Redis delivery: ...`) surface to the client as `codes.Unknown` with that message (grpc-go default).
@@ -64,7 +64,7 @@ Router: Go 1.22 `http.ServeMux` method patterns (server.go:24-37). Listen `HTTP_
 |---|---|---|
 | JSON success/error body | `json.NewEncoder(w).Encode(v)` → compact JSON **followed by `\n`**; header `Content-Type: application/json`; status written before body | server.go:133-137 |
 | Error body | `{"error":"<message>"}\n` | server.go:154 |
-| Request decoding | body limited to 1 MiB (`MaxBytesReader`, 1<<20); `DisallowUnknownFields` (also nested); decodes the first JSON value only (trailing bytes ignored); empty body, bad JSON, wrong type, unknown field, bad RFC 3339 time → 400 `invalid request` | server.go:123-132 |
+| Request decoding | body limited to 1 MiB (`MaxBytesReader`, 1<<20). `encoding/json` matches field names case-insensitively. `DisallowUnknownFields` (also nested). The decoder reads the first JSON value only (trailing bytes ignored). This REST reader is not the journal reader: the journal rejects trailing data and caps the file at 16 MiB (journal.go:77-85; §11.1). Empty body, bad JSON, wrong type (including a JSON number where a string or int is required, so `ttl_seconds` `30.0` fails), unknown field, bad RFC 3339 time → 400 `invalid request`. Java: `GoJson.restReader()` for this row, `GoJson.strictReader()` for the journal | server.go:123-132 |
 | Token comparison | length-equal then `subtle.ConstantTimeCompare` | server.go:45-47, 116 |
 | Bearer parsing | header `Authorization` must start with exact `Bearer ` (case-sensitive, one space); rest is the token | server.go:48-54 |
 | Unknown path / wrong method | Go mux defaults: `404 page not found\n` (text/plain); method mismatch `405 Method Not Allowed\n` with `Allow` header. `GET` patterns also answer `HEAD`. Paths with `//` get a 301 to the cleaned path | Go stdlib |
@@ -102,7 +102,7 @@ Defaults (control-api main.go:82): `INTERNAL_SHARED_TOKEN=dev-internal-only`, `D
 | `POST /v1/sessions` | internal | `{"device":{Device},"gateway_id":string}` (Device fields below; all optional for decode) | 201 DeviceSession | 403; 400 decode; 400 `invalid request: device_id and gateway_id are required`; 500 DB | server.go:30,168-182; service.go:49-54 |
 | `POST /v1/leases/acquire` | mutation | `{"device_id":string,"ttl_seconds":int?}`; ttl_seconds if present must be 1..300 else 400 `invalid request`; **value otherwise ignored** (lease TTL fixed 30 s) | 201 Lease (also 201 when an existing ACTIVE lease of the same operator is returned unchanged) | 403; 400 decode/ttl; 403 role not operator/admin; 400 `invalid request` empty device_id/operator; 404 device missing; 409 `control lease is held by another operator`; 500 | server.go:31,183-202; service.go:56-64; main.go:70; store.go:128-174 |
 | `POST /v1/commands` | mutation | `{"device_id","lease_id","idempotency_key","command_type","payload"(any JSON, default `{}`),"delivery_policy"(`REQUIRE_ONLINE` default \| `QUEUE_UNTIL`),"expires_at"(RFC 3339)}` | 201 Command (new); **200 Command (idempotent replay by (operator_id, device_id, idempotency_key); body not compared)** | 403; 400 decode; 403 role; 400 `invalid request` any of device_id/lease_id/idempotency_key/command_type empty; 400 `command has expired` if expires_at zero/≤now; 400 `invalid request: payload must be JSON`; 400 bad policy; REQUIRE_ONLINE only: 503 presence error, 422 offline (checked **before** idempotency replay); 409 `stale control lease` (lease row missing for (lease, device, operator), not ACTIVE, expired, **or any DB error on that query**); 404 device row missing; 400 `invalid request` capability not in device capabilities; 500 (incl. concurrent unique violation) | server.go:32,203-227; service.go:80-113; store.go:193-237 |
-| `GET /v1/commands/{id}` | query | – | 200 Command | 403; 404 `not found`; **500 if id is not a valid UUID** (pgx encode error) | server.go:33,228-235; store.go:253-259 |
+| `GET /v1/commands/{id}` | query | – | 200 Command | 403; 404 `not found`; **500 if id is not a valid UUID**. pgx sends the Go string as text and PostgreSQL raises `22P02` (`invalid_text_representation`). That is a server error, not a client-side encode error. Java must not parse the UUID before the query: a client-side reject would answer 400 instead of 500 | server.go:33,228-235; store.go:253-259 |
 | `POST /v1/commands/{id}/dispatched` | internal | `{"device_id","gateway_id","session_generation":uint64}` | 200 `{"command":Command,"duplicate":bool}` (`duplicate:true` when status already DISPATCHED/SUCCEEDED/FAILED) | 403; 400 decode; 400 `invalid request` if any field empty/0; 404; 409 `stale device session` (device mismatch, or attempt/session fence fails); 409 `invalid command state transition` (status not PENDING_TRANSPORT and not in duplicate set); 400 `command has expired`; 500 | server.go:34,236-251; service.go:115-120; store.go:292-346 |
 | `POST /v1/commands/{id}/ack` | internal | `{"device_id","gateway_id","session_generation","lease_epoch","device_sequence","result"("SUCCEEDED"\|"FAILED"),"detail"}` | 200 `{"command":Command,"duplicate":bool}` (`true` when status already == result) | 403; 400 decode; 400 `invalid request` if any id empty or any number 0, or result not SUCCEEDED/FAILED; 404; 400 `invalid request` device_id/lease_epoch/device_sequence mismatch with command; 409 `stale device session`; 409 `ack conflicts with terminal result`; 400 `command has expired` (PENDING_TRANSPORT and expired); 409 `invalid command state transition: X -> Y`; 500 | server.go:35,252-271; service.go:122-130; store.go:348-404 |
 
@@ -128,7 +128,7 @@ Timestamps: Go `time.Time` → RFC 3339 with up to 9 fractional digits, trailing
 | Path | Response | Notes |
 |---|---|---|
 | `GET /healthz` | 200 body `{"status":"ok"}` (no newline), Content-Type sniffed `text/plain; charset=utf-8` | 481 |
-| `GET /readyz` | 200 `{"status":"ok"}`; 503 `unavailable\n` (`http.Error`, text/plain, `X-Content-Type-Options: nosniff`) when Redis PING fails or `GET {CONTROL_API_URL}/readyz` is not 2xx / fails / body not JSON object | 482-493; the control-api call has no timeout beyond the request context |
+| `GET /readyz` | 200 `{"status":"ok"}`; 503 `unavailable\n` (`http.Error`, text/plain, `X-Content-Type-Options: nosniff`) when Redis PING fails, or `GET {CONTROL_API_URL}/readyz` is not 2xx, the transport fails, or `json.Decoder.Decode` into `map[string]any` fails. Decode accepts a JSON `null` (the map stays nil) and ignores trailing bytes. An empty body, array, string or number fails and yields 503 | 482-493; the control-api call has no timeout beyond the request context |
 | `GET /metrics` | 200 body exactly `fleetrelay_up 1\n` (no HELP/TYPE), Content-Type sniffed `text/plain; charset=utf-8` | 494 |
 | `GET /ws` | WebSocket (coder/websocket v1.8.15) | 495 |
 
@@ -144,13 +144,22 @@ HTTP server errors are ignored (`go srv.ListenAndServe()`, 497). gRPC listen fai
 | Outbound reliable queue | capacity **64** (`relay.NewOutbound(64)`); non-blocking push; full → `ErrSlowConsumer` | 358; outbound.go:18-32 |
 | Writer | one goroutine writes text frames from the queue; write error cancels the connection context | 361-368 |
 | Read error / EOF | handler returns; `CloseNow()` (TCP close, no close frame) | 372-375, 356 |
+| Frame type | `Read` returns text and binary; the type is discarded, so a binary frame whose payload is the same JSON is handled as a text frame | 372 |
 | Slow consumer close | close code **1013** (`StatusTryAgainLater`), reason `resume required`; only evaluated after `lease.acquire`/`command.request` handling (`e` is the push/post error of that branch); a full queue during other frame types just drops the frame | 454-457 |
 | Telemetry coalescing | `Outbound.PutTelemetry/DrainTelemetry` keyed `device + "\x00" + topic`, latest value wins. **Implemented and unit-tested but never wired**: the gateway never emits `telemetry.update` or `device.event` frames | outbound.go:34-46 |
 
 ### 3.3 Envelope
 
-Inbound (parsed with `json.Unmarshal`, unknown fields such as `sent_at`, `message_id` ignored) (main.go:295-301):
-`{"schema_version":1,"message_id":string,"type":string,"device_id":string,"payload":<raw JSON>}`. Not valid JSON or `schema_version != 1` → error frame `invalid envelope`, connection stays open (377-380).
+Inbound (`json.Unmarshal` into the envelope struct, main.go:295-301, 377-380). Unknown fields (`sent_at`, and any other unmatched name) are ignored. Object keys match case-insensitively (`Schema_Version` selects `schema_version`; a key the Go struct does not have is ignored, not an error). Types are strict, with no scalar coercion:
+
+| JSON | Result |
+|---|---|
+| `schema_version` number `1` | accepted |
+| `schema_version` `"1"`, `1.0`, `1e0`, `1.5`, `true` | unmarshal error → `invalid envelope` |
+| `schema_version` `null` | int becomes 0, then `schema_version != 1` → `invalid envelope` |
+| `type` or `device_id` as a number or bool (`5`, `true`, `7`) | unmarshal error → `invalid envelope` |
+
+Any unmarshal error, or `schema_version != 1`, sends `invalid envelope` and the connection stays open. Shape: `{"schema_version":1,"message_id":string,"type":string,"device_id":string,"payload":<raw JSON>}`.
 
 Outbound (`push`, main.go:303-306): Go map marshal → keys sorted: `{"device_id":"<id or empty string>","payload":<value>,"schema_version":1,"type":"<type>"}`. No `message_id`, `sent_at`, `event_id`, `event_cursor`. `device_id` is always present (empty string when not device-scoped).
 
@@ -158,12 +167,14 @@ Outbound (`push`, main.go:303-306): Go map marshal → keys sorted: `{"device_id
 
 | Inbound `type` | Precondition | Action | Outbound frame(s) |
 |---|---|---|---|
-| `authenticate` payload `{"token":string}` | – | plain equality (not constant-time) vs `DEV_OPERATOR_TOKEN` then `DEV_VIEWER_TOKEN`; re-authentication allowed | `authenticated` payload `{"operator_id":"dev-operator"\|"dev-viewer","role":"operator"\|"viewer"}`; else `error` `{"message":"invalid development token"}` |
+| `authenticate` payload `{"token":string}` | – | plain equality (not constant-time) vs `DEV_OPERATOR_TOKEN` then `DEV_VIEWER_TOKEN`; re-authentication allowed. A **failed** re-auth does not clear `operator`, token or role: the previous identity stays, and the error frame is sent. `watchCommand` copies the Bearer token when it starts and keeps that copy if the socket later re-authenticates | `authenticated` payload `{"operator_id":"dev-operator"\|"dev-viewer","role":"operator"\|"viewer"}`; else `error` `{"message":"invalid development token"}` |
 | `subscribe` (payload ignored, console sends `{"topics":[...]}`) | authenticated, else `error` `authenticate first` | sets subscribed; `GET /v1/devices` with `Authorization: Bearer <auth token>` | `snapshot` payload `{"devices":[...]}` (or `null`); failure → `error` `{"message":"<client error text>"}` |
 | `resume` (payload ignored, console sends `{"last_event_cursor":...}`) | subscribed, else `error` `subscribe first` | none | `resume.complete` payload `{"durable_replay":false,"replayed":0}` |
-| `lease.acquire` | authenticated, else `error` (device_id echoed) `authenticate first` | payload object merged with `device_id` from envelope (payload must be JSON object or empty; envelope device_id must be non-empty, else `error` `device_id is required`); `POST /v1/leases/acquire` with `X-FleetRelay-Internal-Token`, `X-FleetRelay-Actor-ID: <operator>`, `X-FleetRelay-Actor-Role: <role>` | `lease.changed` device_id=envelope device, payload `{"lease":Lease}`; failure → `error` |
+| `lease.acquire` | authenticated, else `error` (device_id echoed) `authenticate first` | payload object merged with `device_id` from envelope (payload must be a JSON object or empty; envelope device_id must be non-empty, else `error` `device_id is required`). **`payload`: JSON `null` panics**: `json.Unmarshal` of `null` into `map[string]any` yields a nil map, and `withDevice` then assigns `device_id` (main.go:307-316). The HTTP stack logs `http: panic serving` on stderr and the socket drops with close **1006**. Missing or empty payload does not panic. A non-object payload returns the `device_id is required` error frame instead. Phase 2 Java: return that error frame for `null` too, and do not panic. `POST /v1/leases/acquire` with `X-FleetRelay-Internal-Token`, `X-FleetRelay-Actor-ID: <operator>`, `X-FleetRelay-Actor-Role: <role>` | `lease.changed` device_id=envelope device, payload `{"lease":Lease}`; failure → `error` |
 | `command.request` | same | same merge; `POST /v1/commands` with same headers | `command.status` payload = Command JSON from control-api; if status not UI-terminal start `watchCommand`; failure → `error` |
 | anything else | – | – | `error` (device_id echoed) `{"message":"unsupported message type"}` |
+
+`withDevice` (main.go:307-316) re-encodes the merged object with `json.Marshal` of `map[string]any`. Keys come out sorted. Numbers are `float64` and use Go's default formatting, so `30.0` is written as `30`. `<`, `>` and `&` are escaped as `\u003c`, `\u003e` and `\u0026`. control-api decodes `ttl_seconds` into `*int`, so a Java gateway that forwarded `30.0` unchanged would get 400 `invalid request`. Phase 2 forwards through the same round-trip (`GoJson` map round-trip) before the POST. `command.request` uses the same `withDevice` path, including the `null` panic.
 
 Viewer sessions can send `lease.acquire`/`command.request`; control-api rejects (`Actor-Role: viewer` → 403) and the frame is `error` `control-api 403 Forbidden: {"error":"forbidden"}`.
 
@@ -195,8 +206,8 @@ HTTP server failure cancels the dispatcher (main.go:74-79). Shutdown timeout 3 s
 
 | Key / stream | Type | Writer | Reader | Value / fields | TTL / trimming | Source |
 |---|---|---|---|---|---|---|
-| `relay:gateway:{GATEWAY_ID}:alive` | string | gateway | dispatcher, control-api presence | instance value `"{GATEWAY_ID}:{pid}:{UnixNano}"` | `SET NX PX 3000` at start (fail → exit 1 `gateway id "<id>" is already active`); refreshed every 1 s by Lua `refreshPresence` with `3000`; Lua returns -1 when another value owns it → gateway cancels itself; on stop deleted by Lua delete-if-equal | gateway main.go:63-93, 467 |
-| `relay:presence:{device_id}` | string | gateway | control-api, dispatcher | JSON `{"gateway_id":...,"gateway_instance":...,"session_id":...,"generation":N}` (this key order) | `SET ... EX 20` on Connect (overwrite); heartbeat with matching generation runs `refreshPresence` with `20000` ms; deleted on stream end only if value byte-equal (Lua) | gateway main.go:110-121, 134-137 |
+| `relay:gateway:{GATEWAY_ID}:alive` | string | gateway | dispatcher, control-api presence | instance value `"{GATEWAY_ID}:{pid}:{UnixNano}"` | go-redis v9 `SetNX` of `3*time.Second` encodes as `SET <key> <instance> EX 3 NX` (`usePrecise` is false for an exact number of seconds), not `PX 3000`. Failure → exit 1 `gateway id "<id>" is already active`. Refreshed every 1 s by Lua `refreshPresence` (`PEXPIRE` 3000, or `SET … PX 3000 NX` when the key is missing). A refresh **error** is logged (`refresh gateway liveness`) and the loop continues. Lua result `< 0` (another value owns the key) cancels the gateway. On stop, Lua delete-if-equal | gateway main.go:63-93, 467 |
+| `relay:presence:{device_id}` | string | gateway | control-api, dispatcher | JSON `{"gateway_id":...,"gateway_instance":...,"session_id":...,"generation":N}` (this key order) | `SET ... EX 20` on Connect (overwrite). A heartbeat whose generation matches runs `refreshPresence` with `20000` ms and **discards the error and the -1 result**: a lost or stolen presence key does not end the stream. Deleted on stream end only if the value is still byte-equal (Lua) | gateway main.go:110-121, 134-137 |
 | `relay:gateway:{GATEWAY_ID}:commands` | stream | dispatcher | gateway (group) | XADD `*` fields: `delivery_id`=outbox_id, `attempt`=N (decimal), `command_id`, `command`=Command JSON, `generation`=target session generation (decimal) | **no MAXLEN**; entries XDEL'd after XACK | dispatcher main.go:134-137 |
 | `relay:fleet:events` | stream | dispatcher; gateway (alerts) | nobody in repo | dispatcher: `event_id`=outbox_id, `kind`, `payload`=outbox payload JSON; gateway: `kind=device.alert`, `device_id`, `code`, `detail` | `MAXLEN ~ 10000` | dispatcher main.go:140; gateway main.go:159 |
 | `relay:telemetry` | stream | gateway | nobody in repo | `device_id`, `topic`, `payload`=Struct text format | `MAXLEN ~ 10000`; XADD errors ignored | gateway main.go:157 |
@@ -227,6 +238,8 @@ Presence check (control-api main.go:41-64; dispatcher `requireGatewayAlive` main
 
 Redis client options: gateway and control-api use go-redis defaults (`Addr` only; retries 3, read/write timeout 3 s). Dispatcher: `MaxRetries:-1` (no retries), `ContextTimeoutEnabled:true`, Dial/Read/Write timeout **2 s** (dispatcher outbox.go:19-24). No pub/sub anywhere.
 
+Java Lettuce topology (ADR-020 decision 3; not how the Go process is written). One shared connection is wrong: `XREADGROUP … BLOCK 2000` held other commands for up to 2028 ms against 0.8 ms when the connection was free, the alive key's remaining TTL can fall to about 990 ms while its refresh waits, and a nested `MULTI` errors. An alive-key expiry does not by itself stop the gateway, because the refresh script `SET`s the key again when it is missing. Phase 2: a dedicated consumer connection whose timeout is longer than the block (`XREADGROUP`, `XAUTOCLAIM`); one shared connection for Lua, `SET`, `XADD` and `PING`; `MULTI`/`EXEC` on a dedicated locked connection or a pool, not on the Lua connection. The bytes on the wire stay the Go commands in the tables above.
+
 ---
 
 ## 6. PostgreSQL
@@ -249,7 +262,7 @@ Redis client options: gateway and control-api use go-redis defaults (`Addr` only
 
 ### 6.2 SQL issued by the Go store (`internal/control/postgres/store.go`, `outbox.go`), grouped by operation
 
-Driver: pgx v5 pool, default settings, DSN from `DATABASE_URL`. String parameters bound to uuid columns are encoded by pgx (invalid UUID text → client-side encode error → HTTP 500). `$1::text` / `$1::uuid` casts appear where one parameter is used against both types. All transactions READ COMMITTED except **CreateAttempt = SERIALIZABLE** (store.go:410). Per-device serialization: `SELECT pg_advisory_xact_lock(hashtext($1))` with `device_id`. Lock order everywhere: command row `FOR UPDATE` first, then device advisory lock (comment store.go:308-309). No `SKIP LOCKED` anywhere; no SQLSTATE inspection anywhere.
+Driver: pgx v5 pool, default settings, DSN from `DATABASE_URL`. String parameters bound to uuid columns are sent as text. Invalid UUID text is rejected by the server with SQLSTATE `22P02`, which becomes HTTP 500. That is not a pgx client-side encode error. Java must not parse the UUID before the query. `$1::text` / `$1::uuid` casts appear where one parameter is used against both types. All transactions READ COMMITTED except **CreateAttempt = SERIALIZABLE** (store.go:410). Per-device serialization: `SELECT pg_advisory_xact_lock(hashtext($1))` with `device_id`. Lock order everywhere: command row `FOR UPDATE` first, then device advisory lock (comment store.go:308-309). No `SKIP LOCKED` anywhere; no SQLSTATE inspection anywhere.
 
 **Leadership** (dispatcher; dedicated pooled connection held for process lifetime, store.go:36-71)
 ```sql
@@ -479,7 +492,7 @@ Parsing: all services use `env(k, default)` = value if non-empty else default (e
 | DEV_OPERATOR_TOKEN | control-api, gateway | `dev-operator-token` | gateway also uses it as Bearer for PEL-retirement GET | same |
 | DEV_VIEWER_TOKEN | control-api, gateway | `dev-viewer-token` | | same |
 | WS_ORIGINS | gateway | `localhost:* 127.0.0.1:*` | whitespace-separated patterns; read on **every** `/ws` request | gateway 352 |
-| MAX_DELIVERY_ATTEMPTS | dispatcher | `3` | `strconv.Atoi`; error or < 1 → 3 | dispatcher 89, 232-238 |
+| MAX_DELIVERY_ATTEMPTS | dispatcher | `3` | `uint32(envInt(...))` on a 64-bit Go `int`. `strconv.Atoi` error or a parsed value `< 1` → 3. A value that fits in int64 is then truncated to uint32: `4294967296` (`2^32`) → 0, `4294967297` → 1. A digit string outside int64 is an `Atoi` error, so the fallback stays 3. Java `GoConfig.dispatcherInt` must truncate the same way and must not reject those values | dispatcher 89, 232-238 |
 | DEVICE_ID | device-sim | `vacuum-floor-2` | | device-sim 26 |
 | GATEWAY_GRPC_ADDR | device-sim | `stream-gateway:9090` | comma-separated, each trimmed, round-robin per connection attempt | device-sim 25, 36 |
 | DEVICE_JOURNAL_PATH | device-sim | (empty) | empty → in-memory journal, no lock file, SIM_EXIT_AFTER_PERSIST disabled | device-sim 27; journal.go:56-58 |
@@ -612,7 +625,7 @@ All services log JSON lines via `slog.NewJSONHandler(os.Stdout, nil)` (level INF
 | Lab app hardening (`x-app`) | `init: true`, `restart: unless-stopped`, `read_only: true`, `tmpfs: [/tmp]`, `cap_drop: [ALL]`, `no-new-privileges:true`, `cpus: 1`, `mem_limit: 256m`, `pids_limit: 128` | tests/docker/compose.yml:2-11 |
 | Lab assertions | `ReadonlyRootfs` true, `Memory == 268435456`, `NanoCpus == 1000000000`, `Config.User == "fleetrelay"` (exact string), `id -u` != 0 via `docker compose exec`; journal read with `cat /var/lib/fleetrelay/device-N.json` inside the device container | scripts/verify-docker-lab.py:174-178, 135-136 |
 | Healthchecks | `wget -q -O /dev/null http://127.0.0.1:<port>/readyz` (lab: control-api 8080, gateways 8081, dispatcher 8082; interval 2 s, timeout 2 s, retries 30); dev compose uses `/healthz` | tests/docker/compose.yml:66-106; deploy/compose/docker-compose.yml:75-126 |
-| Image selection | env `CONTROL_API_IMAGE`, `GATEWAY_A_IMAGE`, `GATEWAY_B_IMAGE`, `DISPATCHER_IMAGE`, `DEVICE_SIM_IMAGE`, `LAB_TAG` (default `candidate`) | tests/docker/compose.yml:58-109 |
+| Image selection | `LAB_TAG` (default `candidate`) is substituted only into control-api, gateway-a, gateway-b and device-sim (`${LAB_TAG:-candidate}`). The dispatcher image is `${DISPATCHER_IMAGE:-fleetrelay-lab-dispatcher:candidate}` and does not read `LAB_TAG`, so an A/B run points `DISPATCHER_IMAGE` at the other build. Java images are selected by the `*_IMAGE` variables (`CONTROL_API_IMAGE`, `GATEWAY_A_IMAGE`, `GATEWAY_B_IMAGE`, `DISPATCHER_IMAGE`, `DEVICE_SIM_IMAGE`), not by `LAB_TAG` | tests/docker/compose.yml:58-109 |
 | Lab tokens | `INTERNAL_SHARED_TOKEN=lab-internal-only`, `DEV_OPERATOR_TOKEN=lab-operator-only` (viewer token left at default) | tests/docker/compose.yml:12-16 |
 | Device volume | `device-state:/var/lib/fleetrelay`, journals `/var/lib/fleetrelay/device-<n>.json` (writable under read-only rootfs; temp files and `.lock` created in the same dir) | tests/docker/compose.yml:107-144 |
 | Startup order | migrate (completed) → control-api (healthy) → gateways (healthy) → devices; dispatcher after control-api | tests/docker/compose.yml |
@@ -628,11 +641,11 @@ Source: `grep '^func Test'` over `*_test.go` (`go test -list` was not run; no Be
 | File | Test (subtests) | Needs | Asserts (short) |
 |---|---|---|---|
 | internal/control/service_test.go | TestLeaseFencingAndIdempotentCommand | – (memory store) | lease conflict, idempotent replay |
-| | TestStaleSessionAndLateAckReconciliation | – | stale session reject; ACK_TIMEOUT → late ACK |
+| | TestStaleSessionAndLateAckReconciliation | – | stale-session reject only; the body never builds ACK_TIMEOUT and never checks a late ACK |
 | | TestConcurrentLeaseHasSingleWinner | – | one lease winner |
 | | TestStateMachineProperty | – | CanTransition table |
 | | TestFastAckIsAtomicAndBoundToAttempt | – | ACK before DISPATCHED, attempt binding |
-| | TestListDevicesReflectsPresence | – | ONLINE/OFFLINE from presence func |
+| | TestListDevicesReflectsPresence | – | the one fixture device is ONLINE; the presence func is nil; no OFFLINE assertion |
 | internal/controlhttp/server_test.go | TestInternalEndpointRequiresSharedToken | – | `POST /v1/sessions` without token → 403 |
 | | TestReadinessFailsClosed | – | `/readyz` → 503 |
 | internal/relay/outbound_test.go | TestBoundedReliableAndCoalescedTelemetry | – | queue full → ErrSlowConsumer; telemetry latest-wins |
@@ -657,7 +670,7 @@ Source: `grep '^func Test'` over `*_test.go` (`go test -list` was not run; no Be
 | | TestJournalCancellationAndFences | temp dir | ctx cancel, stale lease/sequence |
 | tests/integration/runtime_test.go | TestRealServicesDeliverCommandToSimulator | PG, Redis, built binaries (`FLEETRELAY_TEST_BIN_DIR` with `control-api`, `stream-gateway`, `dispatcher`, `device-sim`) | REST → outbox → Redis → gateway → gRPC sim → SUCCEEDED; duplicate same id; attempts=1; dispatcher `/metrics` contains `fleetrelay_outbox_pending 0\n` |
 
-Totals: 30 top-level tests (9 pure unit, 5 journal/file, 16 integration), 6 subtests. Integration runner: `scripts/test-integration.sh` (PG 127.0.0.1:15439, Redis 127.0.0.1:16389, `go test -race -count=1 -v ./internal/control/postgres ./cmd/dispatcher ./tests/integration`).
+Totals: 29 top-level tests (10 unit, 5 journal, 14 integration) and 6 subtests. Unit is `service_test.go` (6), `server_test.go` (2), `outbound_test.go` (1) and `TestPublicationBackoffBounds` (1). Journal is the five functions in `journal_test.go`. Integration is the 14 functions under `internal/control/postgres`, `cmd/dispatcher` (excluding `TestPublicationBackoffBounds`) and `tests/integration`. The 6 subtests are `TestDeliveryFencesAndExpiry` (4) and `TestRedisPublicationFailureReusesDurableDelivery` (2). Integration runner: `scripts/test-integration.sh` (PG 127.0.0.1:15439, Redis 127.0.0.1:16389, `go test -race -count=1 -v ./internal/control/postgres ./cmd/dispatcher ./tests/integration`).
 
 ---
 
@@ -668,7 +681,7 @@ Totals: 30 top-level tests (9 pure unit, 5 journal/file, 16 integration), 6 subt
 3. Slow-consumer 1013 close only happens on `lease.acquire`/`command.request` pushes; other overflowing pushes (including `watchCommand` status pushes) are dropped silently (watcher stops).
 4. Idempotent replay of `POST /v1/commands` happens after presence/expiry/payload checks (an offline device gets 422 even for a replay), does not compare the body, and returns 200 instead of 201. Concurrent duplicates get 500 (no 23505 mapping).
 5. Any DB error during the lease lookup in CreateCommand is reported as 409 `stale control lease`.
-6. Invalid UUIDs in `/v1/commands/{id}` paths produce 500, not 404.
+6. Invalid UUIDs in `/v1/commands/{id}` paths produce 500, not 404. pgx sends the text and PostgreSQL raises `22P02`. It is not a client-side encode error. Java must not parse the UUID before the query.
 7. `ttl_seconds` is range-checked but ignored; re-acquiring an own active lease returns the same lease with 201 and does not extend it.
 8. `GET /v1/devices` returns `{"devices":null}` when the table is empty (PG store); devices registered with no capabilities store jsonb `null`.
 9. Gateway maps every non-SUCCEEDED AckResult (including REJECTED/UNSUPPORTED) to `FAILED`; alert `severity` and telemetry `observed_at` are dropped; telemetry payload is protobuf text format.
@@ -678,3 +691,7 @@ Totals: 30 top-level tests (9 pure unit, 5 journal/file, 16 integration), 6 subt
 13. Dispatcher and gateway exit 0 when they lose leadership/liveness; only startup failures exit 1 (and missing DATABASE_URL / gRPC listen failure panic with exit 2).
 14. XAUTOCLAIM always starts at `0-0` and the gateway claims entries to itself after 3 s idle; PEL entries for terminal commands are retired via a GET using the dev operator Bearer token.
 15. Device-sim fingerprint is SHA-256 of Go's deterministic proto encoding (generation zeroed); a Java sim reading a Go-written journal must produce identical bytes (map-key ordering in `Struct`) or it will reject replays as `command_fingerprint_conflict`. Journal `result` is numeric (1), not the enum name.
+16. `"payload":null` on `lease.acquire` or `command.request` panics the Go gateway (`withDevice` assigns into a nil map). The socket closes with 1006 and stderr shows `http: panic serving`. Phase 2 Java returns `device_id is required` instead of panicking.
+17. Binary WebSocket frames are accepted (`Read`'s message type is ignored). A failed re-auth keeps the previous operator, token and role. `watchCommand` keeps the Bearer token it was started with.
+18. `withDevice` re-encodes with sorted keys, `float64` number spelling (`30.0` → `30`) and HTML escapes (`<`, `>`, `&`). Forwarding `ttl_seconds` `30.0` verbatim gets 400 from control-api.
+19. grpc-java 1.86.0 `onNext` ignores `isReady`, and with an `onCancelHandler` set it returns normally after cancel. The Go gateway skips `/dispatched` and XACK when `Send` errors. Recovery of an unreceived command is the ACK deadline plus the retry scan, not `XAUTOCLAIM`. Go can also mark DISPATCHED a command the device never received, because `Send` only means the transport accepted it. The grpc-java buffer is not unbounded. No service code has this bug yet. See ADR-020 "Porting risks".
