@@ -30,9 +30,9 @@ which the lab healthcheck needs. Override JVM sizing at run time with `JAVA_TOOL
 
 | Module | Purpose |
 |---|---|
-| fleetrelay-contract | proto-generated gRPC/protobuf classes, WebSocket envelope DTO |
-| fleetrelay-core | domain model, state machines |
-| fleetrelay-store | JdbcClient store (hand-written SQL) + in-memory store |
+| fleetrelay-contract | proto-generated gRPC/protobuf classes, WebSocket DTOs (inbound envelope, sorted-key outbound frames) |
+| fleetrelay-core | domain model, state machine, ControlService, Store interface, Go-compatible JSON, in-memory store (unit tests) |
+| fleetrelay-store | PostgreSQL store on JdbcClient + HikariCP (SQL ported verbatim), dispatcher advisory-lock leadership |
 | control-api, dispatcher, stream-gateway, device-sim | the four services |
 | loadgen, wsprobe | load generator, WebSocket e2e probe |
 | benchmarks, jcstress-tests | JMH and jcstress |

@@ -1,6 +1,8 @@
 /**
- * Domain model, state machines, injected Clock and error types.
- *
- * <p>Placeholder created in phase 0.3 so the reactor layout is fixed; filled in phase 1.
+ * Port of {@code internal/control}: domain model ({@link dev.fleetrelay.core.model}), error kinds
+ * ({@link dev.fleetrelay.core.ControlException}), the {@link dev.fleetrelay.core.Store} port, the
+ * {@link dev.fleetrelay.core.ControlService} with an injectable {@link java.time.Clock}, Go-compatible JSON
+ * ({@link dev.fleetrelay.core.json.GoJson}) and the in-memory reference store
+ * ({@link dev.fleetrelay.core.memory.MemoryStore}).
  */
 package dev.fleetrelay.core;

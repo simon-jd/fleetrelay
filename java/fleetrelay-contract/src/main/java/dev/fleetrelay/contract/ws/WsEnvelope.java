@@ -5,11 +5,11 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import tools.jackson.databind.JsonNode;
 
 /**
- * WebSocket JSON envelope exchanged between stream-gateway and the browser console.
+ * Inbound (browser to server) WebSocket JSON envelope.
  *
  * <p>Mirrors {@code envelope} in {@code cmd/stream-gateway/main.go}: field names are snake_case and must not change.
- * The Go gateway builds server pushes as a map without {@code message_id}, so a null id is omitted on output rather
- * than serialised as {@code ""} or {@code null}. {@code payload} stays raw JSON; its shape depends on {@code type}.
+ * {@code payload} stays raw JSON; its shape depends on {@code type}. Outbound frames use {@link WsFrame}, which has
+ * the sorted key order of the Go gateway's map-based {@code push}.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record WsEnvelope(
@@ -19,11 +19,6 @@ public record WsEnvelope(
         @JsonProperty("device_id") String deviceId,
         @JsonProperty("payload") JsonNode payload) {
 
-    /** The only schema version the Go gateway emits. */
+    /** The only schema version the Go gateway accepts and emits. */
     public static final int SCHEMA_VERSION = 1;
-
-    /** A server push in the form the Go gateway produces ({@code schema_version} 1, no {@code message_id}). */
-    public static WsEnvelope push(String type, String deviceId, JsonNode payload) {
-        return new WsEnvelope(SCHEMA_VERSION, null, type, deviceId, payload);
-    }
 }
