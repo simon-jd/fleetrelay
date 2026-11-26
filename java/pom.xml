@@ -115,6 +115,11 @@
   </dependencyManagement>
 
   <build>
+    <!--
+      Version-free artifact names (target/<module>.jar), so deploy/docker/java-service.Dockerfile copies a service's
+      executable jar by its exact name instead of a glob. The local repository layout is unaffected.
+    -->
+    <finalName>${project.artifactId}</finalName>
     <pluginManagement>
       <plugins>
         <plugin>
@@ -124,6 +129,36 @@
         </plugin>
       </plugins>
     </pluginManagement>
+    <plugins>
+      <!--
+        Fail at validate, before anything compiles, when the JDK or Maven is too old. A JDK 21 JAVA_HOME otherwise
+        only fails later with "release version 25 not supported". Version managed by spring-boot-starter-parent.
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>enforce-build-environment</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion>
+                  <version>[${java.version},)</version>
+                  <message>FleetRelay (Java) needs JDK ${java.version} or newer. Run Maven through java/scripts/mvn, which picks a JDK ${java.version}+ even when JAVA_HOME points at an older one.</message>
+                </requireJavaVersion>
+                <requireMavenVersion>
+                  <version>[3.9,)</version>
+                  <message>FleetRelay (Java) needs Maven 3.9 or newer. Run Maven through java/scripts/mvn (Maven Wrapper, pinned in java/.mvn/wrapper/maven-wrapper.properties).</message>
+                </requireMavenVersion>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
   </build>
 
   <profiles>

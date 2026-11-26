@@ -20,11 +20,13 @@ never edited here.
 ## Container images
 
 ```sh
-docker build -f deploy/docker/java-service.Dockerfile --build-arg SERVICE=<module> -t fleetrelay-java-<module>:dev .
+docker build -f deploy/docker/java-service.Dockerfile --build-arg SERVICE=<module> -t fleetrelay-java-<module>:candidate .
 ```
 
 The images run as a non-root user with a read-only root fs and only `/tmp` writable. They also include `wget`,
-which the lab healthcheck needs. Override JVM sizing at run time with `JAVA_TOOL_OPTIONS`.
+which the lab healthcheck needs. Change JVM sizing or the garbage collector with `JDK_JAVA_OPTIONS`. The image
+sets no collector; a selector in both `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` aborts the process. Replacing
+`JAVA_TOOL_OPTIONS` drops the image caps, so a full replacement must repeat every cap.
 
 ## Modules
 

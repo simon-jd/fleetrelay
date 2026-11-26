@@ -1,142 +1,324 @@
 #!/usr/bin/env python3
-"""Phase-0 spike measurement: run fleetrelay-java-spike:dev under the lab container limits, drive it with the
-host-side LoadClient and record startup-to-readyz, RSS (docker stats), thread/pid count, JVM pools and OOM state.
+"""Phase-0 spike measurement: run the spike image under the lab container limits, drive it with the host-side
+LoadClient and record startup-to-readyz, RSS (docker stats), thread/pid count, JVM pools and OOM state.
 
-Usage (from the repo root):
-  java/scripts/spike-measure LABEL "JAVA_TOOL_OPTIONS value" [streams] [duration_s]
-An empty options string keeps the image's default JAVA_TOOL_OPTIONS.
+Usage (from the repo root, after java/scripts/mvn -B -Pspike -pl spike -am package -DskipTests):
+  java/scripts/spike-measure [--image IMAGE] LABEL ["JAVA_TOOL_OPTIONS value"] [streams] [duration_s]
+An empty options string keeps the image's default JAVA_TOOL_OPTIONS; a non-empty one replaces it, which is how the
+a-jvm-defaults and b-ram75 variants drop the image's caps.
 Writes docs/evidence/2026-11-25-java-spike/<LABEL>/ (host-state.txt, run.txt, container.log, client.log).
-The container is named frj-spike and is removed at the end. It runs without --rm so State.OOMKilled can still
-be inspected if the JVM dies; cleanup is explicit (docker rm -f).
+The container is named frj-spike. It runs without --rm so State.OOMKilled can still be inspected if the JVM dies.
+Once it has been started, its final state and log are always recorded and the container and the load client are
+always removed (try/finally). If the container stops during the load, sampling stops and the client is terminated.
+Exit status: 0 when the server became ready, the client exited 0 and the container was still running at the end;
+1 when the measurement ran but one of those failed; 2 when it could not start (missing jar or image, host-state
+failure, docker error).
 """
+import argparse
+import dataclasses
+import http.client
 import json
 import os
+import re
 import subprocess
 import sys
-import threading
 import time
 import urllib.request
+from typing import Callable
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dockerstats  # noqa: E402  (sibling module, needs the path above)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EVIDENCE = os.path.join(ROOT, 'docs', 'evidence', '2026-11-25-java-spike')
-IMAGE = 'fleetrelay-java-spike:dev'
+DEFAULT_IMAGE = 'fleetrelay-java-spike:dev'
 NAME = 'frj-spike'
-JAR = os.path.join(ROOT, 'java', 'spike', 'target', 'spike-0.1.0-SNAPSHOT.jar')
+JAR = os.path.join(ROOT, 'java', 'spike', 'target', 'spike.jar')
+READY_TIMEOUT_S = 60
+SAMPLE_INTERVAL_S = 15
+CLIENT_STOP_TIMEOUT_S = 10
+HTTP_ERRORS = (OSError, ValueError, http.client.HTTPException)
+STATE_KEYS = ('Status', 'Running', 'OOMKilled', 'ExitCode', 'Error', 'FinishedAt')
 
 
-def sh(*cmd, check=False):
-    p = subprocess.run(cmd, capture_output=True, text=True)
-    if check and p.returncode != 0:
-        raise SystemExit(f'{cmd} failed: {p.stderr}')
-    return p.stdout.strip()
+class MeasurementError(Exception):
+    """The measurement could not start or a docker step failed; the message says which."""
 
 
-def get(url, timeout=2):
+class Docker:
+    """The docker CLI. `runner` is subprocess.run; tests pass a fake."""
+
+    def __init__(self, runner=subprocess.run):
+        self._runner = runner
+
+    def run(self, *args):
+        """CompletedProcess of `docker args...`; judging a non-zero exit is up to the caller."""
+        return self._runner(['docker', *args], capture_output=True, text=True)
+
+    def output(self, *args):
+        """stdout of `docker args...`; a non-zero exit raises MeasurementError."""
+        p = self.run(*args)
+        if p.returncode != 0:
+            raise MeasurementError(f'docker {" ".join(args)} failed (exit {p.returncode}): {p.stderr.strip()}')
+        return p.stdout.strip()
+
+
+def http_get(url, timeout):
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return r.status, r.read().decode()
 
 
-def docker_stats():
-    out = sh('docker', 'stats', '--no-stream', '--format', '{{json .}}', NAME)
-    return json.loads(out) if out else {}
+def run_host_state(label):
+    return subprocess.run([os.path.join(ROOT, 'java', 'scripts', 'host-state'), label], capture_output=True, text=True)
 
 
-def main():
-    label = sys.argv[1]
-    opts = sys.argv[2] if len(sys.argv) > 2 else ''
-    streams = sys.argv[3] if len(sys.argv) > 3 else '200'
-    duration = sys.argv[4] if len(sys.argv) > 4 else '180'
-    out_dir = os.path.join(EVIDENCE, label)
+def start_client(cmd, log_file):
+    return subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT)
+
+
+@dataclasses.dataclass(frozen=True)
+class Host:
+    """Everything outside this process that the measurement touches; tests pass fakes."""
+    docker: Docker
+    http_get: Callable
+    host_state: Callable
+    start_client: Callable
+    sleep: Callable = time.sleep
+    clock: Callable = time.monotonic
+
+    @staticmethod
+    def real():
+        return Host(Docker(), http_get, run_host_state, start_client)
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    label: str
+    image: str
+    java_tool_options: str
+    streams: int
+    duration_s: int
+    jar: str = JAR
+
+
+class Measurement:
+    def __init__(self, settings, host, out_dir, log):
+        self._s = settings
+        self._host = host
+        self._docker = host.docker
+        self._out_dir = out_dir
+        self._log = log
+
+    def say(self, *parts):
+        line = ' '.join(str(p) for p in parts)
+        print(line, flush=True)
+        self._log.write(line + '\n')
+        self._log.flush()
+
+    def run(self):
+        """Exit status as described in the module docstring; MeasurementError before anything was started."""
+        if not os.path.isfile(self._s.jar):
+            raise MeasurementError(f'{self._s.jar} is missing; build it with '
+                                   'java/scripts/mvn -B -Pspike -pl spike -am package -DskipTests')
+        self._record_host_state()
+        image_id = self._docker.output('image', 'inspect', '--format', '{{.Id}}', self._s.image)
+        self._docker.run('rm', '-f', NAME)  # leftover of an aborted run; "no such container" is fine
+        run_args = self._run_args()
+        self.say('label:', self._s.label)
+        self.say('image:', self._s.image, image_id)
+        self.say('docker_run:', 'docker', ' '.join(run_args))
+        self.say('java_tool_options:', self._s.java_tool_options or '(image default)')
+        try:
+            started = self._host.clock()
+            self._docker.output(*run_args)
+            return self._measure(started)
+        finally:
+            self._record_and_remove_container()
+
+    def _run_args(self):
+        args = ['run', '-d', '--name', NAME, '--cpus', '1', '--memory', '256m', '--pids-limit', '128',
+                '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                '-p', '127.0.0.1::8081', '-p', '127.0.0.1::9090']
+        if self._s.java_tool_options:
+            args += ['-e', f'JAVA_TOOL_OPTIONS={self._s.java_tool_options}']
+        return args + [self._s.image]
+
+    def _measure(self, started):
+        base = f'http://127.0.0.1:{self._host_port("8081/tcp")}'
+        grpc_target = f'127.0.0.1:{self._host_port("9090/tcp")}'
+        ready_ms = self._wait_ready(base, started)
+        self.say('startup_to_readyz_ms (docker run -> first 200, includes container start):', ready_ms)
+        if ready_ms is None:
+            self.say('NOT READY; see container.log')
+            return 1
+        self._host.sleep(3)
+        self.say('spring_started_line:', self._started_line())
+        self._sample('idle', base)
+        client_rc, peak_bytes = self._drive_load(base, grpc_target)
+        self._sample('after-load', base)
+        self.say('peak_sampled_docker_mem_mib:', '?' if peak_bytes is None else round(peak_bytes / 1048576, 1))
+        self.say('client_summary:', self._client_summary())
+        return 0 if client_rc == 0 and self._running() else 1
+
+    def _record_host_state(self):
+        p = self._host.host_state(f'java-spike-{self._s.label}')
+        with open(os.path.join(self._out_dir, 'host-state.txt'), 'w') as f:
+            f.write(p.stdout + p.stderr)
+        if p.returncode != 0:
+            raise MeasurementError(f'host-state failed (exit {p.returncode}); see host-state.txt')
+
+    def _host_port(self, container_port):
+        lines = self._docker.output('port', NAME, container_port).splitlines()
+        if not lines or ':' not in lines[0]:
+            raise MeasurementError(f'docker port {NAME} {container_port} printed no host port')
+        return lines[0].rsplit(':', 1)[1]
+
+    def _wait_ready(self, base, started):
+        while self._host.clock() - started < READY_TIMEOUT_S:
+            try:
+                if self._host.http_get(base + '/readyz', 0.5)[0] == 200:
+                    return int((self._host.clock() - started) * 1000)
+            except HTTP_ERRORS:
+                pass
+            self._host.sleep(0.05)
+        return None
+
+    def _started_line(self):
+        logs = self._docker.run('logs', NAME)
+        hits = [l for l in (logs.stdout + logs.stderr).splitlines() if 'Started SpikeApplication' in l]
+        return hits[0].split(': ', 1)[-1] if hits else '?'
+
+    def _sample(self, tag, base):
+        stats = self._docker.run('stats', '--no-stream', '--format', '{{json .}}', NAME)
+        if stats.returncode != 0:
+            detail = (stats.stderr or stats.stdout).strip()
+            self.say(f'sample {tag}: docker stats exit {stats.returncode}: {detail}')
+            raise MeasurementError(f'docker stats failed (exit {stats.returncode})')
+        row = next(iter(dockerstats.parse_rows(stats.stdout)), {})
+        try:
+            jvm = json.loads(self._host.http_get(base + '/spike/stats', 5)[1])
+        except HTTP_ERRORS as e:
+            jvm = {'error': str(e)}
+        self.say(f'sample {tag}: docker mem={row.get("MemUsage")} cpu={row.get("CPUPerc")} pids={row.get("PIDs")}')
+        self.say(f'sample {tag}: jvm', json.dumps(jvm, sort_keys=False))
+        return row
+
+    def _drive_load(self, base, grpc_target):
+        """Run the client to completion, sampling every SAMPLE_INTERVAL_S; (client exit code, peak used bytes)."""
+        cmd = ['java', '-Dloader.main=dev.fleetrelay.spike.client.LoadClient', '-cp', self._s.jar,
+               'org.springframework.boot.loader.launch.PropertiesLauncher', '--target', grpc_target,
+               '--streams', str(self._s.streams), '--duration-s', str(self._s.duration_s), '--report-s', '15']
+        self.say('client:', ' '.join(cmd))
+        peak = None
+        with open(os.path.join(self._out_dir, 'client.log'), 'w') as client_log:
+            client = self._host.start_client(cmd, client_log)
+            try:
+                elapsed = 0
+                while client.poll() is None:
+                    self._host.sleep(SAMPLE_INTERVAL_S)
+                    if client.poll() is not None:
+                        break
+                    elapsed += SAMPLE_INTERVAL_S
+                    used = dockerstats.mem_used_bytes(self._sample(f'load+{elapsed}s', base))
+                    if used is not None:
+                        peak = used if peak is None else max(peak, used)
+                    if not self._running():
+                        self.say('container_stopped_during_load: terminating the client')
+                        break
+            finally:
+                self._stop(client)
+        self.say('client_exit_code:', client.returncode)
+        return client.returncode, peak
+
+    @staticmethod
+    def _stop(client):
+        if client.poll() is not None:
+            return
+        client.terminate()
+        try:
+            client.wait(timeout=CLIENT_STOP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            client.kill()
+            client.wait()
+
+    def _running(self):
+        p = self._docker.run('inspect', '--format', '{{.State.Running}}', NAME)
+        return p.returncode == 0 and p.stdout.strip() == 'true'
+
+    def _client_summary(self):
+        with open(os.path.join(self._out_dir, 'client.log')) as f:
+            summary = [l for l in f if l.startswith('summary')]
+        return summary[-1].strip() if summary else '?'
+
+    def _record_and_remove_container(self):
+        try:
+            self.say('state:', self._state())
+            logs = self._docker.run('logs', NAME)
+            with open(os.path.join(self._out_dir, 'container.log'), 'w') as f:
+                f.write(logs.stdout + logs.stderr)
+        finally:
+            removed = self._docker.run('rm', '-f', NAME)
+            if removed.returncode == 0:
+                self.say('container_removed:', NAME)
+            else:
+                self.say('container_remove_failed:', NAME, removed.stderr.strip())
+
+    def _state(self):
+        p = self._docker.run('inspect', '--format', '{{json .State}}', NAME)
+        try:
+            state = json.loads(p.stdout) if p.returncode == 0 else None
+        except ValueError:
+            state = None
+        if not isinstance(state, dict):
+            return 'unavailable: ' + (p.stderr or p.stdout).strip()
+        return json.dumps({k: state.get(k) for k in STATE_KEYS})
+
+
+def label_type(value):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', value):
+        raise argparse.ArgumentTypeError(f'{value!r} is not a plain directory name')
+    return value
+
+
+def positive_int(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError(f'{value!r} is not a positive integer')
+    return number
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--image', default=DEFAULT_IMAGE, help=f'image to measure (default {DEFAULT_IMAGE})')
+    parser.add_argument('label', type=label_type)
+    parser.add_argument('java_tool_options', nargs='?', default='')
+    parser.add_argument('streams', nargs='?', type=positive_int, default=200)
+    parser.add_argument('duration_s', nargs='?', type=positive_int, default=180)
+    # The options string starts with '-' (e.g. -XX:+UseG1GC), which argparse would take for an unknown option.
+    # Everything from LABEL on is positional and LABEL never starts with '-', so end option parsing there.
+    argv = list(sys.argv[1:] if argv is None else argv)
+    i = 0
+    while i < len(argv) and argv[i].startswith('-') and argv[i] != '--':
+        i += 2 if argv[i] == '--image' else 1
+    if i < len(argv) and argv[i] != '--':
+        argv.insert(i, '--')
+    return parser.parse_args(argv)
+
+
+def main(argv=None, host=None, evidence_dir=EVIDENCE, jar=JAR):
+    args = parse_args(argv)
+    out_dir = os.path.join(evidence_dir, args.label)
     os.makedirs(out_dir, exist_ok=True)
-    log = open(os.path.join(out_dir, 'run.txt'), 'w')
-
-    def say(*a):
-        line = ' '.join(str(x) for x in a)
-        print(line)
-        log.write(line + '\n')
-        log.flush()
-
-    with open(os.path.join(out_dir, 'host-state.txt'), 'w') as f:
-        f.write(sh(os.path.join(ROOT, 'java', 'scripts', 'host-state'), f'java-spike-{label}') + '\n')
-
-    sh('docker', 'rm', '-f', NAME)
-    run = ['docker', 'run', '-d', '--name', NAME, '--cpus', '1', '--memory', '256m', '--pids-limit', '128',
-           '--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-           '-p', '127.0.0.1::8081', '-p', '127.0.0.1::9090']
-    if opts:
-        run += ['-e', f'JAVA_TOOL_OPTIONS={opts}']
-    run.append(IMAGE)
-    say('label:', label)
-    say('image:', IMAGE, sh('docker', 'image', 'inspect', '--format', '{{.Id}}', IMAGE))
-    say('docker_run:', ' '.join(run))
-    say('java_tool_options:', opts or '(image default)')
-    t0 = time.monotonic()
-    sh(*run, check=True)
-    http = sh('docker', 'port', NAME, '8081/tcp').splitlines()[0].rsplit(':', 1)[1]
-    grpc = sh('docker', 'port', NAME, '9090/tcp').splitlines()[0].rsplit(':', 1)[1]
-    base = f'http://127.0.0.1:{http}'
-    ready_ms = None
-    while time.monotonic() - t0 < 60:
+    settings = Settings(args.label, args.image, args.java_tool_options, args.streams, args.duration_s, jar)
+    with open(os.path.join(out_dir, 'run.txt'), 'w') as log:
+        measurement = Measurement(settings, host or Host.real(), out_dir, log)
         try:
-            if get(base + '/readyz', 0.5)[0] == 200:
-                ready_ms = int((time.monotonic() - t0) * 1000)
-                break
-        except Exception:
-            pass
-        time.sleep(0.05)
-    say('startup_to_readyz_ms (docker run -> first 200, includes container start):', ready_ms)
-    if ready_ms is None:
-        say('NOT READY; logs follow')
-        say(sh('docker', 'logs', NAME))
-        sh('docker', 'rm', '-f', NAME)
-        sys.exit(1)
-
-    def sample(tag):
-        s = docker_stats()
-        try:
-            j = json.loads(get(base + '/spike/stats', 5)[1])
-        except Exception as e:
-            j = {'error': str(e)}
-        say(f'sample {tag}: docker mem={s.get("MemUsage")} cpu={s.get("CPUPerc")} pids={s.get("PIDs")}')
-        say(f'sample {tag}: jvm', json.dumps(j, sort_keys=False))
-        return s, j
-
-    time.sleep(3)
-    started = [l for l in subprocess.run(['docker', 'logs', NAME], capture_output=True, text=True).stdout.splitlines()
-               if 'Started SpikeApplication' in l]
-    say('spring_started_line:', started[0].split(': ', 1)[-1] if started else '?')
-    sample('idle')
-    client_cmd = ['java', '-Dloader.main=dev.fleetrelay.spike.client.LoadClient', '-cp', JAR,
-                  'org.springframework.boot.loader.launch.PropertiesLauncher', '--target', f'127.0.0.1:{grpc}',
-                  '--streams', streams, '--duration-s', duration, '--report-s', '15']
-    say('client:', ' '.join(client_cmd))
-    with open(os.path.join(out_dir, 'client.log'), 'w') as clog:
-        client = subprocess.Popen(client_cmd, stdout=clog, stderr=subprocess.STDOUT)
-        peak_kib = 0
-        n = 0
-        while client.poll() is None:
-            time.sleep(15)
-            if client.poll() is not None:
-                break
-            n += 1
-            s, _ = sample(f'load+{n * 15}s')
-            used = s.get('MemUsage', '0MiB').split('/')[0].strip()
-            kib = float(used[:-3]) * (1024 if used.endswith('MiB') else 1048576 if used.endswith('GiB') else 1)
-            peak_kib = max(peak_kib, kib)
-        say('client_exit_code:', client.returncode)
-    sample('after-load')
-    say('peak_sampled_docker_mem_mib:', round(peak_kib / 1024, 1))
-    state = json.loads(sh('docker', 'inspect', '--format', '{{json .State}}', NAME))
-    say('state:', json.dumps({k: state.get(k) for k in ('Status', 'Running', 'OOMKilled', 'ExitCode', 'Error')}))
-    with open(os.path.join(out_dir, 'client.log')) as f:
-        summary = [l for l in f if l.startswith('summary')]
-    say('client_summary:', summary[-1].strip() if summary else '?')
-    with open(os.path.join(out_dir, 'container.log'), 'w') as f:
-        p = subprocess.run(['docker', 'logs', NAME], capture_output=True, text=True)
-        f.write(p.stdout + p.stderr)
-    sh('docker', 'rm', '-f', NAME)
-    say('container_removed:', NAME)
+            return measurement.run()
+        except MeasurementError as e:
+            measurement.say('ERROR:', e)
+            return 2
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

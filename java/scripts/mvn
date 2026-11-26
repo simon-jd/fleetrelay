@@ -1,0 +1,26 @@
+#!/bin/sh
+# Runs the Maven Wrapper for java/pom.xml on a JDK >= 25, even when JAVA_HOME points at an older JDK
+# (for example a version manager's default). Usage, from anywhere: java/scripts/mvn <maven arguments>
+set -eu
+
+java_dir=$(cd "$(dirname "$0")/.." && pwd)
+
+spec_version() {
+  "$1" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.specification\.version = //p'
+}
+
+home_ok() {
+  [ -n "$1" ] && [ -x "$1/bin/java" ] && [ "$(spec_version "$1/bin/java")" -ge 25 ] 2>/dev/null
+}
+
+if ! home_ok "${JAVA_HOME:-}"; then
+  candidate=$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')
+  if ! home_ok "$candidate"; then
+    echo "java/scripts/mvn: no JDK >= 25 found (JAVA_HOME=${JAVA_HOME:-unset}, java on PATH: ${candidate:-none})" >&2
+    exit 1
+  fi
+  JAVA_HOME=$candidate
+  export JAVA_HOME
+fi
+
+exec "$java_dir/mvnw" -f "$java_dir/pom.xml" "$@"

@@ -156,6 +156,12 @@ docs/                   runbook, design notes and generated evidence
 
 The [documentation index](docs/README.md) distinguishes target specifications from currently verified behavior.
 
+## Java service image
+
+`deploy/docker/java-service.Dockerfile` builds one service module. The parent build names each jar `target/<artifactId>.jar`, and the image copies that file by its exact name (`java/<service>/target/<service>.jar`).
+
+`JAVA_TOOL_OPTIONS` in the image sets the memory caps for a 256 MiB / 1 CPU container and does not select a garbage collector. At one CPU the JVM's ergonomics select Serial. `JDK_JAVA_OPTIONS` supplies the only selector (for example `-XX:+UseG1GC`). A selector in both `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` aborts the process with "Multiple garbage collectors selected". The `java` launcher does not expand `@argfiles` in `JDK_JAVA_OPTIONS`. Replacing `JAVA_TOOL_OPTIONS` drops the memory caps.
+
 ## Security boundary
 
 Compose is a development environment. The browser sends a static development token in an `Authorization: Bearer ...` header for HTTP reads and in the WebSocket `authenticate` message. This Bearer syntax does not make the value a JWT: the Control API and Gateway compare it with configured static development tokens; internal identity headers require the shared internal token. These checks implement only the local development identity model. Internal callbacks use another static shared token. All of these flows use plaintext local HTTP/gRPC, and device identity is self-declared without mTLS. These controls are suitable only for an isolated workstation, not an untrusted network or production. A production deployment must add managed secrets, verified external identity and authorization, service authentication, TLS/mTLS certificates, strict origin controls, network policy, encrypted storage, and tested backup/restore.
