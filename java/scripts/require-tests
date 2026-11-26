@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Require JUnit reports for the named classes.
+
+Usage: java/scripts/require-tests MODULE CLASS...
+Each simple class name needs a TEST-*.<CLASS>.xml under
+java/MODULE/target/surefire-reports or failsafe-reports with tests > 0 and
+failures = errors = skipped = 0. Otherwise exit 1 and name the class.
+Exit 2 when invoked with no class.
+"""
+import argparse
+import sys
+import xml.etree.ElementTree as ET
+
+import harness
+
+
+def report_ok(path):
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError:
+        return False
+    suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+    if not suites:
+        return False
+    tests = failures = errors = skipped = 0
+    for suite in suites:
+        tests += int(suite.attrib.get("tests", "0"))
+        failures += int(suite.attrib.get("failures", "0"))
+        errors += int(suite.attrib.get("errors", "0"))
+        skipped += int(suite.attrib.get("skipped", "0"))
+    return tests > 0 and failures == 0 and errors == 0 and skipped == 0
+
+
+def class_passes(root, module, class_name):
+    for kind in ("surefire-reports", "failsafe-reports"):
+        directory = root / "java" / module / "target" / kind
+        if not directory.is_dir():
+            continue
+        for path in directory.glob(f"TEST-*.{class_name}.xml"):
+            if report_ok(path):
+                return True
+    return False
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("module")
+    parser.add_argument("classes", nargs="+")
+    args = parser.parse_args(argv)
+    failed = [name for name in args.classes if not class_passes(harness.REPO, args.module, name)]
+    if failed:
+        print("require-tests: failed: " + ", ".join(failed), file=sys.stderr)
+        return 1
+    print("require-tests: " + " ".join(args.classes))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

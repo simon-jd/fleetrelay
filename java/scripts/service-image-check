@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Check one lab service image: user, read-only root, /readyz, healthcheck, and /metrics bytes.
+
+Usage: java/scripts/service-image-check SERVICE [--go] [--label L]
+SERVICE is control-api, dispatcher, stream-gateway, or device-sim.
+Without --go the image is fleetrelay-java-<svc>:candidate, built with
+`scripts/build-docker-lab.py --only SERVICE --image-set java` when it is missing.
+With --go the image is fleetrelay-lab-<svc>:candidate, built with --only when it is missing.
+Dependencies: control-api and dispatcher get migrated PostgreSQL and Redis; stream-gateway also gets
+the Go control-api lab image; device-sim has no HTTP check and must still be running after 15 s,
+not OOM-killed, with its journal under /tmp.
+Java images also run image-check's gc and epoll checks. Resource names are frj-<label>-*
+(default label imgchk-<svc>-<pid>). Exit 1 when a check fails, 2 when the image or Docker setup fails.
+The observed /metrics body is written to build/service-image-check/<label>/metrics-body.txt.
+"""
+import argparse
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+import harness
+
+HTTP_PORT = {"control-api": 8080, "stream-gateway": 8081, "dispatcher": 8082}
+LAB_DATABASE = "postgres://fleetrelay:lab-only@postgres:5432/fleetrelay?sslmode=disable"
+LAB_ENV = {
+    "DATABASE_URL": LAB_DATABASE,
+    "REDIS_ADDR": "redis:6379",
+    "INTERNAL_SHARED_TOKEN": "lab-internal-only",
+    "DEV_OPERATOR_TOKEN": "lab-operator-only",
+}
+
+
+def image_ref(service, go):
+    prefix = "fleetrelay-lab-" if go else "fleetrelay-java-"
+    return prefix + service + ":candidate"
+
+
+def _completed(code, out="", err=""):
+    return subprocess.CompletedProcess(args=["docker"], returncode=code, stdout=out, stderr=err)
+
+
+def image_present(image):
+    proc = harness.docker("image", "inspect", "--format", "{{.Id}}", image)
+    return proc.returncode == 0
+
+
+def ensure_image(service, go, root, builder):
+    image = image_ref(service, go)
+    if image_present(image):
+        return image
+    out = root / "build" / "service-image-check" / "docker-build"
+    out.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, str(root / "scripts" / "build-docker-lab.py"), "--only", service, "--output", str(out)]
+    if not go:
+        command.extend(["--image-set", "java"])
+    proc = builder(command)
+    if proc.returncode != 0 or not image_present(image):
+        print(f"service-image-check: image build failed for {image}", file=sys.stderr)
+        return None
+    return image
+
+
+def _run(name, *args):
+    return harness.docker("run", "-d", "--name", name, *args)
+
+
+def start_datastores(label, root):
+    net = f"frj-{label}-net"
+    created = harness.docker("network", "create", net)
+    if created.returncode != 0:
+        print(created.stderr.strip(), file=sys.stderr)
+        return None
+    pg = f"frj-{label}-pg"
+    redis_name = f"frj-{label}-redis"
+    pg_run = harness.docker(
+        "run", "-d", "--name", pg, "--network", net, "--network-alias", "postgres",
+        "--tmpfs", "/var/lib/postgresql/data",
+        "-e", "POSTGRES_USER=fleetrelay", "-e", "POSTGRES_PASSWORD=lab-only", "-e", "POSTGRES_DB=fleetrelay",
+        harness.POSTGRES_IMAGE,
+    )
+    if pg_run.returncode != 0 or not harness.wait_exec(pg, ["pg_isready", "-U", "fleetrelay", "-d", "fleetrelay"]):
+        print(pg_run.stderr.strip() or "postgres did not become ready", file=sys.stderr)
+        return None
+    redis_run = harness.docker(
+        "run", "-d", "--name", redis_name, "--network", net, "--network-alias", "redis",
+        harness.redis_image(root), "redis-server", "--save", "", "--appendonly", "no",
+    )
+    if redis_run.returncode != 0 or not harness.wait_exec(redis_name, ["redis-cli", "ping"]):
+        print(redis_run.stderr.strip() or "redis did not answer PING", file=sys.stderr)
+        return None
+    psql = harness.docker(
+        "run", "--rm", "--name", f"frj-{label}-psql", "--network", net,
+        "-v", f"{root}/migrations:/migrations:ro", "-e", "PGPASSWORD=lab-only", harness.POSTGRES_IMAGE,
+        "psql", "-h", "postgres", "-U", "fleetrelay", "-d", "fleetrelay",
+        "-X", "--set", "ON_ERROR_STOP=1", "--single-transaction", "--file", "/migrations/apply.sql",
+        timeout=180,
+    )
+    if psql.returncode != 0:
+        sys.stderr.write((psql.stderr or psql.stdout or "apply.sql failed")[-2000:])
+        return None
+    return net
+
+
+def env_args(pairs):
+    args = []
+    for key, value in pairs:
+        args.extend(["-e", f"{key}={value}"])
+    return args
+
+
+def start_control_api(label, net, image):
+    name = f"frj-{label}-api"
+    proc = harness.docker(
+        "run", "-d", "--name", name, "--network", net, "--network-alias", "control-api", "--init",
+        "--cpus", "1", "--memory", "512m", *env_args([*LAB_ENV.items(), ("HTTP_ADDR", ":8080")]), image,
+    )
+    if proc.returncode != 0:
+        print(proc.stderr.strip(), file=sys.stderr)
+        return None
+    if not harness.wait_exec(name, ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"], timeout_s=90):
+        print("service-image-check: dependency control-api /readyz failed", file=sys.stderr)
+        return None
+    return name
+
+
+def service_env(service):
+    if service == "device-sim":
+        return [("DEVICE_JOURNAL_PATH", "/tmp/journal.json"), ("GATEWAY_GRPC_ADDR", "127.0.0.1:1")]
+    env = list(LAB_ENV.items())
+    if service == "control-api":
+        env.append(("HTTP_ADDR", ":8080"))
+    elif service == "stream-gateway":
+        env.extend([
+            ("HTTP_ADDR", ":8081"), ("GRPC_ADDR", ":9090"), ("GATEWAY_ID", "gateway-a"),
+            ("CONTROL_API_URL", "http://control-api:8080"),
+        ])
+    elif service == "dispatcher":
+        env.append(("METRICS_ADDR", ":8082"))
+    return env
+
+
+def check_filesystem(report, name):
+    image_check = harness.load_script("image-check")
+    readonly = harness.docker("inspect", "--format", "{{.HostConfig.ReadonlyRootfs}}", name)
+    tmpfs = harness.docker("inspect", "--format", "{{json .HostConfig.Tmpfs}}", name)
+    report.check(
+        "read-only", readonly.stdout.strip() == "true" and '"/tmp"' in tmpfs.stdout,
+        f"ReadonlyRootfs={readonly.stdout.strip()} Tmpfs={tmpfs.stdout.strip()}",
+    )
+    tmp = harness.docker("exec", name, "touch", "/tmp/p2-writable")
+    root = harness.docker("exec", name, "touch", "/p2-not-writable")
+    app = harness.docker("exec", name, "touch", "/app/p2-not-writable")
+    report.check(
+        "tmp-only", tmp.returncode == 0 and root.returncode != 0 and app.returncode != 0,
+        f"touch /tmp={tmp.returncode} /={root.returncode} /app={app.returncode}",
+    )
+    return image_check
+
+
+def fetch_bytes(url):
+    with urllib.request.urlopen(url, timeout=5) as response:
+        return response.read()
+
+
+def run(service, go=False, label=None, builder=None, fetch=None, sleeper=None, wait=None):
+    if service not in harness.SERVICES:
+        print(f"service-image-check: unknown service {service}", file=sys.stderr)
+        return 2
+    root = harness.REPO
+    label = harness.require_label(label or f"imgchk-{service}-{os.getpid()}")
+    builder = builder or subprocess.run
+    fetch = fetch or fetch_bytes
+    sleeper = sleeper or time.sleep
+    wait = wait or harness.wait_http
+    evidence = root / "build" / "service-image-check" / label
+    evidence.mkdir(parents=True, exist_ok=True)
+    image_check = harness.load_script("image-check")
+    report = image_check.Report()
+    harness.cleanup(label)
+    code = 2
+    try:
+        image = ensure_image(service, go, root, builder)
+        if image is None:
+            return 2
+        user = harness.docker("image", "inspect", "--format", "{{.Config.User}}", image)
+        if user.returncode != 0:
+            print(user.stderr.strip(), file=sys.stderr)
+            return 2
+        report.check("user", user.stdout.strip() == "fleetrelay", f"Config.User={user.stdout.strip()!r}")
+        net = None
+        if service != "device-sim":
+            net = start_datastores(label, root)
+            if net is None:
+                return 2
+        else:
+            net = f"frj-{label}-net"
+            created = harness.docker("network", "create", net)
+            if created.returncode != 0:
+                print(created.stderr.strip(), file=sys.stderr)
+                return 2
+        if service == "stream-gateway":
+            dependency = ensure_image("control-api", True, root, builder)
+            if dependency is None or start_control_api(label, net, dependency) is None:
+                return 2
+        flags = list(image_check.LAB_FLAGS)
+        name = f"frj-{label}-svc"
+        publish = []
+        if service in HTTP_PORT:
+            publish = ["-p", f"127.0.0.1::{HTTP_PORT[service]}"]
+        started = harness.docker(
+            "run", "-d", "--name", name, "--network", net, *flags, *publish,
+            *env_args(service_env(service)), image,
+        )
+        if started.returncode != 0:
+            print(started.stderr.strip(), file=sys.stderr)
+            return 2
+        if service == "device-sim":
+            sleeper(15)
+            state = harness.docker("inspect", "--format", "{{.State.Running}} {{.State.OOMKilled}}", name)
+            running, _, oom = state.stdout.strip().partition(" ")
+            report.check("still-running", running == "true" and oom == "false", state.stdout.strip() or state.stderr.strip())
+            journal = harness.docker("exec", name, "test", "-f", "/tmp/journal.json.lock")
+            report.check("journal", journal.returncode == 0, "/tmp/journal.json.lock exit %s" % journal.returncode)
+        else:
+            port = HTTP_PORT[service]
+            host_port = harness.published_port(name, port)
+            if not host_port:
+                report.check("readyz", False, "no published port")
+            else:
+                url = f"http://127.0.0.1:{host_port}/readyz"
+                report.check("readyz", wait(url, 90), url)
+                health = harness.docker("exec", name, "wget", "-q", "-O", "/dev/null", f"http://127.0.0.1:{port}/readyz")
+                report.check("healthcheck-command", health.returncode == 0, f"wget exit {health.returncode}")
+                try:
+                    body = fetch(f"http://127.0.0.1:{host_port}/metrics")
+                except OSError as exc:
+                    body = b""
+                    report.check("metrics", False, str(exc))
+                else:
+                    (evidence / "metrics-body.txt").write_bytes(body)
+                    golden = root / "java" / "scripts" / "goldens" / f"metrics-{service}.txt"
+                    expected = golden.read_bytes() if golden.is_file() else None
+                    report.check("metrics", body == expected, f"{len(body)} bytes vs {golden.name}")
+        check_filesystem(report, name)
+        ident = harness.docker("exec", name, "id", "-un")
+        report.check("runtime-user", ident.stdout.strip() == "fleetrelay", f"id -un={ident.stdout.strip()!r}")
+        if not go:
+            image_check.check_epoll(report, name)
+            image_check.check_java_runtime(report, image, f"frj-{label}-gc")
+        code = 0 if not report.failed else 1
+        return code
+    finally:
+        for container in (f"frj-{label}-svc", f"frj-{label}-api", f"frj-{label}-pg", f"frj-{label}-redis"):
+            logs = harness.docker("logs", container, timeout=30)
+            if logs.returncode == 0 or logs.stdout or logs.stderr:
+                (evidence / f"{container}.log").write_text(logs.stdout + logs.stderr)
+        harness.cleanup(label)
+        print("service-image-check:", "pass" if code == 0 else f"exit {code} " + ",".join(report.failed))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("service", choices=harness.SERVICES)
+    parser.add_argument("--go", action="store_true")
+    parser.add_argument("--label", default=None)
+    args = parser.parse_args(argv)
+    return run(args.service, go=args.go, label=args.label)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

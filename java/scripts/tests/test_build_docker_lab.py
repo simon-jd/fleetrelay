@@ -71,6 +71,13 @@ class BuildDockerLabTest(unittest.TestCase):
         args = self.args('--service', 'dispatcher=java', baseline=False)
         self.assertNotIn(('dispatcher', 'baseline', 'go'), lab.plan(args))
 
+    def test_only_builds_the_one_candidate_and_rejects_a_baseline(self):
+        args = self.args('--only', 'dispatcher', baseline=False)
+        self.assertEqual(lab.plan(args), [('dispatcher', 'candidate', 'go')])
+        args = self.args('--only', 'stream-gateway', '--image-set', 'java', baseline=False)
+        self.assertEqual(lab.plan(args), [('stream-gateway', 'candidate', 'java')])
+        self.rejects('--only', 'control-api')
+
     def test_invalid_combinations_are_rejected(self):
         self.rejects(baseline=False)  # Go Dispatcher without its baseline
         self.rejects('--image-set', 'java')  # baseline given for a java Dispatcher

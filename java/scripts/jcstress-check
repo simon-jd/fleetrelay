@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Build the jcstress jar and run the tests that match REGEX.
+
+Usage: java/scripts/jcstress-check REGEX [--mode MODE]
+MODE defaults to quick. The build command is
+`java/scripts/mvn -B -q -pl jcstress-tests -am package -DskipTests`.
+Exit 1 on any FORBIDDEN outcome, error, or failed run.
+Exit 2 when no test matched or the build failed.
+Raw output is saved under build/jcstress/.
+"""
+import argparse
+import re
+import subprocess
+import sys
+import zipfile
+
+import harness
+
+# jcstress 0.16 prints "Acceptable" / "Forbidden" and "[OK]" / "[FAILED]", not the enum names.
+RAN = re.compile(r"\[(?:OK|FAILED)\] \S|\b(?:ACCEPTABLE|Acceptable|SUCCESS|FORBIDDEN|Forbidden)\b")
+
+
+def manifest_main(jar):
+    try:
+        with zipfile.ZipFile(jar) as archive:
+            text = archive.read("META-INF/MANIFEST.MF").decode("utf-8", "replace")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return ""
+    for line in text.splitlines():
+        if line.startswith("Main-Class:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def find_jar(root):
+    target = root / "java" / "jcstress-tests" / "target"
+    if not target.is_dir():
+        return None
+    ordered = [target / "jcstress.jar", target / "jcstress-tests.jar"]
+    for extra in sorted(target.glob("*.jar")):
+        if extra not in ordered:
+            ordered.append(extra)
+    for jar in ordered:
+        if jar.is_file() and not jar.name.endswith(".original") and manifest_main(jar) == "org.openjdk.jcstress.Main":
+            return jar
+    return None
+
+
+def classify(text, returncode):
+    """1 when a matched run failed, 2 when nothing ran, 0 when the matched run passed.
+
+    A passing jcstress 0.16 log still contains "Failed tests: No matches." and "0 failed".
+    Those are not failures. "[FAILED]" and "Forbidden" are.
+    """
+    if re.search(r"no matching tests", text, re.IGNORECASE):
+        return 2
+    if not RAN.search(text):
+        return 2
+    if re.search(r"\bFORBIDDEN\b", text, re.IGNORECASE):
+        return 1
+    if re.search(r"\[FAILED\]", text):
+        return 1
+    for line in text.splitlines():
+        if re.search(r"\bFAILED\b", line) and not re.search(r"\b0 FAILED\b", line):
+            return 1
+    if returncode != 0:
+        return 1
+    return 0
+
+
+def safe_name(regex):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", regex).strip("._")
+    return (cleaned or "tests")[:80]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("regex")
+    parser.add_argument("--mode", default="quick")
+    args = parser.parse_args(argv)
+    root = harness.REPO
+    log_dir = root / "build" / "jcstress" / safe_name(args.regex)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    build = subprocess.run(
+        [str(root / "java" / "scripts" / "mvn"), "-B", "-q", "-pl", "jcstress-tests", "-am", "package", "-DskipTests"],
+        cwd=root,
+    )
+    if build.returncode != 0:
+        print("jcstress-check: maven package failed", file=sys.stderr)
+        return 2
+    jar = find_jar(root)
+    if jar is None:
+        print("jcstress-check: no jar with Main-Class org.openjdk.jcstress.Main", file=sys.stderr)
+        return 2
+    java = harness.resolve_java()
+    command = [java, "-jar", str(jar), "-t", args.regex, "-m", args.mode, "-v"]
+    (log_dir / "command.txt").write_text(" ".join(command) + "\n")
+    try:
+        proc = subprocess.run(command, cwd=log_dir, capture_output=True, text=True, timeout=600)
+        stdout, stderr, returncode = proc.stdout, proc.stderr, proc.returncode
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout or ""
+        stderr = (exc.stderr or "") + "\njcstress-check: timed out\n"
+        returncode = 1
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", "replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+    (log_dir / "stdout.txt").write_text(stdout)
+    (log_dir / "stderr.txt").write_text(stderr)
+    sys.stdout.write(stdout)
+    sys.stderr.write(stderr)
+    code = classify(stdout + "\n" + stderr, returncode)
+    print(f"jcstress-check: exit {code} (jcstress {returncode})")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

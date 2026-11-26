@@ -16,6 +16,48 @@ class FixtureRulesTest {
     @Test
     void imageTagMatchesGo() {
         assertThat(PostgresFixture.POSTGRES_IMAGE).isEqualTo("postgres:17.6-alpine");
+        assertThat(RedisFixture.imageTag()).isEqualTo("redis:8.2-alpine");
+    }
+
+    @Test
+    void redisContainerNameIsNotTheP21Label() {
+        String name = RedisFixture.containerName();
+        assertThat(name).startsWith("frj-tredis-" + ProcessHandle.current().pid() + "-");
+        assertThat(name).doesNotStartWith("frj-p2-1");
+    }
+
+    @Test
+    void redisImageIsTheComposeRedisService() {
+        String compose = """
+                services:
+                  postgres:
+                    image: postgres:17.6-alpine
+                  redis:
+                    image: redis:8.2-alpine
+                    ports: ["127.0.0.1:1:6379"]
+                  other:
+                    image: redis:latest
+                """;
+        assertThat(RedisFixture.imageFromCompose(compose)).isEqualTo("redis:8.2-alpine");
+    }
+
+    @Test
+    void redisDecisionMatchesThePostgresRule() {
+        FixtureDecision skip = FixtureDecision.decide(null, false, false, RedisFixture.FAIL_MESSAGE,
+                RedisFixture.SKIP_MESSAGE);
+        assertThat(skip.action).isEqualTo(FixtureDecision.Action.SKIP);
+        assertThat(skip.message).isEqualTo(RedisFixture.SKIP_MESSAGE);
+        FixtureDecision fail = FixtureDecision.decide(" ", false, true, RedisFixture.FAIL_MESSAGE,
+                RedisFixture.SKIP_MESSAGE);
+        assertThat(fail.action).isEqualTo(FixtureDecision.Action.FAIL);
+        assertThat(fail.message).isEqualTo(RedisFixture.FAIL_MESSAGE);
+        FixtureDecision external = FixtureDecision.decide("127.0.0.1:6379", true, true, RedisFixture.FAIL_MESSAGE,
+                RedisFixture.SKIP_MESSAGE);
+        assertThat(external.action).isEqualTo(FixtureDecision.Action.EXTERNAL);
+        assertThat(external.databaseUrl).isEqualTo("127.0.0.1:6379");
+        FixtureDecision container = FixtureDecision.decide(null, true, true, RedisFixture.FAIL_MESSAGE,
+                RedisFixture.SKIP_MESSAGE);
+        assertThat(container.action).isEqualTo(FixtureDecision.Action.CONTAINER);
     }
 
     @Test

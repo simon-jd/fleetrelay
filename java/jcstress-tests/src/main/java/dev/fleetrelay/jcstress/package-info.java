@@ -1,6 +1,5 @@
 /**
- * jcstress concurrency correctness tests.
- *
- * <p>Placeholder created in phase 0.3 so the reactor layout is fixed; filled in phases 5/6.
+ * jcstress concurrency tests for the Java port. The runnable jar is {@code java/jcstress-tests/target/jcstress.jar}.
+ * {@code dev.fleetrelay.jcstress.selftest} holds the harness sanity tests. Later packages add the real actors.
  */
 package dev.fleetrelay.jcstress;

@@ -22,6 +22,12 @@ final class FixtureDecision {
     }
 
     static FixtureDecision decide(String databaseUrl, boolean dockerAvailable, boolean require) {
+        return decide(databaseUrl, dockerAvailable, require, PostgresFixture.FAIL_MESSAGE, PostgresFixture.SKIP_MESSAGE);
+    }
+
+    /** Same rule as {@link #decide(String, boolean, boolean)}, with the fixture's own fail and skip text. */
+    static FixtureDecision decide(String databaseUrl, boolean dockerAvailable, boolean require, String failMessage,
+            String skipMessage) {
         if (databaseUrl != null && !databaseUrl.isBlank()) {
             return new FixtureDecision(Action.EXTERNAL, databaseUrl, null);
         }
@@ -29,8 +35,8 @@ final class FixtureDecision {
             return new FixtureDecision(Action.CONTAINER, null, null);
         }
         if (require) {
-            return new FixtureDecision(Action.FAIL, null, PostgresFixture.FAIL_MESSAGE);
+            return new FixtureDecision(Action.FAIL, null, failMessage);
         }
-        return new FixtureDecision(Action.SKIP, null, PostgresFixture.SKIP_MESSAGE);
+        return new FixtureDecision(Action.SKIP, null, skipMessage);
     }
 }

@@ -1,9 +1,12 @@
 # Java counterpart of go-service.Dockerfile. Build context: repository root.
 #   docker build -f deploy/docker/java-service.Dockerfile --build-arg SERVICE=stream-gateway -t fleetrelay-java-stream-gateway:candidate .
 # scripts/build-docker-lab.py --image-set java runs exactly this for every lab service.
-# SERVICE is a Maven module under java/ that produces a Spring Boot executable jar, java/<SERVICE>/target/<SERVICE>.jar
-# (the parent pom sets finalName to the artifactId). MAVEN_ARGS adds flags, e.g. "-Pspike" for the phase-0 spike
-# module, which is outside the default reactor.
+# SERVICE is a Maven module under java/ that produces exactly one Spring Boot executable jar
+# (one spring-boot:repackage execution). Maven's default name is java/<SERVICE>/target/<SERVICE>-<version>.jar.
+# This reactor sets finalName to the artifactId, so the file is java/<SERVICE>/target/<SERVICE>.jar instead.
+# The copy below accepts whichever single *.jar the module emitted. A second repackage execution is a bug:
+# it runs the goal twice, and *.jar.original is not a *.jar so it does not count.
+# MAVEN_ARGS adds flags, e.g. "-Pspike" for the phase-0 spike module, which is outside the default reactor.
 #
 # Runtime contract (matches tests/docker/compose.yml): read-only root fs, only /tmp writable (tmpfs, mounted noexec),
 # all caps dropped, no-new-privileges, 1 CPU / 256 MiB / 128 pids, healthcheck `wget -q -O /dev/null http://127.0.0.1:PORT/readyz`.
@@ -22,7 +25,9 @@ RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked \
     test -n "${SERVICE}" \
  && chmod +x java/mvnw \
  && java/mvnw -f java/pom.xml -B -q ${MAVEN_ARGS} -pl "${SERVICE}" -am package -DskipTests \
- && cp "java/${SERVICE}/target/${SERVICE}.jar" /src/app.jar \
+ && set -- $(find "java/${SERVICE}/target" -maxdepth 1 -type f -name '*.jar') \
+ && test "$#" -eq 1 \
+ && cp "$1" /src/app.jar \
  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
 # Netty's epoll transport ships its JNI library inside netty-transport-native-epoll-<version>-linux-<arch>.jar. At run
 # time Netty first tries System.loadLibrary (java.library.path) and only then unpacks the library into java.io.tmpdir;

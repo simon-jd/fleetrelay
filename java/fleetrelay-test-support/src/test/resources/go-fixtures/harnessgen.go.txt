@@ -1,0 +1,14 @@
+package main
+
+import "os"
+
+func main() {
+	out := "."
+	if len(os.Args) > 1 {
+		out = os.Args[1]
+	}
+	if err := os.WriteFile(out+"/marker.txt", []byte("p2-1-harness\n"), 0o644); err != nil {
+		os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(1)
+	}
+}

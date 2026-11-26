@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Build the Go service binaries into one directory and record the go version.
+
+Usage: java/scripts/go-bin [--out DIR]
+Default DIR is build/go-bin. The build command is exactly
+`go build -o DIR/ ./cmd/... ./tests/e2e/wsprobe`.
+A file lock (build/go-bin.lock, POSIX record lock shared with GoBinaries) makes a second caller wait.
+GoBinaries sets FLEETRELAY_GO_BIN_LOCK_HELD=1 while it already holds that lock.
+Exit 0 when every binary is executable, 2 when go or the build fails.
+"""
+import argparse
+import contextlib
+import fcntl
+import os
+import pathlib
+import subprocess
+import sys
+
+import harness
+
+BINARIES = harness.LAUNCHERS
+
+
+def build_argv(out):
+    return ["go", "build", "-o", str(pathlib.Path(out)) + "/", "./cmd/...", "./tests/e2e/wsprobe"]
+
+
+def built(out):
+    out = pathlib.Path(out)
+    return all(os_executable(out / name) for name in BINARIES)
+
+
+def os_executable(path):
+    return path.is_file() and os_access(path)
+
+
+def os_access(path):
+    import os
+    return os.access(path, os.X_OK)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", default=None)
+    args = parser.parse_args(argv)
+    root = harness.REPO
+    out = pathlib.Path(args.out) if args.out else root / "build" / "go-bin"
+    if not out.is_absolute():
+        out = (root / out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    with build_lock(root):
+        try:
+            version = subprocess.run(["go", "version"], capture_output=True, text=True)
+        except OSError as exc:
+            print(f"go-bin: {exc}", file=sys.stderr)
+            return 2
+        if version.returncode != 0:
+            sys.stderr.write(version.stderr)
+            return 2
+        (out / "go-version.txt").write_text(version.stdout if version.stdout.endswith("\n") else version.stdout + "\n")
+        if built(out):
+            return 0
+        proc = subprocess.run(build_argv(out), cwd=root)
+        if proc.returncode != 0 or not built(out):
+            print(f"go-bin: go build exited {proc.returncode}", file=sys.stderr)
+            return 2
+        return 0
+
+
+@contextlib.contextmanager
+def build_lock(root):
+    """POSIX record lock on build/go-bin.lock. FileChannel.lock in GoBinaries uses the same lock."""
+    if os.environ.get("FLEETRELAY_GO_BIN_LOCK_HELD") == "1":
+        yield
+        return
+    lock_path = root / "build" / "go-bin.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+") as lock:
+        fcntl.lockf(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+if __name__ == "__main__":
+    sys.exit(main())

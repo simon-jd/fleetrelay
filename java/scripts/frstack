@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Start or stop a FleetRelay stack as host processes plus frj-<label> datastores.
+
+Usage:
+  java/scripts/frstack up --label L [--java LIST] [--services LIST]
+  java/scripts/frstack down --label L
+
+up starts migrated PostgreSQL and Redis and the chosen services (default: all four) on dynamic
+127.0.0.1 ports. Token and id variables are left unset so the Go defaults apply. It waits for each
+/readyz (device-sim: the process is alive) and writes build/frstack/<L>/stack.json.
+Each pid is stored with its /proc starttime. up and down signal a recorded pid only while
+that starttime still matches, and they drop the pid from stack.json once the process is gone.
+down sends SIGTERM, then SIGKILL after 10 s, and removes frj-<L>-*.
+Import this file (java/scripts is on sys.path, or load it with importlib) and call up() or down().
+Exit 0 when the stack is up or has been stopped. Exit 1 when a started process never became ready.
+Exit 2 on a docker, migration, or binary setup error. down is idempotent and exits 0.
+"""
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+import time
+
+import harness
+
+ORDER = ["control-api", "stream-gateway", "dispatcher", "device-sim"]
+PG_ENV = (
+    "-e", "POSTGRES_USER=fleetrelay",
+    "-e", "POSTGRES_PASSWORD=integration-only",
+    "-e", "POSTGRES_DB=fleetrelay_test",
+)
+
+
+class SetupError(Exception):
+    pass
+
+
+class ReadyError(Exception):
+    pass
+
+
+def stack_dir(root, label):
+    return root / "build" / "frstack" / label
+
+
+def stack_path(root, label):
+    return stack_dir(root, label) / "stack.json"
+
+
+def prepare_bin(root, label, java_services, needed):
+    base = stack_dir(root, label)
+    bin_dir = base / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    go_out = root / "build" / "go-bin"
+    java_out = base / "java-bin"
+    if any(service not in java_services for service in needed):
+        proc = subprocess.run([sys.executable, str(root / "java" / "scripts" / "go-bin"), "--out", str(go_out)], cwd=root)
+        if proc.returncode != 0:
+            raise SetupError(f"go-bin exited {proc.returncode}")
+    if any(service in java_services for service in needed):
+        proc = subprocess.run([sys.executable, str(root / "java" / "scripts" / "java-bin"), "--out", str(java_out)], cwd=root)
+        if proc.returncode != 0:
+            raise SetupError(f"java-bin exited {proc.returncode}")
+    for service in needed:
+        dest = bin_dir / service
+        if dest.is_symlink() or dest.exists():
+            dest.unlink()
+        source = (java_out / service) if service in java_services else (go_out / service)
+        if not source.exists():
+            raise SetupError(f"binary missing: {source}")
+        dest.symlink_to(source)
+    return bin_dir
+
+
+def start_datastores(label, root):
+    net = f"frj-{label}-net"
+    created = harness.docker("network", "create", net)
+    if created.returncode != 0:
+        raise SetupError(created.stderr.strip() or "network create failed")
+    pg = f"frj-{label}-pg"
+    redis_name = f"frj-{label}-redis"
+    pg_run = harness.docker(
+        "run", "-d", "--name", pg, "--network", net, "--network-alias", "postgres",
+        "--tmpfs", "/var/lib/postgresql/data", *PG_ENV, "-p", "127.0.0.1::5432", harness.POSTGRES_IMAGE,
+    )
+    if pg_run.returncode != 0:
+        raise SetupError(pg_run.stderr.strip() or "postgres did not start")
+    if not harness.wait_exec(pg, ["pg_isready", "-U", "fleetrelay", "-d", "fleetrelay_test"]):
+        raise SetupError("postgres did not become ready")
+    redis_run = harness.docker(
+        "run", "-d", "--name", redis_name, "--network", net, "--network-alias", "redis",
+        "-p", "127.0.0.1::6379", harness.redis_image(root),
+        "redis-server", "--save", "", "--appendonly", "no",
+    )
+    if redis_run.returncode != 0:
+        raise SetupError(redis_run.stderr.strip() or "redis did not start")
+    if not harness.wait_exec(redis_name, ["redis-cli", "ping"]):
+        raise SetupError("redis did not answer PING")
+    psql = harness.docker(
+        "run", "--rm", "--name", f"frj-{label}-psql", "--network", net,
+        "-v", f"{root}/migrations:/migrations:ro", "-e", "PGPASSWORD=integration-only", harness.POSTGRES_IMAGE,
+        "psql", "-h", "postgres", "-U", "fleetrelay", "-d", "fleetrelay_test",
+        "-X", "--set", "ON_ERROR_STOP=1", "--single-transaction", "--file", "/migrations/apply.sql",
+        timeout=180,
+    )
+    if psql.returncode != 0:
+        raise SetupError(((psql.stderr or psql.stdout) or "apply.sql failed").strip()[-2000:])
+    pg_port = harness.published_port(pg, 5432)
+    redis_port = harness.published_port(redis_name, 6379)
+    if not pg_port or not redis_port:
+        raise SetupError("a datastore port was not published")
+    dsn = f"postgres://fleetrelay:integration-only@127.0.0.1:{pg_port}/fleetrelay_test?sslmode=disable"
+    return dsn, f"127.0.0.1:{redis_port}"
+
+
+def spawn(binary, env, log_path):
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("ab") as log:
+        proc = subprocess.Popen(
+            [str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+    return proc.pid
+
+
+def proc_starttime(pid):
+    """Clock ticks from field 22 of /proc/<pid>/stat, or None when the process is gone.
+
+    The comm field is wrapped in parentheses and may itself contain spaces or
+    parentheses, so the fields after the last ')' are what the kernel numbers from 3.
+    """
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return None
+        text = pathlib.Path(f"/proc/{pid}/stat").read_text()
+    except (OSError, ValueError):
+        return None
+    end = text.rfind(")")
+    if end < 0:
+        return None
+    fields = text[end + 2:].split()
+    if len(fields) <= 19:
+        return None
+    return fields[19]
+
+
+def _text(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def service_env(service, dsn, redis_addr, urls, grpc_addr):
+    env = harness.go_env_without_defaults()
+    if service in ("control-api", "stream-gateway", "dispatcher"):
+        env["DATABASE_URL"] = dsn
+        env["REDIS_ADDR"] = redis_addr
+    if service == "control-api":
+        env["HTTP_ADDR"] = urls["control-api"].removeprefix("http://")
+    elif service == "stream-gateway":
+        env["HTTP_ADDR"] = urls["stream-gateway"].removeprefix("http://")
+        env["GRPC_ADDR"] = grpc_addr
+        env["CONTROL_API_URL"] = urls["control-api"]
+    elif service == "dispatcher":
+        env["METRICS_ADDR"] = urls["dispatcher"].removeprefix("http://")
+    elif service == "device-sim":
+        env["GATEWAY_GRPC_ADDR"] = grpc_addr
+    return env
+
+
+def allocate(services):
+    urls = {}
+    grpc_addr = "127.0.0.1:1"
+    if "control-api" in services:
+        urls["control-api"] = f"http://127.0.0.1:{harness.free_port()}"
+    else:
+        urls["control-api"] = "http://127.0.0.1:1"
+    if "stream-gateway" in services:
+        urls["stream-gateway"] = f"http://127.0.0.1:{harness.free_port()}"
+        grpc_addr = f"127.0.0.1:{harness.free_port()}"
+    if "dispatcher" in services:
+        urls["dispatcher"] = f"http://127.0.0.1:{harness.free_port()}"
+    return urls, grpc_addr
+
+
+def write_state(path, state):
+    harness.write_json(path, state)
+
+
+def load_recorded(path):
+    if not path.is_file():
+        return {}, {}
+    try:
+        payload = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return {}, {}
+    pids = payload.get("pids") or {}
+    starttimes = payload.get("starttimes") or {}
+    if not isinstance(pids, dict):
+        pids = {}
+    if not isinstance(starttimes, dict):
+        starttimes = {}
+    return pids, starttimes
+
+
+def _stop_matching(pids, starttimes):
+    """Signal a recorded pid only when /proc still shows the stored starttime."""
+    if not isinstance(pids, dict):
+        return
+    starts = starttimes if isinstance(starttimes, dict) else {}
+    for service, pid in pids.items():
+        recorded = _text(starts.get(service))
+        if recorded is not None and proc_starttime(pid) == recorded:
+            harness.stop_pid(int(pid), grace=10)
+
+
+def _stop_started(pids, starttimes):
+    """Stop pids spawned by this up. A changed starttime belongs to a reused pid."""
+    if not isinstance(pids, dict):
+        return
+    starts = starttimes if isinstance(starttimes, dict) else {}
+    for service, pid in pids.items():
+        recorded = _text(starts.get(service))
+        if recorded is not None and proc_starttime(pid) != recorded:
+            continue
+        harness.stop_pid(int(pid), grace=10)
+
+
+def _drop_dead(pids, starttimes):
+    if not isinstance(pids, dict):
+        return
+    starts = starttimes if isinstance(starttimes, dict) else {}
+    for service in list(pids):
+        recorded = _text(starts.get(service))
+        if recorded is None or proc_starttime(pids[service]) != recorded:
+            pids.pop(service, None)
+            starts.pop(service, None)
+
+
+def up(label, java="none", services=None):
+    label = harness.require_label(label)
+    java_services = harness.parse_java_list(java)
+    chosen = [service for service in ORDER if service in harness.parse_services(services)]
+    root = harness.REPO
+    directory = stack_dir(root, label)
+    directory.mkdir(parents=True, exist_ok=True)
+    state_path = stack_path(root, label)
+    # A second up must not orphan a process that is still the one previously recorded.
+    prior_pids, prior_starts = load_recorded(state_path)
+    _stop_matching(prior_pids, prior_starts)
+    harness.cleanup(label)
+    pids = {}
+    starttimes = {}
+    state = {
+        "label": label,
+        "java": java_services,
+        "services": chosen,
+        "database_url": None,
+        "redis_addr": None,
+        "grpc_addr": None,
+        "urls": {},
+        "pids": pids,
+        "starttimes": starttimes,
+        "env": {},
+        "logs": {},
+        "status": "starting",
+    }
+    kept = False
+    try:
+        bin_dir = prepare_bin(root, label, java_services, chosen)
+        dsn, redis_addr = start_datastores(label, root)
+        urls, grpc_addr = allocate(chosen)
+        state.update(database_url=dsn, redis_addr=redis_addr, grpc_addr=grpc_addr, urls=urls, bin_dir=str(bin_dir))
+        write_state(state_path, state)
+        for service in chosen:
+            env = service_env(service, dsn, redis_addr, urls, grpc_addr)
+            log_path = directory / f"{service}.log"
+            pid = spawn(bin_dir / service, env, log_path)
+            pids[service] = pid
+            starttimes[service] = proc_starttime(pid)
+            state["env"][service] = {key: env[key] for key in env if key in (
+                "DATABASE_URL", "REDIS_ADDR", "HTTP_ADDR", "GRPC_ADDR", "METRICS_ADDR",
+                "CONTROL_API_URL", "GATEWAY_GRPC_ADDR",
+            )}
+            state["logs"][service] = str(log_path)
+            write_state(state_path, state)
+            if service == "device-sim":
+                time.sleep(1.5)
+                if not harness.pid_alive(pid):
+                    raise ReadyError(f"device-sim exited immediately; see {log_path}")
+                continue
+            url = urls[service] + "/readyz"
+            if not harness.wait_http(url, 90):
+                raise ReadyError(f"{service} /readyz did not return 200 at {url}; see {log_path}")
+        state["status"] = "up"
+        write_state(state_path, state)
+        kept = True
+        print(f"frstack: up {label} " + " ".join(chosen))
+        return 0
+    except ReadyError as exc:
+        state["status"] = "not-ready"
+        state["error"] = str(exc)
+        write_state(state_path, state)
+        print(f"frstack: {exc}", file=sys.stderr)
+        return 1
+    except SetupError as exc:
+        state["status"] = "setup-failed"
+        state["error"] = str(exc)
+        write_state(state_path, state)
+        print(f"frstack: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if not kept:
+            _stop_started(pids, starttimes)
+            _drop_dead(pids, starttimes)
+            write_state(state_path, state)
+            harness.cleanup(label)
+
+
+def down(label):
+    label = harness.require_label(label)
+    path = stack_path(harness.REPO, label)
+    pids, starttimes = load_recorded(path)
+    _stop_matching(pids, starttimes)
+    _drop_dead(pids, starttimes)
+    harness.cleanup(label)
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            payload = {}
+        payload["status"] = "down"
+        payload["pids"] = pids
+        payload["starttimes"] = starttimes
+        harness.write_json(path, payload)
+    print(f"frstack: down {label}")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    up_parser = sub.add_parser("up")
+    up_parser.add_argument("--label", required=True)
+    up_parser.add_argument("--java", default="none")
+    up_parser.add_argument("--services", default=None)
+    down_parser = sub.add_parser("down")
+    down_parser.add_argument("--label", required=True)
+    args = parser.parse_args(argv)
+    if args.command == "up":
+        return up(args.label, java=args.java, services=args.services)
+    return down(args.label)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

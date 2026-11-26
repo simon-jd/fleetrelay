@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Run the Go real-services integration test against a mix of Go binaries and Java launchers.
+
+Usage: java/scripts/runtime-matrix --java LIST --label L
+LIST is none, all, or a comma list of control-api, dispatcher, stream-gateway, device-sim.
+Starts postgres:17.6-alpine and the integration Redis as frj-<L>-* on dynamic 127.0.0.1 ports,
+applies tests/integration/migrations.sql the way scripts/test-integration.sh does, and runs
+
+  go test -count=1 -v -run '^TestRealServicesDeliverCommandToSimulator$' ./tests/integration
+
+with FLEETRELAY_REQUIRE_INTEGRATION=1, FLEETRELAY_TEST_DATABASE_URL, FLEETRELAY_TEST_REDIS_ADDR
+and FLEETRELAY_TEST_BIN_DIR. Exit 0 only when the log contains the PASS line. Exit 1 when the Go
+test ran and did not pass. Exit 2 on setup errors. A Java launcher that exits 127 is a test failure,
+not a setup error. Writes build/runtime-matrix/<L>/go-test.log and result.json, and removes
+frj-<L>-* on every path.
+"""
+import argparse
+import os
+import signal
+import subprocess
+import sys
+
+import harness
+
+PASS_LINE = "--- PASS: TestRealServicesDeliverCommandToSimulator"
+RUN_MARKERS = ("=== RUN", "--- FAIL:", "--- PASS:", "--- SKIP:")
+
+
+class SetupError(Exception):
+    pass
+
+
+def classify(log, go_exit, started):
+    if not started:
+        return 2
+    if go_exit == 0 and PASS_LINE in log:
+        return 0
+    if any(marker in log for marker in RUN_MARKERS):
+        return 1
+    return 2
+
+
+def _run(command, cwd):
+    return subprocess.run(command, cwd=cwd)
+
+
+def prepare_bin(root, label, java_services, run=_run):
+    matrix = root / "build" / "runtime-matrix" / label
+    bin_dir = matrix / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    go_out = root / "build" / "go-bin"
+    if any(service not in java_services for service in harness.SERVICES):
+        proc = run([sys.executable, str(root / "java" / "scripts" / "go-bin"), "--out", str(go_out)], root)
+        if proc.returncode != 0:
+            raise SetupError(f"go-bin exited {proc.returncode}")
+    java_out = matrix / "java-bin"
+    if java_services:
+        proc = run([sys.executable, str(root / "java" / "scripts" / "java-bin"), "--out", str(java_out)], root)
+        if proc.returncode != 0:
+            raise SetupError(f"java-bin exited {proc.returncode}")
+    for service in harness.SERVICES:
+        dest = bin_dir / service
+        if dest.is_symlink() or dest.exists():
+            dest.unlink()
+        source = (java_out / service) if service in java_services else (go_out / service)
+        dest.symlink_to(source)
+    return bin_dir
+
+
+def start_datastores(label, root):
+    net = f"frj-{label}-net"
+    created = harness.docker("network", "create", net)
+    if created.returncode != 0:
+        raise SetupError(created.stderr.strip() or "network create failed")
+    pg = f"frj-{label}-pg"
+    redis_name = f"frj-{label}-redis"
+    pg_run = harness.docker(
+        "run", "-d", "--name", pg, "--network", net, "--network-alias", "postgres",
+        "--tmpfs", "/var/lib/postgresql/data",
+        "-e", "POSTGRES_USER=fleetrelay", "-e", "POSTGRES_PASSWORD=integration-only",
+        "-e", "POSTGRES_DB=fleetrelay_test", "-p", "127.0.0.1::5432", harness.POSTGRES_IMAGE,
+    )
+    if pg_run.returncode != 0:
+        raise SetupError(pg_run.stderr.strip() or "postgres did not start")
+    if not harness.wait_exec(pg, ["pg_isready", "-U", "fleetrelay", "-d", "fleetrelay_test"]):
+        raise SetupError("postgres did not become ready")
+    redis_run = harness.docker(
+        "run", "-d", "--name", redis_name, "--network", net, "--network-alias", "redis",
+        "-p", "127.0.0.1::6379", harness.redis_image(root),
+        "redis-server", "--save", "", "--appendonly", "no",
+    )
+    if redis_run.returncode != 0:
+        raise SetupError(redis_run.stderr.strip() or "redis did not start")
+    if not harness.wait_exec(redis_name, ["redis-cli", "ping"]):
+        raise SetupError("redis did not answer PING")
+    psql = harness.docker(
+        "run", "--rm", "--name", f"frj-{label}-psql", "--network", net,
+        "-v", f"{root}:/repo:ro", "-e", "PGPASSWORD=integration-only", harness.POSTGRES_IMAGE,
+        "psql", "-h", "postgres", "-U", "fleetrelay", "-d", "fleetrelay_test",
+        "-X", "--set", "ON_ERROR_STOP=1", "--file", "/repo/tests/integration/migrations.sql",
+        timeout=180,
+    )
+    if psql.returncode != 0:
+        detail = (psql.stderr or psql.stdout or "migrations.sql failed").strip()
+        raise SetupError(detail[-2000:])
+    pg_port = harness.published_port(pg, 5432)
+    redis_port = harness.published_port(redis_name, 6379)
+    if not pg_port or not redis_port:
+        raise SetupError("a datastore port was not published")
+    dsn = f"postgres://fleetrelay:integration-only@127.0.0.1:{pg_port}/fleetrelay_test?sslmode=disable"
+    return dsn, f"127.0.0.1:{redis_port}"
+
+
+def run_go_test(root, bin_dir, dsn, redis_addr, log_path, timeout_s=240):
+    env = os.environ.copy()
+    env["FLEETRELAY_REQUIRE_INTEGRATION"] = "1"
+    env["FLEETRELAY_TEST_DATABASE_URL"] = dsn
+    env["FLEETRELAY_TEST_REDIS_ADDR"] = redis_addr
+    env["FLEETRELAY_TEST_BIN_DIR"] = str(bin_dir)
+    command = ["go", "test", "-count=1", "-v", "-run", "^TestRealServicesDeliverCommandToSimulator$", "./tests/integration"]
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("w") as log:
+        proc = subprocess.Popen(
+            command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            harness._signal_tree(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=20)
+        code = proc.returncode if proc.returncode is not None else 1
+        pid = proc.pid
+    harness._signal_tree(pid, signal.SIGTERM)
+    harness._signal_tree(pid, signal.SIGKILL)
+    return code
+
+
+def _text(fn):
+    try:
+        return fn()
+    except (SystemExit, OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--java", required=True)
+    parser.add_argument("--label", required=True)
+    args = parser.parse_args(argv)
+    label = harness.require_label(args.label)
+    java_services = harness.parse_java_list(args.java)
+    root = harness.REPO
+    out = root / "build" / "runtime-matrix" / label
+    out.mkdir(parents=True, exist_ok=True)
+    log_path = out / "go-test.log"
+    started = False
+    go_exit = None
+    code = 2
+    harness.cleanup(label)
+    try:
+        bin_dir = prepare_bin(root, label, java_services)
+        dsn, redis_addr = start_datastores(label, root)
+        go_exit = run_go_test(root, bin_dir, dsn, redis_addr, log_path)
+        started = True
+        log = log_path.read_text(errors="replace") if log_path.is_file() else ""
+        code = classify(log, go_exit, True)
+    except SetupError as exc:
+        log_path.write_text(f"setup error:\n{exc}\n")
+        print(f"runtime-matrix: {exc}", file=sys.stderr)
+        code = 2
+    finally:
+        harness.cleanup(label)
+        harness.write_json(out / "result.json", {
+            "combination": args.java,
+            "git_sha": _text(harness.git_sha),
+            "go_version": _text(harness.go_version),
+            "java_version": _text(harness.java_version_line),
+            "exit_code": code,
+            "go_exit": go_exit,
+            "started": started,
+        })
+    print(f"runtime-matrix: {args.java} exit {code}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

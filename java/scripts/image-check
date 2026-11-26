@@ -1,57 +1,35 @@
 #!/usr/bin/env python3
-"""Check a Java service image (deploy/docker/java-service.Dockerfile) against the lab runtime contract.
+"""Check a Java service image against the lab runtime contract.
 
-Usage: java/scripts/image-check IMAGE [--http-port 8081]
-  user         Config.User is "fleetrelay" (scripts/verify-docker-lab.py asserts exactly this)
-  gc           no GC selector is baked in: at 1 CPU / 256 MiB the JVM's ergonomics picks Serial
-  variant-gc   a variant can add a GC selector through JDK_JAVA_OPTIONS without "Multiple garbage collectors selected"
-  readyz       started like tests/docker/compose.yml (read-only root fs, only /tmp as tmpfs, all caps dropped,
-               no-new-privileges, init, 1 CPU / 256 MiB / 128 pids, HTTP published on a dynamic 127.0.0.1 port),
-               it answers /readyz; then the compose healthcheck command (wget) succeeds inside the container
-  epoll        Netty's native epoll library is mapped executable into the JVM, so the transport did not fall back
-               to NIO; the NativeLibraryLoader debug lines and the timerfd count are printed as well
-The checked container is named frj-wp1-image-check and is always removed. Exit 0 when every check passes, else 1.
+Usage: java/scripts/image-check IMAGE [--http-port 8081] [--label LABEL]
+  user         Config.User is "fleetrelay"
+  gc           at 1 CPU / 256 MiB the JVM's ergonomics picks Serial, and nothing bakes a collector
+  variant-gc   JDK_JAVA_OPTIONS=-XX:+UseG1GC selects G1 without "Multiple garbage collectors selected"
+  readyz       the container, started with the lab flags, answers /readyz; the compose wget healthcheck succeeds
+  epoll        Netty's native epoll library is mapped executable
+Resource names are frj-<label>-* (default label imgchk-<pid>) and are removed on every path.
+Exit 0 when every check passes, else 1. service-image-check calls check_epoll and check_java_runtime.
 """
 import argparse
+import os
 import re
-import subprocess
 import sys
 import time
 import urllib.request
 
-NAME = 'frj-wp1-image-check'
-GC_NAME = 'frj-wp1-image-check-gc'
-LAB_FLAGS = ['--read-only', '--tmpfs', '/tmp', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-             '--init', '--cpus', '1', '--memory', '256m', '--pids-limit', '128']
-EPOLL_LIBRARY = 'libnetty_transport_native_epoll'
-GC_SELECTORS = ('UseSerialGC', 'UseParallelGC', 'UseG1GC', 'UseZGC', 'UseShenandoahGC', 'UseEpsilonGC')
+import harness
+
+LAB_FLAGS = [
+    "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+    "--init", "--cpus", "1", "--memory", "256m", "--pids-limit", "128",
+]
+EPOLL_LIBRARY = "libnetty_transport_native_epoll"
+GC_SELECTORS = ("UseSerialGC", "UseParallelGC", "UseG1GC", "UseZGC", "UseShenandoahGC", "UseEpsilonGC")
 READY_TIMEOUT_S = 90
 
 
-def docker(*args):
-    return subprocess.run(['docker', *args], capture_output=True, text=True, timeout=180)
-
-
-def selected_gcs(image, *env):
-    """GC selector flags that are true in `java -XX:+PrintFlagsFinal` under the lab CPU/memory limits."""
-    docker('rm', '-f', GC_NAME)
-    p = docker('run', '--rm', '--name', GC_NAME, '--cpus', '1', '--memory', '256m', *env, '--entrypoint', 'java', image,
-               '-XX:+PrintFlagsFinal', '-version')
-    gcs = [f for f in re.findall(r'\b(Use\w+GC)\s*=\s*true\b', p.stdout) if f in GC_SELECTORS]
-    return p.returncode, gcs, (p.stderr.strip().splitlines() or [''])[-1]
-
-
-def ready(url):
-    deadline = time.monotonic() + READY_TIMEOUT_S
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=1) as r:
-                if r.status == 200:
-                    return True
-        except OSError:
-            pass
-        time.sleep(0.25)
-    return False
+def docker(*args, timeout=180):
+    return harness.docker(*args, timeout=timeout)
 
 
 class Report:
@@ -59,95 +37,146 @@ class Report:
         self.failed = []
 
     def check(self, name, ok, evidence):
-        print(f'{"PASS" if ok else "FAIL"} {name}: {evidence}', flush=True)
+        print(f"{'PASS' if ok else 'FAIL'} {name}: {evidence}", flush=True)
         if not ok:
             self.failed.append(name)
 
     @staticmethod
     def info(name, text):
-        print(f'---- {name}', flush=True)
-        print(text.rstrip() or '(empty)', flush=True)
+        print(f"---- {name}", flush=True)
+        print((text or "").rstrip() or "(empty)", flush=True)
 
 
-def check_running_container(report, image, http_port):
-    started = docker('run', '-d', '--name', NAME, *LAB_FLAGS, '-e', 'LOGGING_LEVEL_IO_NETTY_UTIL_INTERNAL=debug',
-                     '-p', f'127.0.0.1::{http_port}', image)
-    report.check('start', started.returncode == 0, 'docker run ' + ' '.join(LAB_FLAGS)
-                 + ('' if started.returncode == 0 else ' -> ' + started.stderr.strip()))
-    if started.returncode != 0:
-        return
-    published = docker('port', NAME, f'{http_port}/tcp').stdout.split()
+def names(label):
+    base = harness.prefix(label)
+    return f"{base}-run", f"{base}-gc"
+
+
+def selected_gcs(image, gc_name, *env):
+    docker("rm", "-f", gc_name)
+    proc = docker(
+        "run", "--rm", "--name", gc_name, "--cpus", "1", "--memory", "256m", *env,
+        "--entrypoint", "java", image, "-XX:+PrintFlagsFinal", "-version",
+    )
+    gcs = [flag for flag in re.findall(r"\b(Use\w+GC)\s*=\s*true\b", proc.stdout) if flag in GC_SELECTORS]
+    last = (proc.stderr.strip().splitlines() or [""])[-1]
+    return proc.returncode, gcs, last
+
+
+def ready(url, timeout_s=READY_TIMEOUT_S):
+    return harness.wait_http(url, timeout_s)
+
+
+def check_java_runtime(report, image, gc_name):
+    """User, baked-GC, library path, ergonomic Serial, and the JDK_JAVA_OPTIONS G1 variant."""
+    user = docker("image", "inspect", "--format", "{{.Config.User}}", image)
+    if user.returncode != 0:
+        report.check("user", False, user.stderr.strip())
+        return False
+    report.check("user", user.stdout.strip() == "fleetrelay", f"Config.User={user.stdout.strip()!r}")
+    env = docker("image", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", image)
+    report.info("Config.Env", env.stdout)
+    baked = [flag for flag in GC_SELECTORS if flag in env.stdout]
+    report.check(
+        "no-baked-gc", env.returncode == 0 and not baked,
+        "JAVA_TOOL_OPTIONS selects no collector" if not baked else "baked " + ", ".join(baked),
+    )
+    entry = docker("image", "inspect", "--format", "{{json .Config.Entrypoint}}", image)
+    report.info("Config.Entrypoint", entry.stdout)
+    report.check("library-path", '"-Djava.library.path=/app/native"' in entry.stdout, entry.stdout.strip())
+    rc, gcs, _last = selected_gcs(image, gc_name)
+    report.check("gc", rc == 0 and gcs == ["UseSerialGC"], f"exit {rc}, selected {gcs}")
+    rc, gcs, last = selected_gcs(image, gc_name, "-e", "JDK_JAVA_OPTIONS=-XX:+UseG1GC")
+    report.check(
+        "variant-gc", rc == 0 and gcs == ["UseG1GC"],
+        f"JDK_JAVA_OPTIONS=-XX:+UseG1GC: exit {rc}, selected {gcs}" + ("" if rc == 0 else f", {last}"),
+    )
+    return not report.failed
+
+
+def check_epoll(report, name):
+    """Executable epoll mapping, the unpacked library, and a non-root fleetrelay user."""
+    maps = docker("exec", name, "sh", "-c", f"grep -H {EPOLL_LIBRARY} /proc/[0-9]*/maps").stdout
+    code = [line.split()[-1] for line in maps.splitlines() if " r-xp " in line]
+    report.check(
+        "epoll", bool(code),
+        f"executable mapping of {code[0]}" if code else f"no executable mapping of {EPOLL_LIBRARY}",
+    )
+    listed = docker("exec", name, "ls", "-l", "/app/native")
+    libraries = [line.split()[-1] for line in listed.stdout.splitlines() if EPOLL_LIBRARY in line and ".so" in line]
+    report.check(
+        "native-library", listed.returncode == 0 and bool(libraries),
+        " ".join(libraries) if libraries else "no epoll .so in /app/native",
+    )
+    ident_uid = docker("exec", name, "id", "-u")
+    ident_name = docker("exec", name, "id", "-un")
+    report.check(
+        "runtime-user",
+        ident_uid.stdout.strip() not in ("", "0") and ident_name.stdout.strip() == "fleetrelay",
+        f"id -u={ident_uid.stdout.strip()} id -un={ident_name.stdout.strip()}",
+    )
+    report.info("epoll mappings (/proc/<pid>/maps)", maps)
+    logs = docker("logs", name)
+    lines = [line for line in (logs.stdout + logs.stderr).splitlines()
+             if "NativeLibraryLoader" in line or "netty_transport_native_epoll" in line]
+    report.info("NativeLibraryLoader log lines", "\n".join(lines))
+    report.info("id", docker("exec", name, "id").stdout)
+    report.info("ls -l /app/native", listed.stdout)
+    report.info(
+        "timerfd descriptors (native epoll uses timerfd, NIO does not)",
+        docker("exec", name, "sh", "-c", "ls -l /proc/[0-9]*/fd 2>/dev/null | grep -c timerfd").stdout,
+    )
+
+
+def check_ready(report, name, http_port):
+    published = docker("port", name, f"{http_port}/tcp").stdout.split()
     if not published:
-        report.check('readyz', False, f'no host port published for {http_port}/tcp')
+        report.check("readyz", False, f"no host port published for {http_port}/tcp")
         return
-    url = f'http://{published[0]}/readyz'
-    report.check('readyz', ready(url), url)
-    healthcheck = docker('exec', NAME, 'wget', '-q', '-O', '/dev/null', f'http://127.0.0.1:{http_port}/readyz')
-    report.check('healthcheck-command', healthcheck.returncode == 0,
-                 f'wget -q -O /dev/null http://127.0.0.1:{http_port}/readyz exit {healthcheck.returncode}')
-    maps = docker('exec', NAME, 'sh', '-c', f'grep -H {EPOLL_LIBRARY} /proc/[0-9]*/maps').stdout
-    # dlopen maps the code segment r-xp only when it succeeded; a failed load from a noexec /tmp leaves ---p/r--p.
-    code = [l.split()[-1] for l in maps.splitlines() if ' r-xp ' in l]
-    report.check('epoll', bool(code), f'executable mapping of {code[0]}' if code
-                 else f'no executable mapping of {EPOLL_LIBRARY} (Netty fell back to NIO)')
-    listed = docker('exec', NAME, 'ls', '-l', '/app/native')
-    libraries = [line.split()[-1] for line in listed.stdout.splitlines() if EPOLL_LIBRARY in line and '.so' in line]
-    report.check('native-library', listed.returncode == 0 and bool(libraries),
-                 ' '.join(libraries) if libraries else 'no epoll .so in /app/native')
-    ident_uid = docker('exec', NAME, 'id', '-u')
-    ident_name = docker('exec', NAME, 'id', '-un')
-    report.check('runtime-user', ident_uid.stdout.strip() not in ('', '0') and ident_name.stdout.strip() == 'fleetrelay',
-                 f'id -u={ident_uid.stdout.strip()} id -un={ident_name.stdout.strip()}')
-    report.info('epoll mappings (/proc/<pid>/maps)', maps)
-    logs = docker('logs', NAME)
-    lines = [l for l in (logs.stdout + logs.stderr).splitlines()
-             if 'NativeLibraryLoader' in l or 'netty_transport_native_epoll' in l]
-    report.info('NativeLibraryLoader log lines', '\n'.join(lines))
-    report.info('id', docker('exec', NAME, 'id').stdout)
-    report.info('ls -l /app/native', docker('exec', NAME, 'ls', '-l', '/app/native').stdout)
-    report.info('timerfd descriptors (native epoll uses timerfd, NIO does not)',
-                docker('exec', NAME, 'sh', '-c', 'ls -l /proc/[0-9]*/fd 2>/dev/null | grep -c timerfd').stdout)
+    url = f"http://{published[0]}/readyz"
+    report.check("readyz", ready(url), url)
+    health = docker("exec", name, "wget", "-q", "-O", "/dev/null", f"http://127.0.0.1:{http_port}/readyz")
+    report.check(
+        "healthcheck-command", health.returncode == 0,
+        f"wget -q -O /dev/null http://127.0.0.1:{http_port}/readyz exit {health.returncode}",
+    )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('image')
-    parser.add_argument('--http-port', type=int, default=8081, help='container HTTP port serving /readyz')
+    parser.add_argument("image")
+    parser.add_argument("--http-port", type=int, default=8081)
+    parser.add_argument("--label", default=None)
     args = parser.parse_args(argv)
+    label = harness.require_label(args.label or f"imgchk-{os.getpid()}")
+    name, gc_name = names(label)
     report = Report()
-
-    user = docker('image', 'inspect', '--format', '{{.Config.User}}', args.image)
-    if user.returncode != 0:
-        report.check('user', False, user.stderr.strip())
-        return 1
-    report.check('user', user.stdout.strip() == 'fleetrelay', f'Config.User={user.stdout.strip()!r}')
-    env = docker('image', 'inspect', '--format', '{{range .Config.Env}}{{println .}}{{end}}', args.image)
-    report.info('Config.Env', env.stdout)
-    baked = [flag for flag in GC_SELECTORS if flag in env.stdout]
-    report.check('no-baked-gc', env.returncode == 0 and not baked,
-                 'JAVA_TOOL_OPTIONS selects no collector' if not baked else 'baked ' + ', '.join(baked))
-    entry = docker('image', 'inspect', '--format', '{{json .Config.Entrypoint}}', args.image)
-    report.info('Config.Entrypoint', entry.stdout)
-    report.check('library-path', '"-Djava.library.path=/app/native"' in entry.stdout, entry.stdout.strip())
-
-    rc, gcs, last = selected_gcs(args.image)
-    report.check('gc', rc == 0 and gcs == ['UseSerialGC'], f'exit {rc}, selected {gcs}')
-    rc, gcs, last = selected_gcs(args.image, '-e', 'JDK_JAVA_OPTIONS=-XX:+UseG1GC')
-    report.check('variant-gc', rc == 0 and gcs == ['UseG1GC'], f'JDK_JAVA_OPTIONS=-XX:+UseG1GC: exit {rc}, '
-                 f'selected {gcs}' + ('' if rc == 0 else f', {last}'))
-
-    docker('rm', '-f', NAME)  # leftover of an aborted run; "no such container" is fine
+    harness.cleanup(label)
     try:
-        check_running_container(report, args.image, args.http_port)
+        check_java_runtime(report, args.image, gc_name)
+        if report.failed:
+            return 1
+        started = docker(
+            "run", "-d", "--name", name, *LAB_FLAGS,
+            "-e", "LOGGING_LEVEL_IO_NETTY_UTIL_INTERNAL=debug",
+            "-p", f"127.0.0.1::{args.http_port}", args.image,
+        )
+        report.check(
+            "start", started.returncode == 0,
+            "docker run " + " ".join(LAB_FLAGS) + ("" if started.returncode == 0 else " -> " + started.stderr.strip()),
+        )
+        if started.returncode != 0:
+            return 1
+        check_ready(report, name, args.http_port)
+        check_epoll(report, name)
+        return 0 if not report.failed else 1
     finally:
-        state = docker('inspect', '--format', '{{json .State}}', NAME)
+        state = docker("inspect", "--format", "{{json .State}}", name)
         if state.returncode == 0:
-            report.info('container state', state.stdout)
-        removed = docker('rm', '-f', NAME)
-        print(f'container {NAME} {"removed" if removed.returncode == 0 else "NOT removed: " + removed.stderr.strip()}')
-    print('result:', 'all checks passed' if not report.failed else 'FAILED ' + ', '.join(report.failed))
-    return 0 if not report.failed else 1
+            report.info("container state", state.stdout)
+        harness.cleanup(label)
+        print("result:", "all checks passed" if not report.failed else "FAILED " + ", ".join(report.failed))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Regenerate Go golden fixtures that publish a manifest, then run the existing checkers.
+
+Discovers java/*/src/test/resources/go-fixtures/<name>gen.go.txt with a sibling <name>gen.files
+(one output file name per line). Copies the generator to build/_<name>gen/main.go and runs
+`go run . <tmpdir>` inside the repository module. Compares each output byte for byte.
+Then runs java/scripts/check-goldens and java/scripts/check-config-goldens.
+Exit 1 on a byte mismatch, 2 when go or a checker cannot be started.
+"""
+import argparse
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import harness
+
+
+def discover(root):
+    found = []
+    base = root / "java"
+    if not base.is_dir():
+        return found
+    for gen in sorted(base.glob("*/src/test/resources/go-fixtures/*gen.go.txt")):
+        name = gen.name[: -len("gen.go.txt")]
+        manifest = gen.with_name(name + "gen.files")
+        if manifest.is_file():
+            found.append((name, gen, manifest))
+    return found
+
+
+def compare_discovered(root):
+    """Return 0 when every discovered fixture matches, 1 on a mismatch, 2 when go cannot run."""
+    root = root.resolve()
+    mismatches = []
+    for name, gen, manifest in discover(root):
+        work = root / "build" / f"_{name}gen"
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        shutil.copy(gen, work / "main.go")
+        out = fresh_dir(root / "build")
+        try:
+            proc = subprocess.run(["go", "run", ".", str(out)], cwd=work, capture_output=True, text=True)
+        except OSError as exc:
+            print(f"check-go-goldens: {exc}", file=sys.stderr)
+            return 2
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stderr)
+            print(f"check-go-goldens: go run of {name}gen exited {proc.returncode}", file=sys.stderr)
+            return 2
+        for line in manifest.read_text().splitlines():
+            filename = line.strip()
+            if not filename or filename.startswith("#"):
+                continue
+            expected = gen.parent / filename
+            actual = out / filename
+            if not expected.is_file() or not actual.is_file():
+                mismatches.append(f"{name}:{filename}")
+                print(
+                    f"golden mismatch: {expected} "
+                    f"expected_exists={expected.is_file()} actual_exists={actual.is_file()}",
+                    file=sys.stderr,
+                )
+                continue
+            if expected.read_bytes() != actual.read_bytes():
+                mismatches.append(f"{name}:{filename}")
+                print(f"golden mismatch: {expected}", file=sys.stderr)
+    if mismatches:
+        return 1
+    print(f"check-go-goldens: {len(discover(root))} manifest fixture(s) match")
+    return 0
+
+
+def fresh_dir(parent):
+    parent.mkdir(parents=True, exist_ok=True)
+    return pathlib.Path(tempfile.mkdtemp(dir=parent))
+
+
+def run_legacy(root):
+    for script in ("check-goldens", "check-config-goldens"):
+        path = root / "java" / "scripts" / script
+        proc = subprocess.run([str(path)], cwd=root)
+        if proc.returncode != 0:
+            return proc.returncode if proc.returncode in (1, 2) else 2
+    return 0
+
+
+def main(argv=None):
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+    root = harness.REPO
+    code = compare_discovered(root)
+    if code != 0:
+        return code
+    return run_legacy(root)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

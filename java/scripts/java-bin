@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Write JDK 25 launchers for the five Java service binaries.
+
+Usage: java/scripts/java-bin [--out DIR]
+Default DIR is build/java-bin. Each launcher execs the java binary resolved the way java/scripts/mvn
+resolves it, with ${FLEETRELAY_JAVA_OPTS-} -jar <absolute boot jar>. A missing jar exits 127 from the
+launcher; this script still writes the launcher so a negative runtime-matrix can start it.
+Exit 2 when the JDK cannot be resolved.
+"""
+import argparse
+import pathlib
+import stat
+import sys
+
+import harness
+
+LAUNCHER = """#!/bin/sh
+set -eu
+JAR="{jar}"
+if [ ! -f "$JAR" ]; then
+  echo "java-bin: boot jar not found: $JAR" >&2
+  exit 127
+fi
+exec "{java}" ${{FLEETRELAY_JAVA_OPTS-}} -jar "$JAR"
+"""
+
+
+def launcher_text(java, jar):
+    return LAUNCHER.format(java=java, jar=jar)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", default=None)
+    args = parser.parse_args(argv)
+    root = harness.REPO
+    out = pathlib.Path(args.out) if args.out else root / "build" / "java-bin"
+    if not out.is_absolute():
+        out = (root / out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    java = harness.resolve_java()
+    mode = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+    for service in harness.LAUNCHERS:
+        jar = (root / "java" / service / "target" / f"{service}.jar").resolve()
+        path = out / service
+        path.write_text(launcher_text(java, jar))
+        path.chmod(mode)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

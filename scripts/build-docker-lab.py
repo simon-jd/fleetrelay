@@ -21,6 +21,7 @@ def parse_args(argv=None):
     parser.add_argument('--output',type=pathlib.Path,default=pathlib.Path('/tmp/fleetrelay-docker-lab'))
     parser.add_argument('--image-set',choices=sorted(IMAGE_SETS),default='go',help='image set for every service')
     parser.add_argument('--service',action='append',default=[],metavar='SERVICE=SET',help='per-image override, e.g. stream-gateway=java; repeatable')
+    parser.add_argument('--only',choices=SERVICES,help='build only this candidate; do not require --baseline')
     args=parser.parse_args(argv)
     args.sets={service:args.image_set for service in SERVICES}
     for item in args.service:
@@ -28,11 +29,14 @@ def parse_args(argv=None):
         if service not in SERVICES or image_set not in IMAGE_SETS:
             parser.error(f'--service expects one of {SERVICES}=go|java, got {item!r}')
         args.sets[service]=image_set
-    if args.sets['dispatcher']=='go':
-        if args.baseline is None:
-            parser.error('the following arguments are required: --baseline')
-    elif args.baseline is not None:
-        parser.error('--baseline builds the Go baseline Dispatcher; it does not apply to a java Dispatcher image')
+    if args.only and args.baseline is not None:
+        parser.error('--only builds one candidate and does not take --baseline')
+    if not args.only:
+        if args.sets['dispatcher']=='go':
+            if args.baseline is None:
+                parser.error('the following arguments are required: --baseline')
+        elif args.baseline is not None:
+            parser.error('--baseline builds the Go baseline Dispatcher; it does not apply to a java Dispatcher image')
     args.output.resolve().mkdir(parents=True,exist_ok=True)
     if args.baseline is not None and not (args.baseline.resolve()/'cmd/dispatcher/outbox.go').is_file():
         parser.error('baseline must contain the pre-optimization Dispatcher working tree')
@@ -41,6 +45,8 @@ def parse_args(argv=None):
 
 def plan(args):
     """(service, variant, image set) jobs in build order: the Go baseline Dispatcher first, then every candidate."""
+    if args.only:
+        return [(args.only,'candidate',args.sets[args.only])]
     baseline=[('dispatcher','baseline','go')] if args.sets['dispatcher']=='go' else []
     return baseline+[(s,'candidate',args.sets[s]) for s in SERVICES]
 
