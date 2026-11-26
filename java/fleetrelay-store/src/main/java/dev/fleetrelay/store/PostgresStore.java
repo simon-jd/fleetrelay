@@ -33,13 +33,15 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -52,7 +54,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ul>
  *   <li>Transactions: {@code createAttempt} is SERIALIZABLE; every other transaction uses the server default
  *       isolation (READ COMMITTED), exactly like pgx {@code Begin}. Each Go transaction is a new one
- *       ({@code REQUIRES_NEW}); an early return without {@code Commit} rolls back.
+ *       ({@code REQUIRES_NEW}); an early return without {@code Commit} rolls back. A failed commit rolls back, and a
+ *       failed rollback closes the physical connection so a later autocommit restore cannot commit the work.
  *   <li>Errors: domain sentinels are {@link ControlException}; {@code mapFK} maps no rows to NOT_FOUND and anything
  *       else to {@link StoreException} ({@code "postgres: ..."}); unique violations (23505) are not mapped; where Go
  *       returns {@code pgx.ErrNoRows} raw this throws {@link NoRowsException}; other database errors propagate as
@@ -80,16 +83,16 @@ public final class PostgresStore implements Store, AutoCloseable {
     private final TransactionTemplate serializable;
 
     /** Wrap an existing data source (which must set {@code stringtype=unspecified}); not closed by {@link #close}. */
-    public PostgresStore(DataSource dataSource) {
+    PostgresStore(DataSource dataSource) {
         this(dataSource, null, null);
     }
 
-    private PostgresStore(DataSource dataSource, HikariDataSource owned, PgUrl url) {
+    PostgresStore(DataSource dataSource, HikariDataSource owned, PgUrl url) {
         this.dataSource = dataSource;
         this.owned = owned;
         this.url = url;
         this.jdbc = JdbcClient.create(dataSource);
-        DataSourceTransactionManager tm = new DataSourceTransactionManager(dataSource);
+        StoreTransactionManager tm = new StoreTransactionManager(dataSource, owned);
         this.readCommitted = new TransactionTemplate(tm);
         this.readCommitted.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.serializable = new TransactionTemplate(tm);
@@ -131,8 +134,7 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     @Override
     public void ping() {
-        OperationCancelledException.check();
-        jdbc.sql("SELECT 1").query(Integer.class).single();
+        guard(() -> jdbc.sql("SELECT 1").query(Integer.class).single());
     }
 
     /**
@@ -173,8 +175,43 @@ public final class PostgresStore implements Store, AutoCloseable {
     }
 
     private <T> T inTx(TransactionTemplate template, Function<TransactionStatus, T> body) {
+        return guard(() -> {
+            try {
+                return template.execute(body::apply);
+            } catch (TransactionException e) {
+                if (Thread.currentThread().isInterrupted() || interruptedCause(e)) {
+                    throw e;
+                }
+                throw new DataAccessResourceFailureException(e.getMessage(), e);
+            }
+        });
+    }
+
+    /** Cancel is an interrupt of the virtual thread running the call. The flag is left set. */
+    private <T> T guard(Supplier<T> body) {
         OperationCancelledException.check();
-        return template.execute(body::apply);
+        try {
+            return body.get();
+        } catch (RuntimeException e) {
+            if (e instanceof OperationCancelledException oce) {
+                Thread.currentThread().interrupt();
+                throw oce;
+            }
+            if (Thread.currentThread().isInterrupted() || interruptedCause(e)) {
+                Thread.currentThread().interrupt();
+                throw new OperationCancelledException(e);
+            }
+            throw e;
+        }
+    }
+
+    private static boolean interruptedCause(Throwable e) {
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            if (c instanceof InterruptedException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static <T> T rollback(TransactionStatus status, T value) {
@@ -239,13 +276,14 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     @Override
     public List<Device> listDevices() {
-        OperationCancelledException.check();
-        List<Device> out = q("SELECT device_id,display_name,adapter_type,capabilities,"
-                        + "COALESCE(last_seen_at,'epoch'::timestamptz) FROM devices ORDER BY device_id")
-                .query((rs, n) -> new Device(rs.getString(1), rs.getString(2), rs.getString(3),
-                        GoJson.readStringList(rs.getString(4)), GoTime.fromPostgres(ts(rs, 5)), "OFFLINE"))
-                .list();
-        return out.isEmpty() ? null : out;
+        return guard(() -> {
+            List<Device> out = q("SELECT device_id,display_name,adapter_type,capabilities,"
+                            + "COALESCE(last_seen_at,'epoch'::timestamptz) FROM devices ORDER BY device_id")
+                    .query((rs, n) -> new Device(rs.getString(1), rs.getString(2), rs.getString(3),
+                            GoJson.readStringList(rs.getString(4)), GoTime.fromPostgres(ts(rs, 5)), "OFFLINE"))
+                    .list();
+            return out.isEmpty() ? null : out;
+        });
     }
 
     @Override
@@ -308,20 +346,18 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     @Override
     public Lease renewLease(String id, String operator, Duration ttl, Instant now) {
-        OperationCancelledException.check();
-        return row("UPDATE control_leases SET expires_at=$3 WHERE lease_id=$1 AND operator_id=$2 AND status='ACTIVE' "
+        return guard(() -> row("UPDATE control_leases SET expires_at=$3 WHERE lease_id=$1 AND operator_id=$2 AND status='ACTIVE' "
                         + "AND expires_at>$4 RETURNING lease_id,device_id,operator_id,lease_epoch,expires_at,status",
                 LEASE, id, operator, now.plus(ttl), now)
-                .orElseThrow(() -> ControlException.of(ErrorKind.STALE_LEASE));
+                .orElseThrow(() -> ControlException.of(ErrorKind.STALE_LEASE)));
     }
 
     @Override
     public Lease releaseLease(String id, String operator, Instant now) {
-        OperationCancelledException.check();
-        return row("UPDATE control_leases SET status='RELEASED',expires_at=$3 WHERE lease_id=$1 AND operator_id=$2 "
+        return guard(() -> row("UPDATE control_leases SET status='RELEASED',expires_at=$3 WHERE lease_id=$1 AND operator_id=$2 "
                         + "AND status='ACTIVE' RETURNING lease_id,device_id,operator_id,lease_epoch,expires_at,status",
                 LEASE, id, operator, now)
-                .orElseThrow(() -> ControlException.of(ErrorKind.STALE_LEASE));
+                .orElseThrow(() -> ControlException.of(ErrorKind.STALE_LEASE)));
     }
 
     private record LeaseFence(long epoch, Instant expires, String status) {}
@@ -381,9 +417,8 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     @Override
     public Command getCommand(String id) {
-        OperationCancelledException.check();
-        return row("SELECT " + COLS + " FROM commands WHERE command_id=$1", COMMAND, id)
-                .orElseThrow(() -> ControlException.of(ErrorKind.NOT_FOUND));
+        return guard(() -> row("SELECT " + COLS + " FROM commands WHERE command_id=$1", COMMAND, id)
+                .orElseThrow(() -> ControlException.of(ErrorKind.NOT_FOUND)));
     }
 
     @Override
@@ -408,6 +443,16 @@ public final class PostgresStore implements Store, AutoCloseable {
             SELECT EXISTS(
             \t\tSELECT 1 FROM command_attempts a
             \t\tWHERE a.command_id=$1 AND a.target_gateway_id=$2 AND a.target_session_generation=$3
+            \t\tAND a.attempt=(SELECT MAX(attempt) FROM command_attempts WHERE command_id=$1)
+            \t) AND EXISTS(
+            \t\tSELECT 1 FROM device_sessions s WHERE s.device_id=$4 AND s.gateway_id=$2 AND s.session_generation=$3
+            \t\tAND s.session_generation=(SELECT MAX(session_generation) FROM device_sessions WHERE device_id=$4)
+            \t)""";
+
+    /** Go {@code store.go} acknowledge route: the attempt {@code WHERE} stays on the {@code SELECT 1} line. */
+    private static final String ACK_ROUTE = """
+            SELECT EXISTS(
+            \t\tSELECT 1 FROM command_attempts a WHERE a.command_id=$1 AND a.target_gateway_id=$2 AND a.target_session_generation=$3
             \t\tAND a.attempt=(SELECT MAX(attempt) FROM command_attempts WHERE command_id=$1)
             \t) AND EXISTS(
             \t\tSELECT 1 FROM device_sessions s WHERE s.device_id=$4 AND s.gateway_id=$2 AND s.session_generation=$3
@@ -452,7 +497,7 @@ public final class PostgresStore implements Store, AutoCloseable {
                 throw ControlException.of(ErrorKind.INVALID);
             }
             execSelect(LOCK_DEVICE, c.deviceId());
-            if (!bool(ROUTE_VALID, c.id(), ack.gatewayId(), ack.sessionGeneration(), c.deviceId())) {
+            if (!bool(ACK_ROUTE, c.id(), ack.gatewayId(), ack.sessionGeneration(), c.deviceId())) {
                 throw ControlException.of(ErrorKind.STALE_SESSION);
             }
             if (c.status().name().equals(ack.result())) {
@@ -483,10 +528,11 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     @Override
     public CommandAttempt createAttempt(String id, String gateway, long generation, Instant routed, Instant deadline) {
-        if (!deadline.isAfter(routed)) {
-            throw ControlException.of(ErrorKind.INVALID);
-        }
-        return inTx(serializable, st -> {
+        return guard(() -> {
+            if (!deadline.isAfter(routed)) {
+                throw ControlException.of(ErrorKind.INVALID);
+            }
+            return inTx(serializable, st -> {
             Command c = lockCommand(id).orElseThrow(() -> ControlException.of(ErrorKind.NOT_FOUND));
             execSelect(LOCK_DEVICE, c.deviceId());
             if (c.status() != CommandStatus.PENDING_TRANSPORT && c.status() != CommandStatus.DISPATCHED) {
@@ -525,6 +571,7 @@ public final class PostgresStore implements Store, AutoCloseable {
             exec("UPDATE outbox SET published_at=$2 WHERE aggregate_id=$1 AND kind='command.created' AND "
                     + "published_at IS NULL", id, routed);
             return a;
+            });
         });
     }
 
@@ -560,8 +607,7 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     @Override
     public List<RetryCandidate> listRetryCandidates(Instant now, int limit) {
-        OperationCancelledException.check();
-        return q("SELECT " + RETRY_COLS + ",a.attempt,a.target_gateway_id,a.target_session_generation,a.routed_at,"
+        return guard(() -> q("SELECT " + RETRY_COLS + ",a.attempt,a.target_gateway_id,a.target_session_generation,a.routed_at,"
                         + "a.attempt_deadline,(SELECT COUNT(*) FROM command_attempts x WHERE x.command_id=c.command_id)\n"
                         + "\t\tFROM commands c JOIN LATERAL (SELECT * FROM command_attempts WHERE command_id=c.command_id "
                         + "ORDER BY attempt DESC LIMIT 1) a ON true\n"
@@ -575,7 +621,7 @@ public final class PostgresStore implements Store, AutoCloseable {
                             GoTime.fromPostgres(ts(rs, 19)), GoTime.fromPostgres(ts(rs, 20)));
                     return new RetryCandidate(c, a, (int) rs.getLong(21));
                 })
-                .list();
+                .list());
     }
 
     @Override
@@ -614,14 +660,13 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     @Override
     public List<OutboxItem> claimOutbox(int limit) {
-        OperationCancelledException.check();
         // Historical name: this is a due-work read, not a durable multi-worker claim.
-        return q("SELECT outbox_id,aggregate_id,kind,payload,created_at,publication_failures\n"
+        return guard(() -> q("SELECT outbox_id,aggregate_id,kind,payload,created_at,publication_failures\n"
                         + "\t\tFROM outbox WHERE published_at IS NULL AND next_publish_at <= statement_timestamp()\n"
                         + "\t\tORDER BY next_publish_at,created_at,outbox_id LIMIT $1", limit)
                 .query((rs, n) -> new OutboxItem(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
                         GoTime.fromPostgres(ts(rs, 5)), rs.getInt(6)))
-                .list();
+                .list());
     }
 
     private record Published(String kind, String payload) {}
@@ -648,8 +693,7 @@ public final class PostgresStore implements Store, AutoCloseable {
      * {@code DeliveryCurrent}: retires obsolete intents before publication. A preflight, not a dispatch permit.
      */
     public boolean deliveryCurrent(Delivery d, Instant now) {
-        OperationCancelledException.check();
-        return bool("""
+        return guard(() -> bool("""
                 SELECT EXISTS(
                 \t\tSELECT 1 FROM commands c JOIN command_attempts a ON a.command_id=c.command_id
                 \t\tJOIN control_leases l ON l.lease_id=c.lease_id
@@ -660,7 +704,7 @@ public final class PostgresStore implements Store, AutoCloseable {
                 \t\tAND EXISTS(SELECT 1 FROM device_sessions s WHERE s.device_id=c.device_id AND s.gateway_id=$3 AND s.session_generation=$4
                 \t\tAND s.session_generation=(SELECT MAX(session_generation) FROM device_sessions WHERE device_id=c.device_id))
                 \t)""", d.command().id(), d.attempt().attempt(), d.attempt().targetGatewayId(),
-                d.attempt().targetSessionGeneration(), now);
+                d.attempt().targetSessionGeneration(), now));
     }
 
     /**
@@ -668,28 +712,28 @@ public final class PostgresStore implements Store, AutoCloseable {
      * retry or revive a handled row. Database time is used for the next publish instant.
      */
     public boolean deferOutbox(OutboxItem item, Duration delay) {
-        if (delay.compareTo(Duration.ofMillis(1)) < 0 || delay.compareTo(Duration.ofSeconds(30)) > 0
-                || item.publicationFailures() < 0) {
-            throw ControlException.of(ErrorKind.INVALID);
-        }
-        OperationCancelledException.check();
-        long micros = delay.toNanos() / 1000;
-        int rows = exec("UPDATE outbox\n"
-                + "\t\tSET publication_failures=LEAST(publication_failures,2147483646)+1,\n"
-                + "\t\t    next_publish_at=clock_timestamp()+($3::bigint * interval '1 microsecond')\n"
-                + "\t\tWHERE outbox_id=$1 AND published_at IS NULL AND publication_failures=$2",
-                item.id(), item.publicationFailures(), micros);
-        return rows == 1;
+        return guard(() -> {
+            if (delay.compareTo(Duration.ofMillis(1)) < 0 || delay.compareTo(Duration.ofSeconds(30)) > 0
+                    || item.publicationFailures() < 0) {
+                throw ControlException.of(ErrorKind.INVALID);
+            }
+            long micros = delay.toNanos() / 1000;
+            int rows = exec("UPDATE outbox\n"
+                    + "\t\tSET publication_failures=LEAST(publication_failures,2147483646)+1,\n"
+                    + "\t\t    next_publish_at=clock_timestamp()+($3::bigint * interval '1 microsecond')\n"
+                    + "\t\tWHERE outbox_id=$1 AND published_at IS NULL AND publication_failures=$2",
+                    item.id(), item.publicationFailures(), micros);
+            return rows == 1;
+        });
     }
 
     /** {@code OutboxStats}: includes delayed rows. */
     public OutboxStats outboxStats() {
-        OperationCancelledException.check();
-        return q("SELECT count(*),\n"
+        return guard(() -> q("SELECT count(*),\n"
                         + "\t\tcount(*) FILTER (WHERE next_publish_at > statement_timestamp()),\n"
                         + "\t\tCOALESCE(GREATEST(EXTRACT(EPOCH FROM statement_timestamp()-min(created_at)),0),0)"
                         + "::double precision\n\t\tFROM outbox WHERE published_at IS NULL")
                 .query((rs, n) -> new OutboxStats(rs.getLong(1), rs.getLong(2), rs.getDouble(3)))
-                .single();
+                .single());
     }
 }

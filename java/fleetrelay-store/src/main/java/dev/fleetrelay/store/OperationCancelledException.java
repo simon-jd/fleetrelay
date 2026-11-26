@@ -1,8 +1,11 @@
 package dev.fleetrelay.store;
 
 /**
- * Go's {@code context.Canceled}: the Java port models a cancelled context as an interrupted calling thread. The
- * store checks the interrupt flag before touching the database and leaves the flag set.
+ * Go's {@code context.Canceled}: the Java port models a cancelled context as an interrupted calling thread. Cancel
+ * means interrupting the virtual thread inside the call. A platform thread blocked in a lock wait does not see the
+ * interrupt; that path is unsupported and is not given a pool or statement timeout.
+ *
+ * <p>The store checks the interrupt flag before touching the database and leaves the flag set.
  */
 public final class OperationCancelledException extends RuntimeException {
 
@@ -10,7 +13,11 @@ public final class OperationCancelledException extends RuntimeException {
     public static final String MESSAGE = "context canceled";
 
     public OperationCancelledException() {
-        super(MESSAGE, null, false, false);
+        this(null);
+    }
+
+    public OperationCancelledException(Throwable cause) {
+        super(MESSAGE, cause, false, false);
     }
 
     static void check() {
