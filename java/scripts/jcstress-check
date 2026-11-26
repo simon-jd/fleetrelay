@@ -18,6 +18,14 @@ import harness
 
 # jcstress 0.16 prints "Acceptable" / "Forbidden" and "[OK]" / "[FAILED]", not the enum names.
 RAN = re.compile(r"\[(?:OK|FAILED)\] \S|\b(?:ACCEPTABLE|Acceptable|SUCCESS|FORBIDDEN|Forbidden)\b")
+# A result-table row: RESULT  SAMPLES  FREQ  EXPECT  DESCRIPTION, e.g. "2  0  0.00%  Forbidden  a live child".
+# -v prints every declared outcome, so a passing test still lists its Forbidden outcomes with 0 samples.
+FORBIDDEN_ROW = re.compile(r"(?:^|\s)([\d,]+)\s+\S+%\s+Forbidden\b")
+
+
+def zero_sample_forbidden_row(line):
+    match = FORBIDDEN_ROW.search(line)
+    return match is not None and int(match.group(1).replace(",", "")) == 0
 
 
 def manifest_main(jar):
@@ -49,15 +57,17 @@ def find_jar(root):
 def classify(text, returncode):
     """1 when a matched run failed, 2 when nothing ran, 0 when the matched run passed.
 
-    A passing jcstress 0.16 log still contains "Failed tests: No matches." and "0 failed".
-    Those are not failures. "[FAILED]" and "Forbidden" are.
+    A passing jcstress 0.16 log still contains "Failed tests: No matches.", "0 failed" and,
+    under -v, a 0-sample row for each declared Forbidden outcome. Those are not failures.
+    "[FAILED]" and any other line naming Forbidden (including a row with samples above 0) are.
     """
     if re.search(r"no matching tests", text, re.IGNORECASE):
         return 2
     if not RAN.search(text):
         return 2
-    if re.search(r"\bFORBIDDEN\b", text, re.IGNORECASE):
-        return 1
+    for line in text.splitlines():
+        if re.search(r"\bFORBIDDEN\b", line, re.IGNORECASE) and not zero_sample_forbidden_row(line):
+            return 1
     if re.search(r"\[FAILED\]", text):
         return 1
     for line in text.splitlines():

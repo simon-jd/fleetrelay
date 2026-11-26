@@ -178,6 +178,27 @@ class JcstressClassifyTest(unittest.TestCase):
         ])
         self.assertEqual(jcstress.classify(forbidden, 1), 1)
 
+    def test_zero_sample_forbidden_rows_pass_and_counted_rows_fail(self):
+        header = "  RESULT    SAMPLES     FREQ      EXPECT  DESCRIPTION"
+        passed = "\n".join([
+            ".......... [OK] dev.fleetrelay.jcstress.runtime.CtxCancelRaceStress",
+            header,
+            "       1  4,555,315  100.00%  Acceptable  every child done",
+            "       2          0    0.00%   Forbidden  a live child",
+            "    1, 0          0    0.00%   Forbidden  a two-field result",
+        ])
+        self.assertEqual(jcstress.classify(passed, 0), 0)
+        for row in [
+            "       2   30,208    8.97%   Forbidden  a live child",
+            "       1        3   <0.01%   Forbidden  body absent from the snapshot",
+            "    1, 0        1   <0.01%   Forbidden  a two-field result",
+        ]:
+            # Counted Forbidden rows fail even without "[FAILED]" and with jcstress exit 0.
+            self.assertEqual(jcstress.classify(passed + "\n" + row, 0), 1, row)
+        self.assertEqual(jcstress.classify(passed + "\nObserved forbidden state: 1", 0), 1)
+        self.assertEqual(jcstress.classify(passed.replace("[OK]", "[FAILED]"), 0), 1)
+        self.assertEqual(jcstress.classify(passed, 1), 1)
+
 
 class RuntimeMatrixTest(unittest.TestCase):
     def test_classify_requires_the_pass_line(self):
