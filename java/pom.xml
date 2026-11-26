@@ -21,6 +21,7 @@
   <modules>
     <module>fleetrelay-contract</module>
     <module>fleetrelay-core</module>
+    <module>fleetrelay-test-support</module>
     <module>fleetrelay-store</module>
     <module>control-api</module>
     <module>dispatcher</module>
@@ -36,6 +37,11 @@
     <java.version>25</java.version>
     <maven.compiler.release>25</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!--
+      Repository migrations/. Maven interpolates this in each child, and every module is a direct child of java/,
+      so two levels up is the repository root. Failsafe passes the result as fleetrelay.migrations.dir.
+    -->
+    <fleetrelay.migrations.dir>${project.basedir}/../../migrations</fleetrelay.migrations.dir>
 
     <!--
       grpc-java 1.86.0 is built against Netty 4.2 (4.2.17), which is the Netty line Boot 4.0.10 manages
@@ -67,6 +73,11 @@
       <dependency>
         <groupId>dev.fleetrelay</groupId>
         <artifactId>fleetrelay-store</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>dev.fleetrelay</groupId>
+        <artifactId>fleetrelay-test-support</artifactId>
         <version>${project.version}</version>
       </dependency>
       <!-- Imported before Spring gRPC's BOM so these versions win. -->
@@ -126,6 +137,19 @@
           <groupId>io.github.ascopes</groupId>
           <artifactId>protobuf-maven-plugin</artifactId>
           <version>${protobuf-maven-plugin.version}</version>
+        </plugin>
+        <!--
+          Opt in by declaring the plugin with no execution of your own (Spring Boot already binds
+          integration-test and verify). The migrations directory is the parent property above.
+        -->
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-failsafe-plugin</artifactId>
+          <configuration>
+            <systemPropertyVariables>
+              <fleetrelay.migrations.dir>${fleetrelay.migrations.dir}</fleetrelay.migrations.dir>
+            </systemPropertyVariables>
+          </configuration>
         </plugin>
       </plugins>
     </pluginManagement>
