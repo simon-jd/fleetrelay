@@ -14,8 +14,8 @@ public record CommandAttempt(
         @JsonProperty("attempt") int attempt,
         @JsonProperty("target_gateway_id") String targetGatewayId,
         @JsonProperty("target_session_generation") long targetSessionGeneration,
-        @JsonProperty("routed_at") Instant routedAt,
-        @JsonProperty("attempt_deadline") Instant deadline) {
+        @JsonProperty("routed_at") GoTime.Value routedAt,
+        @JsonProperty("attempt_deadline") GoTime.Value deadline) {
 
     public CommandAttempt {
         commandId = commandId == null ? "" : commandId;
@@ -25,6 +25,6 @@ public record CommandAttempt(
     }
 
     public CommandAttempt withDeadline(Instant t) {
-        return new CommandAttempt(commandId, attempt, targetGatewayId, targetSessionGeneration, routedAt, t);
+        return new CommandAttempt(commandId, attempt, targetGatewayId, targetSessionGeneration, routedAt, GoTime.utc(t));
     }
 }

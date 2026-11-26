@@ -1,0 +1,459 @@
+// Generator for the WP3 goldens. check-goldens copies this file to build/_wp3gen/main.go
+// (a directory Go's ./... walk skips) and runs: go run . <out-dir>
+// The committed JSON next to this file must match that output byte for byte.
+// Stdlib only: the Go module, its build and CI stay unchanged.
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const journalLimit = 16 << 20
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Stderr.WriteString("usage: wp3gen <out-dir>\n")
+		os.Exit(2)
+	}
+	out := os.Args[1]
+	write(out, "json-compact.json", compactFile())
+	write(out, "time-rfc3339.json", timeFile())
+	write(out, "json-decode.json", decodeFile())
+}
+
+func write(dir, name string, v any) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	b = append(b, '\n')
+	if err := os.WriteFile(dir+"/"+name, b, 0o644); err != nil {
+		panic(err)
+	}
+}
+
+type compactCase struct {
+	Name      string `json:"name"`
+	Input     string `json:"input,omitempty"`
+	InputB64  string `json:"inputB64,omitempty"`
+	Spec      string `json:"spec,omitempty"`
+	OK        bool   `json:"ok"`
+	Output    string `json:"output,omitempty"`
+	OutputB64 string `json:"outputB64,omitempty"`
+}
+
+type compactFileDoc struct {
+	Cases        []compactCase `json:"cases"`
+	WsError      string        `json:"wsError"`
+	ZeroDelivery string        `json:"zeroDelivery"`
+	EmptyCommand string        `json:"emptyCommand"`
+	NullCommand  string        `json:"nullCommand"`
+}
+
+func compactFile() compactFileDoc {
+	var cases []compactCase
+	add := func(name, input string) {
+		cases = append(cases, compactOf(name, []byte(input), "", ""))
+	}
+	add("object", "{ \"a\" : [1, 2] }")
+	add("long-fraction", "0.12345678901234567890")
+	add("trailing-zeros", "1.50")
+	add("hundred", "100.00")
+	add("small-fraction", "0.0001")
+	add("plain-fraction", "12345678.5")
+	add("exp-big", "1e400")
+	add("exp-small", "1e-400")
+	add("neg-zero", "-0")
+	add("above-2-53", "9007199254740993")
+	add("above-2-63", "9223372036854775808")
+	add("eacute", "\"é\"")
+	add("slash", "\"\\/\"")
+	add("u001f", "\"\\u001f\"")
+	add("dup-keys", "{\"a\":1,\"a\":2}")
+	add("u2028", "\"\u2028\"")
+	add("u2029", "\"\u2029\"")
+	add("html", "\"<&>\"")
+	add("ws", "  {\"a\":1}  ")
+	add("empty", "")
+	add("truncated", "{")
+	add("two-values", "{} {}")
+	add("leading-zero", "00")
+	add("neg-leading-zero", "-01")
+	add("trailing-dot", "1.")
+	add("leading-dot", ".1")
+	add("plus", "+1")
+	add("true-tail", "truee")
+	add("trailing-comma", "[1,]")
+	add("bad-escape", "\"\\q\"")
+	cases = append(cases, compactOf("invalid-utf8", []byte{'"', 0xff, '"'}, "", ""))
+	cases = append(cases, compactOf("nest-10000", nil, "nest:10000", nest(10000)))
+	cases = append(cases, compactOf("nest-10001", nil, "nest:10001", nest(10001)))
+
+	frame := struct {
+		DeviceID string            `json:"device_id"`
+		Payload  map[string]string `json:"payload"`
+		Schema   int               `json:"schema_version"`
+		Type     string            `json:"type"`
+	}{DeviceID: "d", Payload: map[string]string{"message": "a<b & c>"}, Schema: 1, Type: "error"}
+	raw, err := json.Marshal(frame)
+	if err != nil {
+		panic(err)
+	}
+	zero, err := json.Marshal(deliveryWire{})
+	if err != nil {
+		panic(err)
+	}
+	return compactFileDoc{
+		Cases: cases, WsError: string(raw), ZeroDelivery: string(zero),
+		EmptyCommand: remarshal(`{"command_id":"c","status":"","delivery_policy":""}`),
+		NullCommand:  remarshal(`{"command_id":"c","status":null,"delivery_policy":null}`),
+	}
+}
+
+func remarshal(in string) string {
+	var c commandWire
+	if err := json.Unmarshal([]byte(in), &c); err != nil {
+		panic(err)
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// Wire shape of control.Command / CommandAttempt / Delivery. Duplicated so this generator stays stdlib-only.
+type commandWire struct {
+	CommandID      string          `json:"command_id"`
+	IdempotencyKey string          `json:"idempotency_key"`
+	OperatorID     string          `json:"operator_id"`
+	DeviceID       string          `json:"device_id"`
+	DeviceSequence uint64          `json:"device_sequence"`
+	LeaseID        string          `json:"lease_id"`
+	LeaseEpoch     uint64          `json:"lease_epoch"`
+	CommandType    string          `json:"command_type"`
+	Payload        json.RawMessage `json:"payload"`
+	DeliveryPolicy string          `json:"delivery_policy"`
+	ExpiresAt      time.Time       `json:"expires_at"`
+	Status         string          `json:"status"`
+	ResultDetail   string          `json:"result_detail,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+type attemptWire struct {
+	CommandID               string    `json:"command_id"`
+	Attempt                 uint32    `json:"attempt"`
+	TargetGatewayID         string    `json:"target_gateway_id"`
+	TargetSessionGeneration uint64    `json:"target_session_generation"`
+	RoutedAt                time.Time `json:"routed_at"`
+	AttemptDeadline         time.Time `json:"attempt_deadline"`
+}
+
+type deliveryWire struct {
+	Command commandWire `json:"command"`
+	Attempt attemptWire `json:"attempt"`
+}
+
+func nest(n int) string {
+	return strings.Repeat("[", n) + strings.Repeat("]", n)
+}
+
+func compactOf(name string, in []byte, spec, specInput string) compactCase {
+	c := compactCase{Name: name, Spec: spec}
+	if spec == "" {
+		if utf8.Valid(in) {
+			c.Input = string(in)
+		} else {
+			c.InputB64 = base64.StdEncoding.EncodeToString(in)
+		}
+	} else {
+		in = []byte(specInput)
+	}
+	out, err := json.Marshal(json.RawMessage(in))
+	if err != nil {
+		c.OK = false
+		return c
+	}
+	c.OK = true
+	c.OutputB64 = base64.StdEncoding.EncodeToString(out)
+	if utf8.Valid(out) {
+		c.Output = string(out)
+	}
+	return c
+}
+
+type timeCase struct {
+	Input         string `json:"input"`
+	ParseOK       bool   `json:"parseOk"`
+	FormatOK      bool   `json:"formatOk"`
+	Formatted     string `json:"formatted,omitempty"`
+	OffsetSeconds int    `json:"offsetSeconds"`
+	Unix          int64  `json:"unix"`
+	Nano          int    `json:"nano"`
+	ParseError    string `json:"parseError,omitempty"`
+	FormatError   string `json:"formatError,omitempty"`
+}
+
+func timeFile() struct {
+	Cases []timeCase `json:"cases"`
+} {
+	inputs := []string{
+		"2026-08-31T20:00:00Z",
+		"2026-08-31T20:00:00.5Z",
+		"2026-08-31T20:00:00.50Z",
+		"2026-08-31T20:00:00.123456789Z",
+		"2026-08-31T20:00:00.1234567899Z",
+		"2030-01-01T12:00:00.5+02:00",
+		"2030-01-01T12:00:00+00:00",
+		"2030-01-01T12:00:00Z",
+		"2030-01-01T12:00:00,5+02:00",
+		"2030-01-01T1:02:03Z",
+		"2030-01-01T00:00:00+24:00",
+		"2030-01-01T00:00:00+24:60",
+		"2030-01-01T00:00:00+23:59",
+		"2030-01-01T00:00:00+25:00",
+		"2030-01-01T00:00:00+00:60",
+		"2030-01-01T24:00:00Z",
+		"2030-01-01T12:60:00Z",
+		"2030-01-01T12:00:60Z",
+		"2030-01-01t12:00:00Z",
+		"2030-01-01T12:00:00z",
+		"2030-01-01T12:00:00.Z",
+		"2030-01-01T12:00:00Zx",
+		"0001-01-01T00:00:00Z",
+		"1969-12-31T23:59:59.5Z",
+		"9999-12-31T23:59:59Z",
+		"10000-01-01T00:00:00Z",
+		"2030-01-01T12:00:00-05:30",
+		"2024-02-29T00:00:00Z",
+		"2023-02-29T00:00:00Z",
+		"2026-00-01T00:00:00Z",
+		"2026-01-00T00:00:00Z",
+		"",
+		// UnmarshalJSON does not unescape. The backslash stays, so this is not +02:00.
+		`2030-01-01T12:00:00\u002b02:00`,
+	}
+	cases := make([]timeCase, 0, len(inputs))
+	for _, in := range inputs {
+		cases = append(cases, oneTime(in))
+	}
+	return struct {
+		Cases []timeCase `json:"cases"`
+	}{Cases: cases}
+}
+
+func oneTime(in string) timeCase {
+	c := timeCase{Input: in}
+	t, err := time.Parse(time.RFC3339, in)
+	if err != nil {
+		c.ParseError = err.Error()
+		return c
+	}
+	c.ParseOK = true
+	_, off := t.Zone()
+	c.OffsetSeconds = off
+	c.Unix = t.Unix()
+	c.Nano = t.Nanosecond()
+	b, err := t.MarshalJSON()
+	if err != nil {
+		c.FormatError = err.Error()
+		return c
+	}
+	c.FormatOK = true
+	s := string(b)
+	c.Formatted = s[1 : len(s)-1]
+	return c
+}
+
+type probe struct {
+	SchemaVersion int             `json:"schema_version"`
+	Type          string          `json:"type"`
+	DeviceID      string          `json:"device_id"`
+	Token         string          `json:"token"`
+	Payload       json.RawMessage `json:"payload"`
+	ExpiresAt     time.Time       `json:"expires_at"`
+	N             int             `json:"n"`
+}
+
+type mode struct {
+	OK    bool   `json:"ok"`
+	Value string `json:"value,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type decodeCase struct {
+	Name      string `json:"name"`
+	Input     string `json:"input,omitempty"`
+	Spec      string `json:"spec,omitempty"`
+	Unmarshal mode   `json:"unmarshal"`
+	Rest      mode   `json:"rest"`
+	Journal   mode   `json:"journal"`
+}
+
+func decodeFile() struct {
+	Cases []decodeCase `json:"cases"`
+} {
+	texts := []struct{ name, in string }{
+		{"schema-string", `{"schema_version":"1"}`},
+		{"schema-float", `{"schema_version":1.0}`},
+		{"schema-exp", `{"schema_version":1e0}`},
+		{"schema-frac", `{"schema_version":1.5}`},
+		{"type-number", `{"type":5}`},
+		{"type-bool", `{"type":true}`},
+		{"device-number", `{"device_id":7}`},
+		{"schema-null", `{"schema_version":null}`},
+		{"device-null", `{"device_id":null}`},
+		{"token-null", `{"token":null}`},
+		{"dup-n", `{"n":1,"n":2}`},
+		{"token-fold", `{"Token":"abc"}`},
+		{"schema-fold", `{"Schema_Version":2}`},
+		{"trailing", `{"n":1}{"n":2}`},
+		{"unknown", `{"n":1,"zzz":true}`},
+		{"payload-space", `{"payload":{ "a" : 1.50 }}`},
+		{"payload-big", `{"payload":9007199254740993}`},
+		{"payload-huge", `{"payload":9223372036854775808}`},
+		{"expires-offset", `{"expires_at":"2030-01-01T12:00:00.5+02:00"}`},
+		{"expires-zero-offset", `{"expires_at":"2030-01-01T12:00:00+00:00"}`},
+		{"expires-u002b", `{"expires_at":"2030-01-01T12:00:00\u002b02:00"}`},
+		{"type-fold", `{"Type":"ping"}`},
+		{"payload-u003C", `{"payload":"a\u003Cb"}`},
+		{"payload-slash", `{"payload":"a\/b"}`},
+		{"payload-html", `{"payload":"<>&"}`},
+		{"payload-eacute", "{\"payload\":\"é<\"}"},
+		{"payload-u2028", "{\"payload\":\"\u2028\"}"},
+	}
+	var cases []decodeCase
+	for _, t := range texts {
+		cases = append(cases, decodeOne(t.name, []byte(t.in), ""))
+	}
+	cases = append(cases, decodeOne("nest-payload-9999", nestPayload(9999), "nest-payload:9999"))
+	cases = append(cases, decodeOne("nest-payload-10000", nestPayload(10000), "nest-payload:10000"))
+	cases = append(cases, decodeOne("nest-payload-10001", nestPayload(10001), "nest-payload:10001"))
+	cases = append(cases, decodeRaw("journal-exact", jsonString(journalLimit), "json-string:"+itoa(journalLimit)))
+	cases = append(cases, decodeRaw("journal-over", jsonString(journalLimit+1), "json-string:"+itoa(journalLimit+1)))
+	// {} plus spaces past the cap: LimitReader never sees the tail, so every mode accepts.
+	cases = append(cases, decodeRaw("journal-pad", padded(journalLimit+7, ' '), "journal-pad"))
+	// The extra byte is a newline past the cap. The bytes inside the cap are one value plus spaces.
+	cases = append(cases, decodeRaw("journal-nl", padded(journalLimit+1, '\n'), "journal-nl"))
+	return struct {
+		Cases []decodeCase `json:"cases"`
+	}{Cases: cases}
+}
+
+func nestPayload(n int) []byte {
+	return []byte(`{"payload":` + nest(n) + `}`)
+}
+
+func padded(n int, last byte) []byte {
+	b := make([]byte, n)
+	b[0] = '{'
+	b[1] = '}'
+	for i := 2; i < n; i++ {
+		b[i] = ' '
+	}
+	b[n-1] = last
+	return b
+}
+
+func jsonString(n int) []byte {
+	b := make([]byte, n)
+	b[0] = '"'
+	for i := 1; i < n-1; i++ {
+		b[i] = 'a'
+	}
+	b[n-1] = '"'
+	return b
+}
+
+func itoa(n int) string {
+	b, err := json.Marshal(n)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func decodeOne(name string, in []byte, spec string) decodeCase {
+	c := decodeCase{Name: name, Spec: spec}
+	if spec == "" {
+		c.Input = string(in)
+	}
+	c.Unmarshal = runMode(in, func(p *probe) error { return json.Unmarshal(in, p) })
+	c.Rest = runMode(in, func(p *probe) error {
+		dec := json.NewDecoder(bytes.NewReader(in))
+		dec.DisallowUnknownFields()
+		return dec.Decode(p)
+	})
+	c.Journal = runMode(in, func(p *probe) error { return journalDecode(in, p) })
+	// A nested payload of ten thousand arrays is accepted or rejected as a whole.
+	// Keep the golden small: the Java test rebuilds the document from spec.
+	if spec != "" {
+		c.Unmarshal.Value = ""
+		c.Rest.Value = ""
+		c.Journal.Value = ""
+	}
+	return c
+}
+
+func decodeRaw(name string, in []byte, spec string) decodeCase {
+	c := decodeCase{Name: name, Spec: spec}
+	try := func(fn func() error) mode {
+		if err := fn(); err != nil {
+			return mode{Error: err.Error()}
+		}
+		return mode{OK: true}
+	}
+	c.Unmarshal = try(func() error {
+		var v json.RawMessage
+		return json.Unmarshal(in, &v)
+	})
+	c.Rest = try(func() error {
+		dec := json.NewDecoder(bytes.NewReader(in))
+		dec.DisallowUnknownFields()
+		var v json.RawMessage
+		return dec.Decode(&v)
+	})
+	c.Journal = try(func() error {
+		var v json.RawMessage
+		return journalDecode(in, &v)
+	})
+	return c
+}
+
+func runMode(in []byte, fn func(*probe) error) mode {
+	var p probe
+	if err := fn(&p); err != nil {
+		return mode{Error: err.Error()}
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return mode{Error: err.Error()}
+	}
+	return mode{OK: true, Value: string(b)}
+}
+
+func journalDecode(in []byte, v any) error {
+	dec := json.NewDecoder(io.LimitReader(bytes.NewReader(in), journalLimit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	err := dec.Decode(&extra)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err == nil {
+		return errors.New("trailing json")
+	}
+	return err
+}

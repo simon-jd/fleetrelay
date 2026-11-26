@@ -1,5 +1,6 @@
 package dev.fleetrelay.store;
 
+import dev.fleetrelay.core.json.GoTime;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -54,6 +55,9 @@ final class PgSql {
      * literal); bind as UTC {@link OffsetDateTime} truncated the same way.
      */
     static Object bind(Object value) {
+        if (value instanceof GoTime.Value t) {
+            return OffsetDateTime.ofInstant(t.toInstant().truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
+        }
         if (value instanceof Instant t) {
             return OffsetDateTime.ofInstant(t.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC);
         }

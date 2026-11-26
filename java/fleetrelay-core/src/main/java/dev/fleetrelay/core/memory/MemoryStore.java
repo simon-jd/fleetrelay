@@ -4,14 +4,18 @@ import dev.fleetrelay.core.ControlException;
 import dev.fleetrelay.core.ErrorKind;
 import dev.fleetrelay.core.Store;
 import dev.fleetrelay.core.json.GoJson;
+import dev.fleetrelay.core.json.GoTime;
 import dev.fleetrelay.core.model.Ack;
 import dev.fleetrelay.core.model.Command;
 import dev.fleetrelay.core.model.CommandAttempt;
-import dev.fleetrelay.core.model.CommandOutcome;
 import dev.fleetrelay.core.model.CommandStatus;
 import dev.fleetrelay.core.model.CreateCommandRequest;
+import dev.fleetrelay.core.model.CreateResult;
+import dev.fleetrelay.core.model.DeadlineResolution;
 import dev.fleetrelay.core.model.Delivery;
 import dev.fleetrelay.core.model.Device;
+import dev.fleetrelay.core.model.PrepareResult;
+import dev.fleetrelay.core.model.StateResult;
 import dev.fleetrelay.core.model.DeviceSession;
 import dev.fleetrelay.core.model.DispatchReceipt;
 import dev.fleetrelay.core.model.Lease;
@@ -66,7 +70,7 @@ public final class MemoryStore implements Store {
 
     private void appendOutbox(String kind, String aggregate, Object value, Instant now) {
         String id = UUID.randomUUID().toString();
-        outbox.put(id, new OutboxItem(id, aggregate, kind, GoJson.write(value), now, 0));
+        outbox.put(id, new OutboxItem(id, aggregate, kind, GoJson.write(value), GoTime.utc(now), 0));
     }
 
     private long gen(String deviceId) {
@@ -82,7 +86,7 @@ public final class MemoryStore implements Store {
         long g = gen(d.id()) + 1;
         currentGen.put(d.id(), g);
         devices.put(d.id(), d.withLastSeenAt(now));
-        DeviceSession sess = new DeviceSession(UUID.randomUUID().toString(), d.id(), gatewayId, g, now);
+        DeviceSession sess = new DeviceSession(UUID.randomUUID().toString(), d.id(), gatewayId, g, GoTime.utc(now));
         sessions.put(sess.id(), sess);
         appendOutbox("device.session.started", d.id(), sess, now);
         return sess;
@@ -106,7 +110,8 @@ public final class MemoryStore implements Store {
         }
         long epoch = leaseEpoch.getOrDefault(deviceId, 0L) + 1;
         leaseEpoch.put(deviceId, epoch);
-        Lease l = new Lease(UUID.randomUUID().toString(), deviceId, operatorId, epoch, now.plus(ttl), Lease.ACTIVE);
+        Lease l = new Lease(UUID.randomUUID().toString(), deviceId, operatorId, epoch, GoTime.utc(now.plus(ttl)),
+                Lease.ACTIVE);
         leases.put(l.id(), l);
         leaseByDev.put(deviceId, l.id());
         appendOutbox("lease.changed", deviceId, l, now);
@@ -144,11 +149,11 @@ public final class MemoryStore implements Store {
     }
 
     @Override
-    public synchronized CommandOutcome createCommand(CreateCommandRequest req, Instant now) {
+    public synchronized CreateResult createCommand(CreateCommandRequest req, Instant now) {
         String key = req.operatorId() + "\u0000" + req.deviceId() + "\u0000" + req.idempotencyKey();
         String existing = idempotency.getOrDefault(key, "");
         if (!existing.isEmpty()) {
-            return CommandOutcome.of(commands.get(existing), true);
+            return new CreateResult(commands.get(existing), true);
         }
         Lease l = leases.get(req.leaseId());
         if (l == null || !l.deviceId().equals(req.deviceId()) || !l.operatorId().equals(req.operatorId())
@@ -164,11 +169,11 @@ public final class MemoryStore implements Store {
         sequence.put(req.deviceId(), seq);
         Command c = new Command(UUID.randomUUID().toString(), req.idempotencyKey(), req.operatorId(), req.deviceId(),
                 seq, l.id(), l.epoch(), req.type(), req.payload(), req.policy(), req.expiresAt(),
-                CommandStatus.PENDING_TRANSPORT, "", now, now);
+                CommandStatus.PENDING_TRANSPORT, "", GoTime.utc(now), GoTime.utc(now));
         commands.put(c.id(), c);
         idempotency.put(key, c.id());
         appendOutbox("command.created", c.id(), c, now);
-        return CommandOutcome.of(c, false);
+        return new CreateResult(c, false);
     }
 
     @Override
@@ -181,13 +186,13 @@ public final class MemoryStore implements Store {
     }
 
     @Override
-    public synchronized CommandOutcome transitionCommand(String id, CommandStatus to, String detail, Instant now) {
+    public synchronized StateResult transitionCommand(String id, CommandStatus to, String detail, Instant now) {
         Command c = commands.get(id);
         if (c == null) {
             throw ControlException.of(ErrorKind.NOT_FOUND);
         }
         if (c.status() == to) {
-            return CommandOutcome.of(c, true);
+            return new StateResult(c, true);
         }
         CommandStatus.validateTransition(c.status(), to);
         // Quirk kept from Go: the memory store also checks expiry for SUCCEEDED; PostgreSQL only for DISPATCHED.
@@ -197,11 +202,11 @@ public final class MemoryStore implements Store {
         c = c.withStatus(to, detail, now);
         commands.put(id, c);
         appendOutbox("command.status", id, c, now);
-        return CommandOutcome.of(c, false);
+        return new StateResult(c, false);
     }
 
     @Override
-    public synchronized CommandOutcome markDispatched(DispatchReceipt receipt, Instant now) {
+    public synchronized StateResult markDispatched(DispatchReceipt receipt, Instant now) {
         Command c = commands.get(receipt.commandId());
         if (c == null) {
             throw ControlException.of(ErrorKind.NOT_FOUND);
@@ -220,7 +225,7 @@ public final class MemoryStore implements Store {
         }
         if (c.status() == CommandStatus.DISPATCHED || c.status() == CommandStatus.SUCCEEDED
                 || c.status() == CommandStatus.FAILED) {
-            return CommandOutcome.of(c, true);
+            return new StateResult(c, true);
         }
         if (!c.expiresAt().isAfter(now)) {
             throw ControlException.of(ErrorKind.EXPIRED);
@@ -229,11 +234,11 @@ public final class MemoryStore implements Store {
         c = c.withStatus(CommandStatus.DISPATCHED, now);
         commands.put(c.id(), c);
         appendOutbox("command.status", c.id(), c, now);
-        return CommandOutcome.of(c, false);
+        return new StateResult(c, false);
     }
 
     @Override
-    public synchronized CommandOutcome acknowledge(Ack ack, Instant now) {
+    public synchronized StateResult acknowledge(Ack ack, Instant now) {
         Command c = commands.get(ack.commandId());
         if (c == null) {
             throw ControlException.of(ErrorKind.NOT_FOUND);
@@ -255,7 +260,7 @@ public final class MemoryStore implements Store {
         }
         CommandStatus result = ack.status();
         if (c.status().name().equals(ack.result())) {
-            return CommandOutcome.of(c, true);
+            return new StateResult(c, true);
         }
         if (c.status() == CommandStatus.SUCCEEDED || c.status() == CommandStatus.FAILED) {
             throw ControlException.of(ErrorKind.ACK_CONFLICT);
@@ -273,7 +278,7 @@ public final class MemoryStore implements Store {
         c = c.withStatus(result, ack.detail(), now);
         commands.put(c.id(), c);
         appendOutbox("command.status", c.id(), c, now);
-        return CommandOutcome.of(c, false);
+        return new StateResult(c, false);
     }
 
     @Override
@@ -325,7 +330,8 @@ public final class MemoryStore implements Store {
             throw ControlException.of(ErrorKind.CONFLICT);
         }
         List<CommandAttempt> list = new ArrayList<>(attemptsOf(commandId));
-        CommandAttempt a = new CommandAttempt(commandId, list.size() + 1, gateway, generation, routed, deadline);
+        CommandAttempt a = new CommandAttempt(commandId, list.size() + 1, gateway, generation, GoTime.utc(routed),
+                GoTime.utc(deadline));
         list.add(a);
         attempts.put(commandId, list);
         appendOutbox("command.delivery", commandId, new Delivery(c, a), routed);
@@ -350,13 +356,13 @@ public final class MemoryStore implements Store {
     }
 
     @Override
-    public synchronized CommandOutcome prepareOutboxCommand(String id, Instant now) {
+    public synchronized PrepareResult prepareOutboxCommand(String id, Instant now) {
         Command c = commands.get(id);
         if (c == null) {
             throw ControlException.of(ErrorKind.NOT_FOUND);
         }
         if (c.status() != CommandStatus.PENDING_TRANSPORT || !attemptsOf(id).isEmpty()) {
-            return CommandOutcome.of(c, true);
+            return new PrepareResult(c, true);
         }
         CommandStatus to = null;
         if (!c.expiresAt().isAfter(now)) {
@@ -368,12 +374,12 @@ public final class MemoryStore implements Store {
             }
         }
         if (to == null) {
-            return CommandOutcome.of(c, false);
+            return new PrepareResult(c, false);
         }
         c = c.withStatus(to, now);
         commands.put(id, c);
         appendOutbox("command.status", id, c, now);
-        return CommandOutcome.of(c, true);
+        return new PrepareResult(c, true);
     }
 
     @Override
@@ -400,7 +406,7 @@ public final class MemoryStore implements Store {
     }
 
     @Override
-    public synchronized CommandOutcome resolveAttemptDeadline(String id, int maxAttempts, Instant now) {
+    public synchronized DeadlineResolution resolveAttemptDeadline(String id, int maxAttempts, Instant now) {
         Command c = commands.get(id);
         if (c == null) {
             throw ControlException.of(ErrorKind.NOT_FOUND);
@@ -408,7 +414,7 @@ public final class MemoryStore implements Store {
         List<CommandAttempt> as = attemptsOf(id);
         if (c.expiresAt().isAfter(now)
                 && (deliveryPending(id) || (!as.isEmpty() && as.getLast().deadline().isAfter(now)))) {
-            return CommandOutcome.of(c, false);
+            return new DeadlineResolution(c, false);
         }
         CommandStatus to = null;
         if (c.status() == CommandStatus.PENDING_TRANSPORT && !c.expiresAt().isAfter(now)) {
@@ -419,13 +425,13 @@ public final class MemoryStore implements Store {
             to = CommandStatus.ACK_TIMEOUT;
         }
         if (to == null) {
-            return CommandOutcome.of(c, false);
+            return new DeadlineResolution(c, false);
         }
         CommandStatus.validateTransition(c.status(), to);
         c = c.withStatus(to, now);
         commands.put(id, c);
         appendOutbox("command.status", id, c, now);
-        return CommandOutcome.of(c, true);
+        return new DeadlineResolution(c, true);
     }
 
     @Override
@@ -453,7 +459,7 @@ public final class MemoryStore implements Store {
             Delivery d = GoJson.read(item.payload(), Delivery.class);
             List<CommandAttempt> as = attempts.get(d.command().id());
             if (as != null) {
-                Duration budget = Duration.between(d.attempt().routedAt(), d.attempt().deadline());
+                Duration budget = Duration.between(d.attempt().routedAt().toInstant(), d.attempt().deadline().toInstant());
                 for (int i = 0; i < as.size(); i++) {
                     if (as.get(i).attempt() == d.attempt().attempt()) {
                         as.set(i, as.get(i).withDeadline(now.plus(budget)));

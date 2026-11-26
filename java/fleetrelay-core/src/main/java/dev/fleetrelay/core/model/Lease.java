@@ -12,7 +12,7 @@ public record Lease(
         @JsonProperty("device_id") String deviceId,
         @JsonProperty("operator_id") String operatorId,
         @JsonProperty("lease_epoch") long epoch,
-        @JsonProperty("expires_at") Instant expiresAt,
+        @JsonProperty("expires_at") GoTime.Value expiresAt,
         @JsonProperty("status") String status) {
 
     public static final String ACTIVE = "ACTIVE";
@@ -37,6 +37,6 @@ public record Lease(
     }
 
     public Lease withExpiresAt(Instant t) {
-        return new Lease(id, deviceId, operatorId, epoch, t, status);
+        return new Lease(id, deviceId, operatorId, epoch, GoTime.utc(t), status);
     }
 }

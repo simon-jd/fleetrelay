@@ -10,4 +10,15 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 @JsonPropertyOrder({"command", "attempt"})
 public record Delivery(
         @JsonProperty("command") Command command,
-        @JsonProperty("attempt") CommandAttempt attempt) {}
+        @JsonProperty("attempt") CommandAttempt attempt) {
+
+    /** A missing command or attempt is Go's zero value, so a null attempt is not deferred forever. */
+    public Delivery {
+        if (command == null) {
+            command = new Command(null, null, null, null, 0, null, 0, null, null, null, null, null, null, null, null);
+        }
+        if (attempt == null) {
+            attempt = new CommandAttempt(null, 0, null, 0, null, null);
+        }
+    }
+}

@@ -15,7 +15,7 @@ public record Device(
         @JsonProperty("display_name") String displayName,
         @JsonProperty("adapter_type") String adapterType,
         @JsonProperty("capabilities") List<String> capabilities,
-        @JsonProperty("last_seen_at") Instant lastSeenAt,
+        @JsonProperty("last_seen_at") GoTime.Value lastSeenAt,
         @JsonProperty("state") String state) {
 
     public Device {
@@ -28,7 +28,7 @@ public record Device(
     }
 
     public Device withLastSeenAt(Instant t) {
-        return new Device(id, displayName, adapterType, capabilities, t, state);
+        return new Device(id, displayName, adapterType, capabilities, GoTime.utc(t), state);
     }
 
     public Device withState(String s) {

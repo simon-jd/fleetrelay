@@ -21,4 +21,11 @@ public record WsEnvelope(
 
     /** The only schema version the Go gateway accepts and emits. */
     public static final int SCHEMA_VERSION = 1;
+
+    /** Missing or JSON-null strings are Go's zero value. {@code payload} stays null when absent. */
+    public WsEnvelope {
+        messageId = messageId == null ? "" : messageId;
+        type = type == null ? "" : type;
+        deviceId = deviceId == null ? "" : deviceId;
+    }
 }

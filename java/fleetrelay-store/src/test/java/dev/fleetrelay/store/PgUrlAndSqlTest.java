@@ -3,6 +3,7 @@ package dev.fleetrelay.store;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.fleetrelay.core.json.GoTime;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -55,6 +56,9 @@ class PgUrlAndSqlTest {
     @Test
     void instantsBindAsUtcTruncatedToMicrosecondsLikePgx() {
         Instant t = Instant.parse("2026-01-02T03:04:05.123456789Z");
-        assertThat(PgSql.bind(t)).isEqualTo(OffsetDateTime.of(2026, 1, 2, 3, 4, 5, 123456000, ZoneOffset.UTC));
+        OffsetDateTime micros = OffsetDateTime.of(2026, 1, 2, 3, 4, 5, 123456000, ZoneOffset.UTC);
+        assertThat(PgSql.bind(t)).isEqualTo(micros);
+        assertThat(PgSql.bind(GoTime.utc(t))).isEqualTo(micros);
+        assertThat(PgSql.bind(new GoTime.Value(t, 2 * 3600))).isEqualTo(micros);
     }
 }

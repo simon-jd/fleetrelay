@@ -13,7 +13,11 @@ public final class WsPayloads {
     private WsPayloads() {}
 
     /** Inbound {@code authenticate}: {@code {"token": "..."}}. */
-    public record Authenticate(@JsonProperty("token") String token) {}
+    public record Authenticate(@JsonProperty("token") String token) {
+        public Authenticate {
+            token = token == null ? "" : token;
+        }
+    }
 
     /** Outbound {@code error}: {@code {"message": "..."}}. */
     public record ErrorMessage(@JsonProperty("message") String message) {}
