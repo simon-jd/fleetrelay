@@ -1,0 +1,174 @@
+// Differential transcript for java/fleetrelay-relay.
+//
+// The file is .go.txt so the Go module does not compile it. java/scripts/check-go-goldens copies it to
+// build/_relaygen/main.go and runs `go run . <tmpdir>`. The lines are the Go relay's own results.
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	fleetrelayv1 "github.com/fleetrelay/fleetrelay/gen/fleetrelay/v1"
+	"github.com/fleetrelay/fleetrelay/internal/relay"
+)
+
+func main() {
+	out := "."
+	if len(os.Args) > 1 {
+		out = os.Args[1]
+	}
+	var b strings.Builder
+	w := func(format string, args ...any) {
+		fmt.Fprintf(&b, format, args...)
+		b.WriteByte('\n')
+	}
+
+	w("SLOW %s", relay.ErrSlowConsumer.Error())
+	w("NONE %s", relay.ErrNoConnection.Error())
+	w("GEN %s", relay.ErrGeneration.Error())
+
+	q := relay.NewOutbound(1)
+	w("PUSH one %s", push(q, "one"))
+	w("PUSH two %s", push(q, "two"))
+	q.PutTelemetry("d", "battery", []byte("1"))
+	q.PutTelemetry("d", "battery", []byte("2"))
+	w("TSIZE %d", q.TelemetrySize())
+	drained := q.DrainTelemetry()
+	_, keyOK := drained["d\x00battery"]
+	w("DRAIN_LEN %d", len(drained))
+	w("DRAIN_KEY %t", keyOK)
+	w("DRAIN_VAL %s", drained["d\x00battery"])
+	w("TSIZE %d", q.TelemetrySize())
+	w("DRAIN2 %d", len(q.DrainTelemetry()))
+	w("TAKE %s", <-q.Reliable())
+
+	qCopy := relay.NewOutbound(2)
+	raw := []byte("a")
+	must(qCopy.PushReliable(raw))
+	raw[0] = 'z'
+	w("COPY %s", <-qCopy.Reliable())
+	tel := []byte("x")
+	qCopy.PutTelemetry("d", "s", tel)
+	tel[0] = 'y'
+	w("TCOPY %s", qCopy.DrainTelemetry()["d\x00s"])
+
+	q0 := relay.NewOutbound(0)
+	w("CAP0 %s %s", push(q0, "a"), push(q0, "b"))
+	qn := relay.NewOutbound(-3)
+	w("CAPNEG %s %s", push(qn, "n"), push(qn, "m"))
+
+	q3 := relay.NewOutbound(3)
+	must(q3.PushReliable([]byte("a")))
+	must(q3.PushReliable([]byte("b")))
+	must(q3.PushReliable([]byte("c")))
+	w("FIFO %s%s%s", <-q3.Reliable(), <-q3.Reliable(), <-q3.Reliable())
+
+	r := relay.NewRegistry()
+	w("ROUTE0 %s", route(r, "dev", 1, "m0"))
+	c1 := &relay.DeviceConnection{Generation: 1, Commands: make(chan relay.RoutedCommand, 1)}
+	old := r.Register("dev", c1)
+	w("REG1 old_nil=%t replaced=%t", old == nil, isReplaced(c1))
+	w("ROUTE1 %s", route(r, "dev", 1, "m1"))
+	w("ROUTE1B %s", route(r, "dev", 1, "m2"))
+	w("ROUTE_BADGEN %s", route(r, "dev", 9, "m3"))
+	got := <-c1.Commands
+	w("Q1 %s %s", got.RedisMessageID, got.Command.GetCommandId())
+	w("Q1_EXTRA %s", extra(c1))
+
+	c2 := &relay.DeviceConnection{Generation: 2, Commands: make(chan relay.RoutedCommand, 16)}
+	old = r.Register("dev", c2)
+	w("REG2 old_gen=%d replaced1=%t replaced2=%t", old.Generation, isReplaced(c1), isReplaced(c2))
+	w("ROUTE_OLD %s", route(r, "dev", 1, "m4"))
+	w("ROUTE_NEW %s", route(r, "dev", 2, "m5"))
+	got = <-c2.Commands
+	w("Q2 %s %s", got.RedisMessageID, got.Command.GetCommandId())
+	r.Remove("dev", 1)
+	w("AFTER_REMOVE_OLD %s", route(r, "dev", 2, "m6"))
+	got = <-c2.Commands
+	w("Q2B %s %s", got.RedisMessageID, got.Command.GetCommandId())
+	r.Remove("dev", 2)
+	w("AFTER_REMOVE %s", route(r, "dev", 2, "m7"))
+
+	c3 := &relay.DeviceConnection{Generation: 7, Commands: make(chan relay.RoutedCommand, 1)}
+	c4 := &relay.DeviceConnection{Generation: 7, Commands: make(chan relay.RoutedCommand, 1)}
+	r.Register("dev", c3)
+	r.Register("dev", c4)
+	r.Remove("dev", 7)
+	w("SAMEGEN replaced3=%t replaced4=%t route=%s", isReplaced(c3), isReplaced(c4), route(r, "dev", 7, "m8"))
+
+	c5 := &relay.DeviceConnection{Generation: 5, Commands: make(chan relay.RoutedCommand, 16)}
+	r.Register("dev5", c5)
+	oks := 0
+	lastErr := ""
+	for i := 0; i < 17; i++ {
+		err := r.Route("dev5", 5, routed(fmt.Sprintf("b%d", i)))
+		if err == nil {
+			oks++
+		} else {
+			lastErr = err.Error()
+		}
+	}
+	w("BUF16 ok=%d err=%s", oks, lastErr)
+
+	a := &relay.DeviceConnection{Generation: 1, Commands: make(chan relay.RoutedCommand, 1)}
+	bconn := &relay.DeviceConnection{Generation: 1, Commands: make(chan relay.RoutedCommand, 1)}
+	r.Register("a", a)
+	r.Register("b", bconn)
+	w("DEV_A %s", route(r, "a", 1, "aa"))
+	got = <-a.Commands
+	w("DEV_AQ %s", got.RedisMessageID)
+	r.Remove("b", 1)
+	w("DEV_B %s", route(r, "b", 1, "bb"))
+	w("DEV_A2 %s", route(r, "a", 1, "ab"))
+	got = <-a.Commands
+	w("DEV_AQ2 %s", got.RedisMessageID)
+
+	if err := os.WriteFile(out+"/relay.txt", []byte(b.String()), 0o644); err != nil {
+		os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(1)
+	}
+}
+
+func push(q *relay.Outbound, v string) string {
+	if err := q.PushReliable([]byte(v)); err != nil {
+		return "ERR " + err.Error()
+	}
+	return "OK"
+}
+
+func route(r *relay.Registry, id string, gen uint64, msg string) string {
+	if err := r.Route(id, gen, routed(msg)); err != nil {
+		return "ERR " + err.Error()
+	}
+	return "OK"
+}
+
+func routed(id string) relay.RoutedCommand {
+	return relay.RoutedCommand{Command: &fleetrelayv1.Command{CommandId: id}, RedisMessageID: id}
+}
+
+func extra(c *relay.DeviceConnection) string {
+	select {
+	case got := <-c.Commands:
+		return got.RedisMessageID
+	default:
+		return "none"
+	}
+}
+
+func isReplaced(c *relay.DeviceConnection) bool {
+	select {
+	case <-c.Replaced:
+		return true
+	default:
+		return false
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(1)
+	}
+}
