@@ -103,7 +103,8 @@ public final class ControlService {
         if (GoTime.isZero(req.expiresAt()) || !req.expiresAt().isAfter(now)) {
             throw ControlException.of(ErrorKind.EXPIRED);
         }
-        if (req.payload().isEmpty()) {
+        // Nil (null) and empty are len 0. The text "null" is a present RawMessage and is left alone.
+        if (req.payload() == null || req.payload().isEmpty()) {
             req = req.withPayload("{}");
         }
         if (!GoJson.valid(req.payload())) {

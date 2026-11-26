@@ -1,7 +1,9 @@
 // Generator for the WP3 goldens. check-goldens copies this file to build/_wp3gen/main.go
 // (a directory Go's ./... walk skips) and runs: go run . <out-dir>
 // The committed JSON next to this file must match that output byte for byte.
-// Stdlib only: the Go module, its build and CI stay unchanged.
+// It imports internal/control so the delivery goldens are the real model types.
+// check-goldens runs it from build/_wp3gen, which the Go ./... walk skips, so the
+// module build and CI stay unchanged.
 package main
 
 import (
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/fleetrelay/fleetrelay/internal/control"
 )
 
 const journalLimit = 16 << 20
@@ -53,9 +57,10 @@ type compactCase struct {
 type compactFileDoc struct {
 	Cases        []compactCase `json:"cases"`
 	WsError      string        `json:"wsError"`
-	ZeroDelivery string        `json:"zeroDelivery"`
-	EmptyCommand string        `json:"emptyCommand"`
-	NullCommand  string        `json:"nullCommand"`
+	ZeroDelivery       string        `json:"zeroDelivery"`
+	EmptyCommand       string        `json:"emptyCommand"`
+	NullCommand        string        `json:"nullCommand"`
+	PopulatedDelivery  string        `json:"populatedDelivery"`
 }
 
 func compactFile() compactFileDoc {
@@ -93,6 +98,23 @@ func compactFile() compactFileDoc {
 	add("true-tail", "truee")
 	add("trailing-comma", "[1,]")
 	add("bad-escape", "\"\\q\"")
+	add("exp-upper", "1E+5")
+	add("exp-plus-zeros", "1e+05")
+	add("exp-frac-zero", "1.0E-00")
+	add("neg-zero-frac", "-0.0")
+	add("neg-zero-exp", "-0e0")
+	add("zero-exp", "0e0")
+	add("exp-bare", "1e")
+	add("exp-plus", "1e+")
+	add("exp-minus", "1E-")
+	add("minus", "-")
+	add("frac-exp", "1.e5")
+	add("minus-dot", "-.5")
+	add("emoji", "\"😀\"")
+	add("lone-surrogate", `"\ud800"`)
+	add("u00e9", "\"é\"")
+	add("quoted-controls", `"\"\\\b\f\n\r\t"`)
+	add("ws-mixed", "\t{\r\n\"a\" :\t[ 1 ,2 ]\n}\r")
 	cases = append(cases, compactOf("invalid-utf8", []byte{'"', 0xff, '"'}, "", ""))
 	cases = append(cases, compactOf("nest-10000", nil, "nest:10000", nest(10000)))
 	cases = append(cases, compactOf("nest-10001", nil, "nest:10001", nest(10001)))
@@ -107,19 +129,20 @@ func compactFile() compactFileDoc {
 	if err != nil {
 		panic(err)
 	}
-	zero, err := json.Marshal(deliveryWire{})
+	zero, err := json.Marshal(control.Delivery{})
 	if err != nil {
 		panic(err)
 	}
 	return compactFileDoc{
 		Cases: cases, WsError: string(raw), ZeroDelivery: string(zero),
-		EmptyCommand: remarshal(`{"command_id":"c","status":"","delivery_policy":""}`),
-		NullCommand:  remarshal(`{"command_id":"c","status":null,"delivery_policy":null}`),
+		EmptyCommand:      remarshal(`{"command_id":"c","status":"","delivery_policy":""}`),
+		NullCommand:       remarshal(`{"command_id":"c","status":null,"delivery_policy":null}`),
+		PopulatedDelivery: populatedDelivery(),
 	}
 }
 
 func remarshal(in string) string {
-	var c commandWire
+	var c control.Command
 	if err := json.Unmarshal([]byte(in), &c); err != nil {
 		panic(err)
 	}
@@ -130,37 +153,50 @@ func remarshal(in string) string {
 	return string(b)
 }
 
-// Wire shape of control.Command / CommandAttempt / Delivery. Duplicated so this generator stays stdlib-only.
-type commandWire struct {
-	CommandID      string          `json:"command_id"`
-	IdempotencyKey string          `json:"idempotency_key"`
-	OperatorID     string          `json:"operator_id"`
-	DeviceID       string          `json:"device_id"`
-	DeviceSequence uint64          `json:"device_sequence"`
-	LeaseID        string          `json:"lease_id"`
-	LeaseEpoch     uint64          `json:"lease_epoch"`
-	CommandType    string          `json:"command_type"`
-	Payload        json.RawMessage `json:"payload"`
-	DeliveryPolicy string          `json:"delivery_policy"`
-	ExpiresAt      time.Time       `json:"expires_at"`
-	Status         string          `json:"status"`
-	ResultDetail   string          `json:"result_detail,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
+func populatedDelivery() string {
+	expires := mustParse("2030-01-01T12:00:00.5+02:00")
+	created := mustParse("2026-08-31T20:00:00Z")
+	deadline := mustParse("2026-08-31T20:00:01Z")
+	d := control.Delivery{
+		Command: control.Command{
+			ID:             "c1",
+			IdempotencyKey: "k",
+			OperatorID:     "alice",
+			DeviceID:       "vacuum-2",
+			DeviceSequence: 9,
+			LeaseID:        "l1",
+			LeaseEpoch:     2,
+			Type:           "PAUSE_TASK",
+			Payload:        json.RawMessage(`{ "a" : 1.50 }`),
+			DeliveryPolicy: control.QueueUntil,
+			ExpiresAt:      expires,
+			Status:         control.StatusDispatched,
+			ResultDetail:   "done",
+			CreatedAt:      created,
+			UpdatedAt:      created,
+		},
+		Attempt: control.CommandAttempt{
+			CommandID:               "c1",
+			Attempt:                 1,
+			TargetGatewayID:         "gw-a",
+			TargetSessionGeneration: 3,
+			RoutedAt:                created,
+			Deadline:                deadline,
+		},
+	}
+	b, err := json.Marshal(d)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
 }
 
-type attemptWire struct {
-	CommandID               string    `json:"command_id"`
-	Attempt                 uint32    `json:"attempt"`
-	TargetGatewayID         string    `json:"target_gateway_id"`
-	TargetSessionGeneration uint64    `json:"target_session_generation"`
-	RoutedAt                time.Time `json:"routed_at"`
-	AttemptDeadline         time.Time `json:"attempt_deadline"`
-}
-
-type deliveryWire struct {
-	Command commandWire `json:"command"`
-	Attempt attemptWire `json:"attempt"`
+func mustParse(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
 }
 
 func nest(n int) string {
@@ -285,9 +321,10 @@ type probe struct {
 }
 
 type mode struct {
-	OK    bool   `json:"ok"`
-	Value string `json:"value,omitempty"`
-	Error string `json:"error,omitempty"`
+	OK      bool   `json:"ok"`
+	Value   string `json:"value,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Payload string `json:"payload,omitempty"`
 }
 
 type decodeCase struct {
@@ -330,6 +367,9 @@ func decodeFile() struct {
 		{"payload-html", `{"payload":"<>&"}`},
 		{"payload-eacute", "{\"payload\":\"é<\"}"},
 		{"payload-u2028", "{\"payload\":\"\u2028\"}"},
+		{"payload-exp", `{"payload":1E+5}`},
+		{"payload-negzero", `{"payload":-0}`},
+		{"payload-null", `{"payload":null}`},
 	}
 	var cases []decodeCase
 	for _, t := range texts {
@@ -438,7 +478,11 @@ func runMode(in []byte, fn func(*probe) error) mode {
 	if err != nil {
 		return mode{Error: err.Error()}
 	}
-	return mode{OK: true, Value: string(b)}
+	state := "absent"
+	if p.Payload != nil {
+		state = string(p.Payload)
+	}
+	return mode{OK: true, Value: string(b), Payload: state}
 }
 
 func journalDecode(in []byte, v any) error {

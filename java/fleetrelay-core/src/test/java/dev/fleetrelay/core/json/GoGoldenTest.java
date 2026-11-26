@@ -67,6 +67,8 @@ class GoGoldenTest {
         assertThat(nulled.status()).isNull();
         assertThat(nulled.deliveryPolicy()).isNull();
         assertThat(GoJson.write(nulled)).isEqualTo(root.get("nullCommand").asString());
+        String populated = root.get("populatedDelivery").asString();
+        assertThat(GoJson.write(GoJson.read(populated, Delivery.class))).isEqualTo(populated);
     }
 
     /** A short value padded past 16 MiB is inside Go's LimitReader. byte[] and a stream must accept it too. */
@@ -201,6 +203,28 @@ class GoGoldenTest {
         } catch (Throwable t) {
             problems.add(name + " should succeed: " + t);
             return;
+        }
+        if (value instanceof Probe probe && m.hasNonNull("payload")) {
+            // The golden stores Go's original RawMessage bytes. Java stores the compacted form.
+            String state = m.get("payload").asString();
+            String got = probe.payload();
+            if ("absent".equals(state)) {
+                if (got != null) {
+                    problems.add(name + " payload want absent got " + abbreviate(got));
+                }
+            } else {
+                String wantPayload;
+                try {
+                    wantPayload = GoJson.compact(state);
+                } catch (RuntimeException e) {
+                    problems.add(name + " payload compact failed: " + e.getMessage());
+                    wantPayload = null;
+                }
+                if (wantPayload != null && !wantPayload.equals(got)) {
+                    problems.add(name + " payload\n want " + abbreviate(wantPayload) + "\n got  "
+                            + (got == null ? "null" : abbreviate(got)));
+                }
+            }
         }
         if (c.hasNonNull("spec") && c.get("spec").asString().startsWith("nest-payload:")) {
             int n = Integer.parseInt(c.get("spec").asString().substring("nest-payload:".length()));

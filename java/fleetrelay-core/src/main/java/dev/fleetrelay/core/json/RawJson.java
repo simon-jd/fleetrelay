@@ -54,9 +54,20 @@ public final class RawJson {
             return GoJson.compact(slice(start, p.currentLocation()));
         }
 
+        /** JSON {@code null} is the four bytes {@code null}. A missing field is not this value. */
         @Override
         public String getNullValue(DeserializationContext ctxt) {
             return "null";
+        }
+
+        /**
+         * A missing field is Go's nil {@code json.RawMessage} (len 0). The default delegates to
+         * {@link #getNullValue}, which would store the text {@code null} and hide the difference
+         * {@code service.go} uses when it replaces only a nil payload with an empty object.
+         */
+        @Override
+        public Object getAbsentValue(DeserializationContext ctxt) {
+            return null;
         }
     }
 

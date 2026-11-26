@@ -188,6 +188,113 @@
       "ok": false
     },
     {
+      "name": "exp-upper",
+      "input": "1E+5",
+      "ok": true,
+      "output": "1E+5",
+      "outputB64": "MUUrNQ=="
+    },
+    {
+      "name": "exp-plus-zeros",
+      "input": "1e+05",
+      "ok": true,
+      "output": "1e+05",
+      "outputB64": "MWUrMDU="
+    },
+    {
+      "name": "exp-frac-zero",
+      "input": "1.0E-00",
+      "ok": true,
+      "output": "1.0E-00",
+      "outputB64": "MS4wRS0wMA=="
+    },
+    {
+      "name": "neg-zero-frac",
+      "input": "-0.0",
+      "ok": true,
+      "output": "-0.0",
+      "outputB64": "LTAuMA=="
+    },
+    {
+      "name": "neg-zero-exp",
+      "input": "-0e0",
+      "ok": true,
+      "output": "-0e0",
+      "outputB64": "LTBlMA=="
+    },
+    {
+      "name": "zero-exp",
+      "input": "0e0",
+      "ok": true,
+      "output": "0e0",
+      "outputB64": "MGUw"
+    },
+    {
+      "name": "exp-bare",
+      "input": "1e",
+      "ok": false
+    },
+    {
+      "name": "exp-plus",
+      "input": "1e+",
+      "ok": false
+    },
+    {
+      "name": "exp-minus",
+      "input": "1E-",
+      "ok": false
+    },
+    {
+      "name": "minus",
+      "input": "-",
+      "ok": false
+    },
+    {
+      "name": "frac-exp",
+      "input": "1.e5",
+      "ok": false
+    },
+    {
+      "name": "minus-dot",
+      "input": "-.5",
+      "ok": false
+    },
+    {
+      "name": "emoji",
+      "input": "\"😀\"",
+      "ok": true,
+      "output": "\"😀\"",
+      "outputB64": "IvCfmIAi"
+    },
+    {
+      "name": "lone-surrogate",
+      "input": "\"\\ud800\"",
+      "ok": true,
+      "output": "\"\\ud800\"",
+      "outputB64": "Ilx1ZDgwMCI="
+    },
+    {
+      "name": "u00e9",
+      "input": "\"é\"",
+      "ok": true,
+      "output": "\"é\"",
+      "outputB64": "IsOpIg=="
+    },
+    {
+      "name": "quoted-controls",
+      "input": "\"\\\"\\\\\\b\\f\\n\\r\\t\"",
+      "ok": true,
+      "output": "\"\\\"\\\\\\b\\f\\n\\r\\t\"",
+      "outputB64": "IlwiXFxcYlxmXG5cclx0Ig=="
+    },
+    {
+      "name": "ws-mixed",
+      "input": "\t{\r\n\"a\" :\t[ 1 ,2 ]\n}\r",
+      "ok": true,
+      "output": "{\"a\":[1,2]}",
+      "outputB64": "eyJhIjpbMSwyXX0="
+    },
+    {
       "name": "invalid-utf8",
       "inputB64": "Iv8i",
       "ok": true,
@@ -209,5 +316,6 @@
   "wsError": "{\"device_id\":\"d\",\"payload\":{\"message\":\"a\\u003cb \\u0026 c\\u003e\"},\"schema_version\":1,\"type\":\"error\"}",
   "zeroDelivery": "{\"command\":{\"command_id\":\"\",\"idempotency_key\":\"\",\"operator_id\":\"\",\"device_id\":\"\",\"device_sequence\":0,\"lease_id\":\"\",\"lease_epoch\":0,\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\",\"status\":\"\",\"created_at\":\"0001-01-01T00:00:00Z\",\"updated_at\":\"0001-01-01T00:00:00Z\"},\"attempt\":{\"command_id\":\"\",\"attempt\":0,\"target_gateway_id\":\"\",\"target_session_generation\":0,\"routed_at\":\"0001-01-01T00:00:00Z\",\"attempt_deadline\":\"0001-01-01T00:00:00Z\"}}",
   "emptyCommand": "{\"command_id\":\"c\",\"idempotency_key\":\"\",\"operator_id\":\"\",\"device_id\":\"\",\"device_sequence\":0,\"lease_id\":\"\",\"lease_epoch\":0,\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\",\"status\":\"\",\"created_at\":\"0001-01-01T00:00:00Z\",\"updated_at\":\"0001-01-01T00:00:00Z\"}",
-  "nullCommand": "{\"command_id\":\"c\",\"idempotency_key\":\"\",\"operator_id\":\"\",\"device_id\":\"\",\"device_sequence\":0,\"lease_id\":\"\",\"lease_epoch\":0,\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\",\"status\":\"\",\"created_at\":\"0001-01-01T00:00:00Z\",\"updated_at\":\"0001-01-01T00:00:00Z\"}"
+  "nullCommand": "{\"command_id\":\"c\",\"idempotency_key\":\"\",\"operator_id\":\"\",\"device_id\":\"\",\"device_sequence\":0,\"lease_id\":\"\",\"lease_epoch\":0,\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\",\"status\":\"\",\"created_at\":\"0001-01-01T00:00:00Z\",\"updated_at\":\"0001-01-01T00:00:00Z\"}",
+  "populatedDelivery": "{\"command\":{\"command_id\":\"c1\",\"idempotency_key\":\"k\",\"operator_id\":\"alice\",\"device_id\":\"vacuum-2\",\"device_sequence\":9,\"lease_id\":\"l1\",\"lease_epoch\":2,\"command_type\":\"PAUSE_TASK\",\"payload\":{\"a\":1.50},\"delivery_policy\":\"QUEUE_UNTIL\",\"expires_at\":\"2030-01-01T12:00:00.5+02:00\",\"status\":\"DISPATCHED\",\"result_detail\":\"done\",\"created_at\":\"2026-08-31T20:00:00Z\",\"updated_at\":\"2026-08-31T20:00:00Z\"},\"attempt\":{\"command_id\":\"c1\",\"attempt\":1,\"target_gateway_id\":\"gw-a\",\"target_session_generation\":3,\"routed_at\":\"2026-08-31T20:00:00Z\",\"attempt_deadline\":\"2026-08-31T20:00:01Z\"}}"
 }

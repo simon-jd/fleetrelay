@@ -57,14 +57,20 @@ public final class GoTime {
 
     private GoTime() {}
 
-    /** A clock instant or a PostgreSQL {@code timestamptz}. pgx scans those in UTC, so the offset is 0 ({@code Z}). */
+    /**
+     * A clock instant or a PostgreSQL {@code timestamptz}. pgx builds scanned {@code timestamptz} values with
+     * {@code time.Unix}, which is {@code time.Local}, and the service never sets {@code ScanLocation}. The shipped
+     * Go image runs with {@code Local=UTC}, so Go writes {@code Z}. The offset here is fixed at UTC to match that
+     * deployed service.
+     */
     public static Value utc(Instant instant) {
         return instant == null ? ZERO : new Value(instant, 0);
     }
 
     /**
-     * A timestamp read back from PostgreSQL. pgx returns {@code timestamptz} in UTC, and Go's {@code MarshalJSON}
-     * then ends in {@code Z}; this method does the same.
+     * A timestamp read back from PostgreSQL. pgx returns {@code time.Local} (no {@code ScanLocation}) and the Go
+     * image runs with {@code Local=UTC}, so Go's {@code MarshalJSON} ends in {@code Z}. This method fixes UTC to
+     * match the deployed Go service.
      */
     public static Value fromPostgres(Instant instant) {
         return utc(instant);
