@@ -11,6 +11,82 @@
 
   <artifactId>stream-gateway</artifactId>
   <name>stream-gateway</name>
-  <!-- Placeholder from phase 0.3; filled in phase 2. See java/spike for the gRPC integration chosen in ADR-020. -->
   <description>gRPC server, raw Spring WebSocket handler and Redis Streams consumer.</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-contract</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-config</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-runtime</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-relay</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-webmvc</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.grpc</groupId>
+      <artifactId>spring-grpc-server-spring-boot-starter</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.lettuce</groupId>
+      <artifactId>lettuce-core</artifactId>
+    </dependency>
+    <!-- NettyServerBuilder is optional on the spring-grpc starter. Without it the fat jar never listens. -->
+    <dependency>
+      <groupId>io.grpc</groupId>
+      <artifactId>grpc-netty</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-test-support</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.grpc</groupId>
+      <artifactId>grpc-inprocess</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <!--
+        spring-boot-starter-parent already binds the repackage execution. A second execution here would run it
+        twice (F51). The executable jar is target/stream-gateway.jar.
+      -->
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <mainClass>dev.fleetrelay.gateway.GatewayApplication</mainClass>
+        </configuration>
+      </plugin>
+      <!-- Goals and fleetrelay.migrations.dir come from the parent pluginManagement. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
 </project>

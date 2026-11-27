@@ -1,6 +1,4 @@
 /**
- * gRPC server, raw Spring WebSocket handler and Redis Streams consumer.
- *
- * <p>Placeholder created in phase 0.3 so the reactor layout is fixed; filled in phase 2.
+ * gRPC Connect server, Redis Streams consumer, and the HTTP probes in front of operator WebSocket.
  */
 package dev.fleetrelay.gateway;
