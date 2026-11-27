@@ -1,0 +1,79 @@
+// Differential prototext for GoStructText.
+//
+// check-go-goldens copies this file to build/_structgen/main.go and runs `go run . <tmpdir>`.
+package main
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+
+	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/types/known/structpb"
+	_ "unsafe"
+)
+
+// The internal detrand package cannot be imported from this module.
+// Disable is called during init so prototext.Marshal does not insert a random extra space.
+//
+//go:linkname detrandDisable google.golang.org/protobuf/internal/detrand.Disable
+func detrandDisable()
+
+func init() { detrandDisable() }
+
+func main() {
+	out := "."
+	if len(os.Args) > 1 {
+		out = os.Args[1]
+	}
+	opts := prototext.MarshalOptions{Multiline: false}
+	var b []byte
+	write := func(name string, s *structpb.Struct) {
+		text, err := opts.Marshal(s)
+		if err != nil {
+			panic(err)
+		}
+		b = append(b, name...)
+		b = append(b, '\t')
+		b = append(b, text...)
+		b = append(b, '\n')
+	}
+	num := func(n float64) *structpb.Value { return structpb.NewNumberValue(n) }
+	str := func(s string) *structpb.Value { return structpb.NewStringValue(s) }
+
+	write("empty", &structpb.Struct{})
+	write("int", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(1)}})
+	write("fraction", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(1.5)}})
+	write("small", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(1e-7)}})
+	write("large", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(1e6)}})
+	write("negzero", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(math.Copysign(0, -1))}})
+	write("inf", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(math.Inf(1))}})
+	write("neginf", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(math.Inf(-1))}})
+	write("nan", &structpb.Struct{Fields: map[string]*structpb.Value{"k": num(math.NaN())}})
+	write("bools", &structpb.Struct{Fields: map[string]*structpb.Value{
+		"t": structpb.NewBoolValue(true),
+		"f": structpb.NewBoolValue(false),
+	}})
+	write("null", &structpb.Struct{Fields: map[string]*structpb.Value{"k": structpb.NewNullValue()}})
+	write("quote", &structpb.Struct{Fields: map[string]*structpb.Value{
+		"s": str("say \"hi\"\n\t\\it's"),
+	}})
+	write("ctrl", &structpb.Struct{Fields: map[string]*structpb.Value{"s": str("\x01\x7f")}})
+	write("latin", &structpb.Struct{Fields: map[string]*structpb.Value{"s": str("\u0080\u009f")}})
+	write("utf8", &structpb.Struct{Fields: map[string]*structpb.Value{"s": str("你好")}})
+	write("list", &structpb.Struct{Fields: map[string]*structpb.Value{
+		"xs": structpb.NewListValue(&structpb.ListValue{Values: []*structpb.Value{num(1), str("a"), structpb.NewNullValue()}}),
+	}})
+	write("nested", &structpb.Struct{Fields: map[string]*structpb.Value{
+		"inner": structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{"n": num(2)}}),
+	}})
+	write("keys", &structpb.Struct{Fields: map[string]*structpb.Value{
+		"b": num(1),
+		"a": num(2),
+		"A": num(3),
+		"é": num(4),
+	}})
+	if err := os.WriteFile(filepath.Join(out, "structgen.txt"), b, 0o644); err != nil {
+		panic(err)
+	}
+}

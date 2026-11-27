@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+"""Diff Redis MONITOR traces for the Go and Java stream gateways.
+
+Usage: java/scripts/gateway-redis-diff --label L
+Starts frstack twice, as <L>go (Go gateway) and <L>java (Java stream-gateway). Other services stay Go.
+Exit 0 when the traces match under the A3 rules. Exit 1 on a trace difference. Exit 2 on setup failure.
+"""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import harness
+
+frstack = harness.load_script("frstack")
+
+REFRESH = """
+local current = redis.call('GET', KEYS[1])
+if current == ARGV[1] then
+  redis.call('PEXPIRE', KEYS[1], ARGV[2])
+  return 1
+end
+if not current then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2], 'NX')
+  return 1
+end
+return -1"""
+DELETE = "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) else return 0 end"
+REFRESH_SHA = hashlib.sha1(REFRESH.encode()).hexdigest()
+DELETE_SHA = hashlib.sha1(DELETE.encode()).hexdigest()
+
+UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)")
+INST_RE = re.compile(r"[A-Za-z0-9_.-]+:\d+:\d{6,}")
+STEP_RE = re.compile(r"^frj-step-")
+HANDSHAKE = {"HELLO", "SELECT", "COMMAND", "CLUSTER", "INFO", "MODULE", "RESET"}
+
+
+def scrub(value):
+    """(d) is applied by the caller. Values lose ids, timestamps, and the gateway instance."""
+    text = INST_RE.sub("<inst>", value)
+    text = UUID_RE.sub("<uuid>", text)
+    text = ISO_RE.sub("<time>", text)
+    if "number_value" in text or "string_value" in text or "fields:" in text or "bool_value" in text:
+        # (b) prototext whitespace only. Map-key order is not collapsed.
+        text = re.sub(r"[ \t]+", " ", text).strip()
+    # device-sim ticks every 5s and the battery sample changes. Counts depend on step duration.
+    # Collapse only a Go-spelled number (87, 86.9). Java 87.0 stays distinct and fails the diff.
+    if "battery_percent" in text:
+        text = re.sub(
+            r"number_value:(?:-)?(?:\d+\.\d*[1-9]|\d+|inf|nan)\b",
+            "number_value:<batt>",
+            text,
+        )
+    return text
+
+
+def parse_line(line):
+    match = re.match(r"^\S+ \[(\d+) ([^\]]+)\] (.*)$", line.strip())
+    if not match:
+        return None
+    conn = match.group(2)
+    try:
+        argv = parse_argv(match.group(3))
+    except ValueError:
+        return None
+    if not argv:
+        return None
+    return conn, argv
+
+
+def parse_argv(text):
+    args = []
+    i = 0
+    n = len(text)
+    while i < n:
+        while i < n and text[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        if text[i] != '"':
+            end = text.find(" ", i)
+            if end < 0:
+                end = n
+            args.append(text[i:end])
+            i = end
+            continue
+        i += 1
+        buf = []
+        while i < n:
+            ch = text[i]
+            if ch == "\\":
+                if i + 1 >= n:
+                    raise ValueError(text)
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                i += 1
+                break
+            buf.append(ch)
+            i += 1
+        args.append("".join(buf))
+    return args
+
+
+def handshake(argv):
+    name = argv[0].upper()
+    if name in HANDSHAKE:
+        return True
+    return name == "CLIENT" and len(argv) > 1 and argv[1].upper() in ("SETINFO", "SETNAME", "TRACKING", "SETLIB")
+
+
+def dropped(argv, activate_ping=False):
+    """(d) connection-setup commands. The activate PING is the one that follows HELLO or CLIENT or SELECT.
+
+    A later PING on that connection is the /readyz probe and stays in the periodic set.
+    """
+    if handshake(argv):
+        return True
+    return argv[0].upper() == "PING" and activate_ping
+
+
+def normalize(argv):
+    """(a) SET option order and (c) XADD field-pair order."""
+    name = argv[0].upper()
+    if name == "SET" and len(argv) >= 3:
+        key = argv[1]
+        value = scrub(argv[2])
+        options = argv[3:]
+        pairs = []
+        flags = []
+        i = 0
+        while i < len(options):
+            opt = options[i].upper()
+            if opt in ("EX", "PX", "EXAT", "PXAT", "KEEPTTL") and i + 1 < len(options):
+                pairs.append((opt, options[i + 1]))
+                i += 2
+                continue
+            flags.append(opt)
+            i += 1
+        pairs.sort()
+        flags.sort()
+        flat = [name, key, value]
+        for opt, arg in pairs:
+            flat.extend((opt, arg))
+        flat.extend(flags)
+        return tuple(flat)
+    if name == "XADD" and len(argv) >= 3:
+        prefix = [name, argv[1]]
+        rest = [part for part in argv[2:]]
+        if rest and rest[0].upper() == "MAXLEN":
+            take = 3 if len(rest) >= 3 and rest[1] in ("~", "=") else 2
+            prefix.extend(part.upper() if i == 0 else part for i, part in enumerate(rest[:take]))
+            rest = rest[take:]
+        if rest and rest[0] in ("*", "$"):
+            rest = rest[1:]
+        pairs = []
+        i = 0
+        while i + 1 < len(rest):
+            pairs.append((rest[i], scrub(rest[i + 1])))
+            i += 2
+        pairs.sort()
+        flat = list(prefix)
+        for key, value in pairs:
+            flat.extend((key, value))
+        return tuple(flat)
+    if name in ("EVAL", "EVALSHA"):
+        kind, key = script_kind(argv)
+        if kind == "refresh":
+            return ("EVALSHA", "refresh", key_kind(key))
+        if kind == "delete":
+            arg = scrub(argv[-1]) if len(argv) > 3 else ""
+            return ("EVALSHA", "delete", key_kind(key), arg)
+        return ("EVALSHA", "other", scrub(" ".join(argv[1:])))
+    if name == "XREADGROUP":
+        return normalize_xreadgroup(argv)
+    if name == "XAUTOCLAIM":
+        return normalize_xautoclaim(argv)
+    if name == "PING":
+        return (name,)
+    if name in ("XACK", "XDEL"):
+        body = [name]
+        for part in argv[1:]:
+            body.append("<id>" if re.fullmatch(r"\d+-\d+", part) else scrub(part))
+        return tuple(body)
+    if name in ("MULTI", "EXEC", "DISCARD"):
+        return (name,)
+    if name == "XGROUP":
+        # go-redis writes "create" and "mkstream". Lettuce writes "CREATE" and "MKSTREAM".
+        # Redis ignores that case. Keys and the group name stay as sent.
+        words = {"xgroup", "create", "setid", "destroy", "createconsumer", "delconsumer", "mkstream"}
+        return tuple(part.upper() if part.lower() in words else scrub(part) for part in argv)
+    return tuple(scrub(part) if i else part.upper() for i, part in enumerate(argv))
+
+
+def normalize_xreadgroup(argv):
+    """Keep group, consumer, COUNT, BLOCK, stream, and '>'. COUNT is written before BLOCK."""
+    if len(argv) < 5 or argv[1].upper() != "GROUP":
+        return tuple(part.upper() if i == 0 else part for i, part in enumerate(argv))
+    group = argv[2]
+    consumer = argv[3]
+    options = {}
+    streams = []
+    rest = argv[4:]
+    i = 0
+    while i < len(rest):
+        word = rest[i].upper()
+        if word in ("COUNT", "BLOCK") and i + 1 < len(rest):
+            options[word] = rest[i + 1]
+            i += 2
+            continue
+        if word == "STREAMS":
+            streams = rest[i + 1:]
+            break
+        i += 1
+    flat = ["XREADGROUP", "GROUP", group, consumer]
+    for key in ("COUNT", "BLOCK"):
+        if key in options:
+            flat.extend((key, options[key]))
+    if streams:
+        flat.append("STREAMS")
+        flat.extend(streams)
+    return tuple(flat)
+
+
+def normalize_xautoclaim(argv):
+    """Keep key, group, consumer, min-idle, start, and COUNT."""
+    if len(argv) < 6:
+        return tuple(part.upper() if i == 0 else part for i, part in enumerate(argv))
+    flat = ["XAUTOCLAIM", argv[1], argv[2], argv[3], argv[4], argv[5]]
+    rest = argv[6:]
+    count = None
+    i = 0
+    while i < len(rest):
+        word = rest[i].upper()
+        if word == "COUNT" and i + 1 < len(rest):
+            count = rest[i + 1]
+            i += 2
+            continue
+        flat.append(word)
+        i += 1
+    if count is not None:
+        flat.extend(("COUNT", count))
+    return tuple(flat)
+
+
+def script_kind(argv):
+    blob = " ".join(argv)
+    key = ""
+    if argv[0].upper() == "EVALSHA":
+        digest = argv[1].lower() if len(argv) > 1 else ""
+        key = argv[3] if len(argv) > 3 else ""
+        if digest == REFRESH_SHA or "PEXPIRE" in blob:
+            return "refresh", key
+        if digest == DELETE_SHA or ("DEL" in blob and "PEXPIRE" not in blob and argv[0].upper() == "EVAL"):
+            return "delete", key
+        if digest == DELETE_SHA:
+            return "delete", key
+    if argv[0].upper() == "EVAL":
+        if "PEXPIRE" in blob:
+            key = _eval_key(argv)
+            return "refresh", key
+        if "return redis.call('DEL'" in blob or 'return redis.call("DEL"' in blob or "call('DEL'" in blob:
+            return "delete", _eval_key(argv)
+    if argv[0].upper() == "EVALSHA" and len(argv) > 1 and argv[1].lower() == DELETE_SHA:
+        return "delete", argv[3] if len(argv) > 3 else ""
+    return "other", key
+
+
+def _eval_key(argv):
+    # EVAL script numkeys key ...
+    if len(argv) >= 4 and argv[2].isdigit():
+        return argv[3]
+    return ""
+
+
+def key_kind(key):
+    if "alive" in key:
+        return "alive"
+    if "presence" in key:
+        return "presence"
+    return scrub(key)
+
+
+def periodic(form):
+    """(e) counts of these forms may differ. The form itself must appear on both sides.
+
+    Lua scripts show their inner GET and PEXPIRE on MONITOR. Those ride along with the
+    liveness and presence refresh. device-sim telemetry is periodic because the 5s ticker
+    count depends on how long a step runs; a non-Go number spelling is not collapsed.
+    """
+    if not form:
+        return False
+    if form[0] in ("XREADGROUP", "XAUTOCLAIM", "PING", "GET", "PEXPIRE"):
+        return True
+    if form[0] == "XADD" and any("<batt>" in part for part in form):
+        return True
+    # Refresh script SET uses PX NX only when the key is missing. Claim and presence use EX.
+    if form[0] == "SET" and "PX" in form and "EX" not in form:
+        return True
+    return form[0] == "EVALSHA" and len(form) > 1 and form[1] == "refresh"
+
+
+def tx_token(form):
+    if form[0] in ("MULTI", "EXEC", "DISCARD"):
+        return form[0]
+    if form[0] in ("XACK", "XDEL"):
+        return " ".join(form)
+    return None
+
+
+def compare(go_lines, java_lines):
+    """Return human-readable problems. Empty means the traces match."""
+    go_events = events(go_lines)
+    java_events = events(java_lines)
+    problems = []
+    go_periodic = {form for _step, form, _conn in go_events if periodic(form)}
+    java_periodic = {form for _step, form, _conn in java_events if periodic(form)}
+    if go_periodic != java_periodic:
+        problems.append(
+            "periodic forms differ: go-only "
+            + ",".join(sorted(map(str, go_periodic - java_periodic)))
+            + " java-only "
+            + ",".join(sorted(map(str, java_periodic - go_periodic)))
+        )
+    go_steps = steps(go_events)
+    java_steps = steps(java_events)
+    names = sorted(set(go_steps) | set(java_steps), key=lambda item: (len(item), item))
+    for name in names:
+        go_bag = sorted(go_steps.get(name, []))
+        java_bag = sorted(java_steps.get(name, []))
+        if go_bag != java_bag:
+            problems.append(f"step {name} multiset differs\n  go={go_bag}\n  java={java_bag}")
+    if tx_sequences(go_events) != tx_sequences(java_events):
+        problems.append(
+            "MULTI/XACK/XDEL/EXEC order differs\n  go="
+            + str(tx_sequences(go_events))
+            + "\n  java="
+            + str(tx_sequences(java_events))
+        )
+    return problems
+
+
+def events(lines):
+    step = "0"
+    found = []
+    # "setup" until the connection's activate PING or its first application command.
+    phase = {}
+    for line in lines:
+        parsed = parse_line(line)
+        if parsed is None:
+            continue
+        conn, argv = parsed
+        if argv[0].upper() == "ECHO" and len(argv) > 1 and STEP_RE.match(argv[1]):
+            step = argv[1]
+            continue
+        if handshake(argv):
+            phase.setdefault(conn, "setup")
+            continue
+        activate = argv[0].upper() == "PING" and phase.get(conn) == "setup"
+        if activate:
+            phase[conn] = "live"
+        if dropped(argv, activate):
+            continue
+        phase[conn] = "live"
+        form = normalize(argv)
+        found.append((step, form, conn))
+    return found
+
+
+def steps(found):
+    bags = {}
+    for step, form, _conn in found:
+        if periodic(form):
+            continue
+        bags.setdefault(step, []).append(form)
+    return bags
+
+
+def tx_sequences(found):
+    by_conn = {}
+    order = []
+    for _step, form, conn in found:
+        token = tx_token(form)
+        if token is None:
+            continue
+        if conn not in by_conn:
+            by_conn[conn] = []
+            order.append(conn)
+        by_conn[conn].append(token)
+    return sorted(tuple(by_conn[conn]) for conn in order if by_conn[conn])
+
+
+def _options(argv, start):
+    return [part.upper() for part in argv[start:]]
+
+
+def _has_option(opts, name, value=None):
+    if name not in opts:
+        return False
+    if value is None:
+        return True
+    index = opts.index(name)
+    return index + 1 < len(opts) and opts[index + 1] == value
+
+
+def _xadd_field(argv, field, value):
+    # XADD key [MAXLEN ~ n] id field value ... An adjacent field and value is enough for an anchor.
+    return any(argv[i] == field and argv[i + 1] == value for i in range(2, len(argv) - 1))
+
+
+def _anchor_alive_claim(argv):
+    if argv[0].upper() != "SET" or len(argv) != 6:
+        return False
+    key = argv[1]
+    opts = _options(argv, 3)
+    return (key.startswith("relay:gateway:") and key.endswith(":alive")
+            and _has_option(opts, "EX", "3") and _has_option(opts, "NX"))
+
+
+def _anchor_xgroup(argv):
+    return (len(argv) >= 6 and argv[0].upper() == "XGROUP" and argv[1].upper() == "CREATE"
+            and argv[3] == "fleetrelay-delivery" and argv[4] == "0" and "MKSTREAM" in _options(argv, 5))
+
+
+def _anchor_presence_set(argv):
+    return (len(argv) == 5 and argv[0].upper() == "SET" and argv[1].startswith("relay:presence:")
+            and _options(argv, 3) == ["EX", "20"])
+
+
+def _anchor_presence_refresh(argv):
+    kind, key = script_kind(argv)
+    return kind == "refresh" and key.startswith("relay:presence:") and argv[-1] == "20000"
+
+
+def _anchor_telemetry(argv):
+    return (argv[0].upper() == "XADD" and len(argv) > 5 and argv[1] == "relay:telemetry"
+            and _options(argv, 2)[:3] == ["MAXLEN", "~", "10000"])
+
+
+def _anchor_alert(argv):
+    return (argv[0].upper() == "XADD" and len(argv) > 5 and argv[1] == "relay:fleet:events"
+            and _options(argv, 2)[:3] == ["MAXLEN", "~", "10000"] and _xadd_field(argv, "kind", "device.alert"))
+
+
+def _anchor_presence_delete(argv):
+    kind, key = script_kind(argv)
+    return kind == "delete" and key.startswith("relay:presence:")
+
+
+VACUITY_ANCHORS = (
+    ("SET alive EX 3 NX", _anchor_alive_claim),
+    ("XGROUP CREATE 0 MKSTREAM", _anchor_xgroup),
+    ("SET presence EX 20", _anchor_presence_set),
+    ("presence refresh", _anchor_presence_refresh),
+    ("telemetry XADD", _anchor_telemetry),
+    ("alert XADD", _anchor_alert),
+    ("presence delete", _anchor_presence_delete),
+)
+
+
+def vacuity(lines, side):
+    """Each anchor must be a parsed command on this side. Substring matches are not enough: the alive
+    refresh EVALSHA carries the alive key and the refresh script's NX, and EXEC contains EX."""
+    seen = set()
+    per_conn = {}
+    for line in lines:
+        parsed = parse_line(line)
+        if parsed is None:
+            continue
+        conn, argv = parsed
+        for name, matches in VACUITY_ANCHORS:
+            if matches(argv):
+                seen.add(name)
+        name = argv[0].upper()
+        if name in ("MULTI", "XACK", "XDEL", "EXEC", "DISCARD"):
+            per_conn.setdefault(conn, []).append(name)
+    problems = [f"{side} missing {name}" for name, _matches in VACUITY_ANCHORS if name not in seen]
+    tx = ["MULTI", "XACK", "XDEL", "EXEC"]
+    if not any(tokens[i:i + 4] == tx for tokens in per_conn.values() for i in range(len(tokens))):
+        problems.append(f"{side} missing MULTI XACK XDEL EXEC")
+    return problems
+
+
+def redis_exec(label, *args):
+    name = f"frj-{label}-redis"
+    proc = subprocess.run(["docker", "exec", name, "redis-cli", *args], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or "redis-cli failed")
+    return proc.stdout.strip()
+
+
+def http_json(method, url, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data=data, method=method)
+    request.add_header("Authorization", "Bearer dev-operator-token")
+    request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"{method} {url} -> {exc.code} {exc.read()[:300]!r}") from exc
+
+
+def wait_trace(lines, what, pred, seconds):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if any(pred(row) for row in list(lines)):
+            return
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for {what}")
+
+
+def wait_until(what, fn, seconds):
+    deadline = time.time() + seconds
+    last = "none"
+    while time.time() < deadline:
+        try:
+            if fn():
+                return
+        except Exception as exc:
+            last = str(exc)
+        time.sleep(0.1)
+    raise RuntimeError(f"timed out waiting for {what}: {last}")
+
+
+def scenario(label, state, extra_pids, lines):
+    base = state["urls"]["control-api"]
+    grpc = state["grpc_addr"]
+    # Startup (claim, group, presence, session outbox) stays in step 0 on both sides.
+    wait_until("device online", lambda: online(base, "vacuum-floor-2"), 30)
+    wait_trace(lines, "telemetry", lambda row: "relay:telemetry" in row, 20)
+    redis_exec(label, "ECHO", "frj-step-1")
+
+    redis_exec(label, "ECHO", "frj-step-2")
+    _status, lease = http_json("POST", base + "/v1/leases/acquire", {"device_id": "vacuum-floor-2"})
+    expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 30))
+    body = {
+        "device_id": "vacuum-floor-2",
+        "lease_id": lease["lease_id"],
+        "idempotency_key": "p2-6-diff-pause",
+        "command_type": "PAUSE_TASK",
+        "payload": {},
+        "delivery_policy": "REQUIRE_ONLINE",
+        "expires_at": expires,
+    }
+    _status, command = http_json("POST", base + "/v1/commands", body)
+    command_id = command["command_id"]
+
+    def succeeded():
+        _code, current = http_json("GET", base + "/v1/commands/" + command_id)
+        return current.get("status") == "SUCCEEDED"
+
+    wait_until("SUCCEEDED", succeeded, 25)
+    # The row can read SUCCEEDED before the outbox XADDs command.status.
+    # On the Go capture those two events landed 6 ms after frj-step-3.
+    # Wait so DISPATCHED and SUCCEEDED stay in this step on both sides.
+    wait_trace(
+        lines,
+        "command status SUCCEEDED",
+        lambda row: (
+            "command.status" in row
+            and "p2-6-diff-pause" in row
+            and '\\"status\\": \\"SUCCEEDED\\"' in row
+        ),
+        15,
+    )
+
+    redis_exec(label, "ECHO", "frj-step-3")
+    harness.stop_pid(int(state["pids"]["device-sim"]), grace=5)
+    env = frstack.service_env("device-sim", state["database_url"], state["redis_addr"], state["urls"], grpc)
+    pid = frstack.spawn(state["bin_dir"] + "/device-sim", env, harness.REPO / "build" / "frstack" / label / "device-sim-2.log")
+    extra_pids.append(pid)
+    wait_until("generation 2", lambda: '"generation":2' in redis_exec(label, "GET", "relay:presence:vacuum-floor-2"), 20)
+    # The control-api outbox writes device.session.started after the session POST.
+    # Presence can show generation 2 first. Wait so that XADD stays in this step on both sides.
+    wait_trace(
+        lines,
+        "session generation 2",
+        lambda row: "device.session.started" in row and '\\"session_generation\\": 2' in row,
+        15,
+    )
+
+    redis_exec(label, "ECHO", "frj-step-4")
+    never = (
+        '{"command_id":"never-1","idempotency_key":"never","operator_id":"op","device_id":"never-online",'
+        '"device_sequence":1,"lease_id":"lease","lease_epoch":1,"command_type":"PAUSE_TASK","payload":{},'
+        '"delivery_policy":"REQUIRE_ONLINE","expires_at":"0001-01-01T00:00:00Z","status":"PENDING_TRANSPORT",'
+        '"created_at":"0001-01-01T00:00:00Z","updated_at":"0001-01-01T00:00:00Z"}'
+    )
+    redis_exec(
+        label, "XADD", "relay:gateway:gateway-a:commands", "*",
+        "delivery_id", "never", "attempt", "1", "command_id", "never-1",
+        "command", never, "generation", "1",
+    )
+    time.sleep(2.5)
+
+    redis_exec(label, "ECHO", "frj-step-5")
+    host, port = grpc.rsplit(":", 1)
+    driver = subprocess.run(
+        [
+            str(harness.REPO / "java" / "scripts" / "mvn"),
+            "-B",
+            "-pl", "stream-gateway",
+            "-DskipTests",
+            "-Dexec.classpathScope=test",
+            "org.codehaus.mojo:exec-maven-plugin:3.5.0:java",
+            "-Dexec.mainClass=dev.fleetrelay.gateway.support.AlertClient",
+            "-Dexec.args=" + host + " " + port + " alert-device",
+        ],
+        cwd=harness.REPO,
+        timeout=180,
+    )
+    if driver.returncode != 0:
+        raise SystemExit(2)
+    time.sleep(1)
+
+    redis_exec(label, "ECHO", "frj-step-6")
+    harness.stop_pid(pid, grace=5)
+    extra_pids.remove(pid)
+    time.sleep(1.5)
+
+
+def online(base, device_id):
+    _status, body = http_json("GET", base + "/v1/devices")
+    for device in body.get("devices") or []:
+        if device.get("device_id") == device_id and device.get("state") == "ONLINE":
+            return True
+    return False
+
+
+def capture(label, java):
+    lines = []
+    stop = threading.Event()
+    holder = {}
+    extra = []
+
+    def run_up():
+        try:
+            holder["code"] = frstack.up(label, java=java)
+        except SystemExit as exc:
+            holder["code"] = int(exc.code) if isinstance(exc.code, int) else 2
+            holder["error"] = str(exc)
+
+    thread = threading.Thread(target=run_up)
+    thread.start()
+    deadline = time.time() + 180
+    ready = False
+    while time.time() < deadline and "code" not in holder:
+        probe = subprocess.run(
+            ["docker", "exec", f"frj-{label}-redis", "redis-cli", "PING"],
+            capture_output=True, text=True,
+        )
+        if probe.returncode == 0 and "PONG" in probe.stdout:
+            ready = True
+            break
+        time.sleep(0.05)
+    if not ready:
+        thread.join(timeout=5)
+        print(f"gateway-redis-diff: redis for {label} did not come up ({holder.get('error', '')})", file=sys.stderr)
+        raise SystemExit(2)
+    monitor = subprocess.Popen(
+        ["docker", "exec", f"frj-{label}-redis", "redis-cli", "MONITOR"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+
+    def read_monitor():
+        for line in monitor.stdout:
+            lines.append(line.rstrip("\n"))
+            if stop.is_set():
+                break
+
+    reader = threading.Thread(target=read_monitor)
+    reader.start()
+    thread.join()
+    if holder.get("code") != 0:
+        stop.set()
+        monitor.terminate()
+        reader.join(timeout=2)
+        print(f"gateway-redis-diff: frstack up {label} exited {holder.get('code')}", file=sys.stderr)
+        raise SystemExit(2)
+    state = json.loads(frstack.stack_path(harness.REPO, label).read_text())
+    try:
+        scenario(label, state, extra, lines)
+    finally:
+        stop.set()
+        monitor.terminate()
+        reader.join(timeout=2)
+        for pid in list(extra):
+            harness.stop_pid(int(pid), grace=3)
+    out = harness.REPO / "build" / "hybrid" / f"{label}-monitor.txt"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n")
+    return lines
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--label", required=True)
+    args = parser.parse_args(argv)
+    harness.require_label(args.label)
+    go_label = args.label + "go"
+    java_label = args.label + "java"
+    harness.require_label(go_label)
+    harness.require_label(java_label)
+    # java/scripts/mvn always builds from java/pom.xml. -pl without an install cannot see
+    # sibling SNAPSHOT jars, and a reactor verify does not install them. install -am does.
+    # The exec goal stays on stream-gateway alone: a CLI goal runs on every reactor project.
+    installed = subprocess.run(
+        [
+            str(harness.REPO / "java" / "scripts" / "mvn"),
+            "-B",
+            "-pl", "stream-gateway",
+            "-am",
+            "-DskipTests",
+            "install",
+        ],
+        cwd=harness.REPO,
+        timeout=300,
+    )
+    if installed.returncode != 0:
+        return 2
+    try:
+        go_lines = capture(go_label, "none")
+        java_lines = capture(java_label, "stream-gateway")
+        problems = compare(go_lines, java_lines)
+        problems.extend(vacuity(go_lines, "go"))
+        problems.extend(vacuity(java_lines, "java"))
+        if problems:
+            print("gateway-redis-diff: mismatch", file=sys.stderr)
+            for problem in problems:
+                print(problem, file=sys.stderr)
+            return 1
+        print(f"gateway-redis-diff: {go_label} and {java_label} match")
+        return 0
+    except SystemExit as exc:
+        code = exc.code
+        if code in (0, 1, 2):
+            return code
+        print(f"gateway-redis-diff: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"gateway-redis-diff: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        for label in (go_label, java_label):
+            try:
+                frstack.down(label)
+            except Exception as exc:
+                print(f"gateway-redis-diff: down {label}: {exc}", file=sys.stderr)
+            harness.cleanup(label)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
