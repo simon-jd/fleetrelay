@@ -1,0 +1,281 @@
+package main
+
+import (
+	"bufio"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/fleetrelay/fleetrelay/internal/controlhttp"
+)
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: gohttpgen <outdir>")
+		os.Exit(2)
+	}
+	out := os.Args[1]
+	writeService(out, "control-api.tsv", controlHandler())
+	writeService(out, "gateway.tsv", literalHandler(gatewayRoutes()))
+	writeService(out, "dispatcher.tsv", literalHandler(dispatcherRoutes()))
+	writeSniff(out)
+}
+
+func controlHandler() http.Handler {
+	return controlhttp.Server{}.Handler()
+}
+
+type route struct {
+	pattern string
+	body    []byte
+	ctype   string
+}
+
+func gatewayRoutes() []route {
+	ok := []byte(`{"status":"ok"}`)
+	return []route{
+		{"GET /healthz", ok, ""},
+		{"GET /readyz", ok, ""},
+		{"GET /metrics", []byte("fleetrelay_up 1\n"), ""},
+		{"GET /ws", []byte("upgrade\n"), ""},
+	}
+}
+
+func dispatcherRoutes() []route {
+	ok := []byte(`{"status":"ok"}`)
+	metrics := []byte("# HELP fleetrelay_up Dispatcher metrics endpoint is responding.\n# TYPE fleetrelay_up gauge\nfleetrelay_up 1\n" +
+		"# HELP fleetrelay_outbox_pending Committed outbox rows not yet handled, including delayed retries.\n# TYPE fleetrelay_outbox_pending gauge\nfleetrelay_outbox_pending 0\n" +
+		"# HELP fleetrelay_outbox_retry_waiting Unhandled outbox rows waiting for their next publication time.\n# TYPE fleetrelay_outbox_retry_waiting gauge\nfleetrelay_outbox_retry_waiting 0\n" +
+		"# HELP outbox_oldest_unpublished_seconds Age of the oldest unhandled outbox row, including delayed retries.\n# TYPE outbox_oldest_unpublished_seconds gauge\noutbox_oldest_unpublished_seconds 0.000000\n")
+	return []route{
+		{"GET /healthz", ok, ""},
+		{"GET /readyz", ok, ""},
+		{"GET /metrics", metrics, "text/plain; version=0.0.4; charset=utf-8"},
+	}
+}
+
+func literalHandler(routes []route) http.Handler {
+	mux := http.NewServeMux()
+	for _, route := range routes {
+		route := route
+		mux.HandleFunc(route.pattern, func(w http.ResponseWriter, r *http.Request) {
+			if route.ctype != "" {
+				w.Header().Set("Content-Type", route.ctype)
+			}
+			if route.pattern == "GET /ws" {
+				w.WriteHeader(426)
+			}
+			w.Write(route.body)
+		})
+	}
+	return mux
+}
+
+func writeService(dir, name string, handler http.Handler) {
+	mux := handler.(*http.ServeMux)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	srv := &http.Server{Handler: handler}
+	go srv.Serve(ln)
+	defer srv.Close()
+	defer ln.Close()
+
+	targets := targetsFor(handler)
+	methods := []string{"GET", "HEAD", "POST", "PUT", "DELETE"}
+	var lines []string
+	for _, target := range targets {
+		for _, method := range methods {
+			status, ctype, allow, location, nosniff, body := raw(ln.Addr().String(), method, target)
+			kind := kindOf(mux, method, target, status)
+			if kind != "redirect" && kind != "not-found" && kind != "method-not-allowed" && status == 500 {
+				fmt.Fprintf(os.Stderr, "store or panic on %s %s\n", method, target)
+				os.Exit(1)
+			}
+			lines = append(lines, strings.Join([]string{
+				method,
+				target,
+				fmt.Sprintf("%d", status),
+				ctype,
+				allow,
+				location,
+				nosniff,
+				base64.StdEncoding.EncodeToString(body),
+				kind,
+			}, "\t"))
+		}
+	}
+	sort.Strings(lines)
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func kindOf(mux *http.ServeMux, method, target string, status int) string {
+	if status == 307 {
+		return "redirect"
+	}
+	if status == 405 {
+		return "method-not-allowed"
+	}
+	u, err := url.ParseRequestURI(target)
+	if err != nil {
+		if status == 404 {
+			return "not-found"
+		}
+		return ""
+	}
+	req := &http.Request{Method: method, URL: u, Host: "127.0.0.1", RequestURI: target}
+	_, pattern := mux.Handler(req)
+	if pattern == "" || status == 404 {
+		return "not-found"
+	}
+	return pattern
+}
+
+func targetsFor(handler http.Handler) []string {
+	mux := handler.(*http.ServeMux)
+	// Patterns are recovered by probing the methods we register. The matrix below is the
+	// contract table; pattern-set equality is checked by the Java test against the Go files.
+	patterns := registered(mux)
+	set := map[string]bool{}
+	add := func(target string) {
+		if target != "" {
+			set[target] = true
+		}
+	}
+	for _, pattern := range patterns {
+		path := pattern
+		if i := strings.IndexAny(pattern, " \t"); i >= 0 {
+			path = strings.TrimSpace(pattern[i+1:])
+		}
+		concrete := strings.ReplaceAll(path, "{id}", "abc")
+		add(concrete)
+		if !strings.HasSuffix(concrete, "/") {
+			add(concrete + "/")
+		}
+		if strings.HasPrefix(concrete, "/") {
+			add("/" + concrete)
+			add("/./" + strings.TrimPrefix(concrete, "/"))
+			add("/../" + strings.TrimPrefix(concrete, "/"))
+		}
+		if strings.Contains(path, "{id}") {
+			add(strings.ReplaceAll(path, "{id}", ""))
+			add(strings.ReplaceAll(path, "{id}", "%2F"))
+			add(strings.ReplaceAll(path, "{id}", "%5C"))
+			add(strings.ReplaceAll(path, "{id}", "%2e"))
+			add(strings.ReplaceAll(path, "{id}", ".."))
+			add(strings.ReplaceAll(path, "{id}", "."))
+		}
+	}
+	add("/no-such-route")
+	add("/healthz/%2F")
+	add("//healthz")
+	add("/./healthz")
+	add("/../healthz")
+	add("//healthz?a=1&b=%2F")
+	add("/v1/./devices?x=1")
+	var out []string
+	for target := range set {
+		out = append(out, target)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func registered(mux *http.ServeMux) []string {
+	// ServeMux does not export its patterns. Probe the known service tables; the Java test
+	// checks those strings against the Go sources. A missing probe still shows up as a
+	// missing golden pattern.
+	candidates := []string{
+		"GET /healthz", "GET /readyz", "GET /metrics", "GET /ws",
+		"GET /v1/devices", "POST /v1/sessions", "POST /v1/leases/acquire", "POST /v1/commands",
+		"GET /v1/commands/{id}", "POST /v1/commands/{id}/dispatched", "POST /v1/commands/{id}/ack",
+	}
+	var found []string
+	for _, pattern := range candidates {
+		path := pattern[strings.Index(pattern, " ")+1:]
+		path = strings.ReplaceAll(path, "{id}", "abc")
+		method := pattern[:strings.Index(pattern, " ")]
+		req, err := http.NewRequest(method, "http://127.0.0.1"+path, nil)
+		if err != nil {
+			continue
+		}
+		_, got := mux.Handler(req)
+		if got == pattern {
+			found = append(found, pattern)
+		}
+	}
+	return found
+}
+
+func raw(addr, method, target string) (status int, ctype, allow, location, nosniff string, body []byte) {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", method, target)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: method})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "read %s %s: %v\n", method, target, err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	body, err = io.ReadAll(resp.Body)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	status = resp.StatusCode
+	ctype = resp.Header.Get("Content-Type")
+	allow = resp.Header.Get("Allow")
+	location = resp.Header.Get("Location")
+	if resp.Header.Get("X-Content-Type-Options") == "nosniff" {
+		nosniff = "1"
+	} else {
+		nosniff = "0"
+	}
+	return status, ctype, allow, location, nosniff, body
+}
+
+func writeSniff(dir string) {
+	samples := []struct {
+		name string
+		body []byte
+	}{
+		{"json-object", []byte(`{"status":"ok"}`)},
+		{"plain", []byte("fleetrelay_up 1\n")},
+		{"empty", []byte{}},
+		{"metrics-gateway", []byte("fleetrelay_up 1\n")},
+		{"metrics-control", []byte("# HELP fleetrelay_up Process readiness.\n# TYPE fleetrelay_up gauge\nfleetrelay_up 1\n")},
+		{"metrics-dispatcher", []byte("# HELP fleetrelay_up Dispatcher metrics endpoint is responding.\n# TYPE fleetrelay_up gauge\nfleetrelay_up 1\n" +
+			"# HELP fleetrelay_outbox_pending Committed outbox rows not yet handled, including delayed retries.\n# TYPE fleetrelay_outbox_pending gauge\nfleetrelay_outbox_pending 0\n" +
+			"# HELP fleetrelay_outbox_retry_waiting Unhandled outbox rows waiting for their next publication time.\n# TYPE fleetrelay_outbox_retry_waiting gauge\nfleetrelay_outbox_retry_waiting 0\n" +
+			"# HELP outbox_oldest_unpublished_seconds Age of the oldest unhandled outbox row, including delayed retries.\n# TYPE outbox_oldest_unpublished_seconds gauge\noutbox_oldest_unpublished_seconds 0.000000\n")},
+	}
+	var lines []string
+	for _, sample := range samples {
+		lines = append(lines, strings.Join([]string{
+			sample.name,
+			http.DetectContentType(sample.body),
+			base64.StdEncoding.EncodeToString(sample.body),
+		}, "\t"))
+	}
+	sort.Strings(lines)
+	if err := os.WriteFile(filepath.Join(dir, "sniff.tsv"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

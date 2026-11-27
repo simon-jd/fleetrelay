@@ -12,8 +12,22 @@
   <artifactId>fleetrelay-runtime</artifactId>
   <name>fleetrelay-runtime</name>
   <description>
-    Shared runtime types for the Java services (JDK and the servlet API only). Filled by later phase-2 packages.
+    Go context, ticker, and net/http semantics for the Java services. Production depends on the JDK and the servlet API.
   </description>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <compilerArgs>
+            <arg>-XDignore.symbol.file</arg>
+          </compilerArgs>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
 
   <dependencies>
     <dependency>
@@ -24,6 +38,16 @@
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-tomcat</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-webmvc</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

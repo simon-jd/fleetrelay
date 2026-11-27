@@ -1,5 +1,5 @@
 /**
- * Shared runtime for the Java services: servlet-facing types and JDK-only helpers. No Spring. Later phase-2
- * packages fill this module; it stays free of store, config, and contract types.
+ * Shared runtime for the Java services: Go context, ticker, and net/http semantics.
+ * Production code depends on the JDK and the servlet API. No Spring, store, config, or contract types.
  */
 package dev.fleetrelay.runtime;
