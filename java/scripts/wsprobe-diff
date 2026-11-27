@@ -1,0 +1,893 @@
+#!/usr/bin/env python3
+"""Compare Go and Java wsprobe, or run the Java probe against an all-Go frstack.
+
+Usage:
+  java/scripts/wsprobe-diff --label L
+  java/scripts/wsprobe-diff --live --label L
+
+Default mode holds an exclusive flock on /tmp/frj-wsprobe-13000.lock and binds
+127.0.0.1:13000 only while that lock is held. Go's probe dials that address and
+no other. If the port is already taken, the script exits 2 with a clear message.
+It plays every exit path of tests/e2e/wsprobe/main.go: success, an unexpected
+frame type, a server close, an error frame, one 30s timeout, the four payload
+mismatches, the follow-up filter, invalid JSON, an oversized message, and a
+dial rejected with HTTP 403. Client data frames and close frames, exit codes,
+and stdout are compared. stderr may differ only in the runtime error text
+listed in ALLOWED_STDERR. The one close-frame exception is the 1009 the JDK
+refuses, listed there too.
+
+The two clock values inside command.request (idempotency_key ws-e2e-<unixnano>
+and expires_at RFC3339Nano UTC) are substituted before the byte compare. Each
+process calls time.Now, so those two values differ between Go and Java and
+between two Go runs. Every other byte is compared as sent. A value that is not
+in Go's format fails the compare.
+
+--live starts an all-Go frstack, then a second Go device-sim with
+DEVICE_ID=vacuum-floor-3. frstack's own sim is vacuum-floor-2 and frstack drops
+DEVICE_ID, while the probe (Go and Java) leases and commands vacuum-floor-3.
+REQUIRE_ONLINE would fail closed without that device. The Java probe gets
+WSPROBE_URL=ws://<gateway>/ws and must exit 0. Docker names are frj-<label>-*.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import fcntl
+
+import harness
+
+frstack = harness.load_script("frstack")
+
+LOCK_PATH = "/tmp/frj-wsprobe-13000.lock"
+PORT = 13000
+ORIGIN = "http://localhost:3000"
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+SCENARIOS = (
+    "success",
+    "unexpected-type",
+    "server-close",
+    "error-frame",
+    "missing-lease",
+    "empty-lease",
+    "missing-command",
+    "empty-command",
+    "followup",
+    "invalid-json",
+    "too-big",
+    "dial-403",
+    "timeout",
+)
+EXPECTED_EXIT = {
+    "success": 0,
+    "unexpected-type": 2,
+    "server-close": 2,
+    "error-frame": 2,
+    "missing-lease": 2,
+    "empty-lease": 2,
+    "missing-command": 2,
+    "empty-command": 2,
+    "followup": 0,
+    "invalid-json": 2,
+    "too-big": 2,
+    "dial-403": 2,
+    "timeout": 2,
+}
+# What stderr is allowed to do. Exit code and stdout are still exact.
+# Close frames are part of the byte compare (b"CLOSE:" + payload). JDK WebSocket.sendClose
+# rejects 1002, 1003, 1004, 1005, 1006, 1007, 1009, 1010, 1012, 1013, 1014, 1015, and
+# 1016-2999 (failed future, IllegalArgumentException, no frame). 1001 is legal and must
+# match, including the reason. too-big is the scenario that hits a refused code (1009).
+# An empty close is status 1005, which the JDK also refuses; Go would echo an empty
+# payload. No scenario sends an empty close.
+ALLOWED_STDERR = {
+    "success": "both empty. A success path prints nothing on stderr.",
+    "unexpected-type": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'missing authenticated response'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "error-frame": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'missing snapshot response'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "server-close": (
+        "Go's panic text wraps coder/websocket's close error. Java writes one line. "
+        "Both must contain 'received close frame'. The status formatting and the stack may differ. "
+        "The close payload itself is compared: both sides send 1001 reason 'server close'."
+    ),
+    "missing-lease": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'missing lease.changed response'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "empty-lease": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'empty lease id'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "missing-command": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'missing command.status response'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "empty-command": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'empty command id'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "followup": "both empty. The follow-up filter prints nothing on stderr and exits 0.",
+    "invalid-json": (
+        "Both must contain 'invalid character'. Go writes a panic stack around "
+        "encoding/json's 'invalid character \\'j\\' after top-level value'. Java writes that line. "
+        "The stack and the 'panic:' wrapper may differ."
+    ),
+    "too-big": (
+        "Both must contain 'message too big'. Go also appends ': read limited at 32769 bytes' "
+        "and a panic stack. They are not byte-compared. "
+        "Close frames: Go writes close 1009 reason 'read limited at 32769 bytes' "
+        "(payload 03 f1 plus that UTF-8). Java sends no close frame, because JDK "
+        "WebSocket.sendClose rejects 1009. That one close payload is the only allowed "
+        "frame difference. Data frames must still match. JDK sendClose also rejects 1005 "
+        "(empty close); no scenario sends one."
+    ),
+    "dial-403": (
+        "Both must contain 'failed to WebSocket dial', and neither side records a frame. "
+        "Go's text is 'expected handshake response status code 101 but got 403'. "
+        "Java's text names WebSocketHandshakeException. They are not byte-compared."
+    ),
+    "timeout": (
+        "Both must contain 'context deadline exceeded'. Go writes a panic stack "
+        "(`failed to get reader: context deadline exceeded`) and Java writes that line alone. "
+        "The stack and the 'panic:' wrapper may differ. They are not byte-compared."
+    ),
+}
+PHRASES = {
+    "unexpected-type": b"missing authenticated response",
+    "error-frame": b"missing snapshot response",
+    "server-close": b"received close frame",
+    "missing-lease": b"missing lease.changed response",
+    "empty-lease": b"empty lease id",
+    "missing-command": b"missing command.status response",
+    "empty-command": b"empty command id",
+    "invalid-json": b"invalid character",
+    "too-big": b"message too big",
+    "dial-403": b"failed to WebSocket dial",
+    "timeout": b"context deadline exceeded",
+}
+EMPTY_STDERR = ("success", "followup")
+
+AUTHENTICATED = b'{"device_id":"","payload":{"operator_id":"dev-operator","role":"operator"},"schema_version":1,"type":"authenticated"}'
+SNAPSHOT = b'{"device_id":"","payload":{"devices":[]},"schema_version":1,"type":"snapshot"}'
+LEASE = (
+    b'{"device_id":"vacuum-floor-3","payload":{"lease":{"lease_id":"lease-e2e-1","device_id":"vacuum-floor-3",'
+    b'"operator_id":"dev-operator","lease_epoch":1,"expires_at":"2026-11-26T00:01:00Z","status":"ACTIVE"}},'
+    b'"schema_version":1,"type":"lease.changed"}'
+)
+ACCEPTED = (
+    b'{"device_id":"vacuum-floor-3","payload":{"command_id":"cmd-e2e-1","idempotency_key":"k",'
+    b'"operator_id":"dev-operator","device_id":"vacuum-floor-3","device_sequence":1,"lease_id":"lease-e2e-1",'
+    b'"lease_epoch":1,"command_type":"PAUSE_TASK","payload":{"source":"ws-e2e"},'
+    b'"delivery_policy":"REQUIRE_ONLINE","expires_at":"2026-11-26T00:02:00Z","status":"ACCEPTED",'
+    b'"created_at":"2026-11-26T00:00:00Z","updated_at":"2026-11-26T00:00:00Z"},'
+    b'"schema_version":1,"type":"command.status"}'
+)
+SKIP = b'{"device_id":"vacuum-floor-3","payload":{"note":"skip"},"schema_version":1,"type":"device.event"}'
+SUCCEEDED = ACCEPTED.replace(b'"status":"ACCEPTED"', b'"status":"SUCCEEDED"', 1)
+WHOOPS = b'{"device_id":"","payload":{"devices":[]},"schema_version":1,"type":"whoops"}'
+ERROR = b'{"device_id":"","payload":{"message":"invalid development token"},"schema_version":1,"type":"error"}'
+EMPTY_LEASE = LEASE.replace(b'"lease_id":"lease-e2e-1"', b'"lease_id":""', 1)
+EMPTY_COMMAND = ACCEPTED.replace(b'"command_id":"cmd-e2e-1"', b'"command_id":""', 1)
+INVALID_JSON = b'{"type":"authenticated"} junk'
+TOO_BIG = AUTHENTICATED + b" " * (32769 - len(AUTHENTICATED))
+
+
+def command_status(command_id, status):
+    frame = ACCEPTED.replace(b'"command_id":"cmd-e2e-1"', b'"command_id":"' + command_id + b'"', 1)
+    return frame.replace(b'"status":"ACCEPTED"', b'"status":"' + status + b'"', 1)
+
+
+OTHER_SUCCEEDED = command_status(b"cmd-other", b"SUCCEEDED")
+DELIVERED = command_status(b"cmd-e2e-1", b"DELIVERED")
+CANCELLED = command_status(b"cmd-e2e-1", b"CANCELLED")
+FAILED_STATUS = command_status(b"cmd-e2e-1", b"FAILED")
+
+
+def close_marker(code, reason):
+    """Bytes the server sees in a close frame, prefixed so they sit in the frame list."""
+    return b"CLOSE:" + code.to_bytes(2, "big") + reason.encode("utf-8")
+
+
+# Go's too-big close. JDK sendClose rejects 1009, so Java's list omits this one entry.
+TOO_BIG_CLOSE = close_marker(1009, "read limited at 32769 bytes")
+
+# Go's RFC3339Nano: optional fraction, no trailing zero. idempotency_key is ws-e2e-<unix nano>.
+_IDEM = re.compile(rb'"idempotency_key":"ws-e2e-[0-9]+"')
+_EXPIRES = re.compile(
+    rb'"expires_at":"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.(?:[0-9]*[1-9]))?Z"'
+)
+
+
+class PortBusy(Exception):
+    pass
+
+
+class CompareError(Exception):
+    pass
+
+
+class SetupError(Exception):
+    pass
+
+
+class ConnectionClosed(Exception):
+    pass
+
+
+class ProtocolError(Exception):
+    pass
+
+
+class PeerClose(Exception):
+    pass
+
+
+class Run:
+    def __init__(self, code, stdout, stderr, frames, origin=ORIGIN, error=None):
+        self.code = code
+        self.stdout = stdout
+        self.stderr = stderr
+        self.frames = frames
+        self.origin = origin
+        self.error = error
+
+
+def port_busy_message(port):
+    return (
+        f"wsprobe-diff: 127.0.0.1:{port} is busy; refusing to bind it. "
+        f"An exclusive flock on {LOCK_PATH} is held, so another process is listening without that lock."
+    )
+
+
+def acquire_lock(path):
+    """Blocking exclusive flock. The caller binds the probe port only while holding the returned file."""
+    handle = open(path, "a+")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
+
+
+def bind_listen(port):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        # TIME_WAIT from our own previous listener must not look like a foreign bind.
+        # On Linux SO_REUSEADDR does not override a live listener; SO_REUSEPORT would, and it is not set.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+    except OSError as exc:
+        sock.close()
+        raise PortBusy(port_busy_message(port) + f" ({exc})") from exc
+    sock.listen(8)
+    return sock
+
+
+def normalize_frame(frame):
+    if b'"type":"command.request"' not in frame:
+        return frame
+    rewritten, idem_n = _IDEM.subn(b'"idempotency_key":"ws-e2e-TIME"', frame)
+    rewritten, exp_n = _EXPIRES.subn(b'"expires_at":"TIME"', rewritten)
+    if idem_n != 1 or exp_n != 1:
+        shown = frame.decode("utf-8", "replace")
+        raise CompareError(
+            "command.request clock fields are missing or not in Go's format "
+            f"(idempotency_key matches={idem_n}, expires_at matches={exp_n}): {shown}"
+        )
+    return rewritten
+
+
+def normalize_frames(frames):
+    return [normalize_frame(frame) for frame in frames]
+
+
+def stderr_problem(scenario, go_err, java_err):
+    if scenario in EMPTY_STDERR:
+        if go_err.strip() or java_err.strip():
+            return f"{scenario} stderr must be empty"
+        return None
+    phrase = PHRASES[scenario]
+    if phrase not in go_err or phrase not in java_err:
+        return f"both stderrs must contain {phrase.decode()}"
+    return None
+
+
+def without_refused_close(frames):
+    return [frame for frame in frames if frame != TOO_BIG_CLOSE]
+
+
+def frames_problem(scenario, go_frames, java_frames):
+    go_norm = normalize_frames(go_frames)
+    java_norm = normalize_frames(java_frames)
+    if go_norm == java_norm:
+        return None
+    # JDK sendClose rejects 1009. Java may omit that one close; every other frame must match.
+    if scenario == "too-big" and TOO_BIG_CLOSE not in java_norm and without_refused_close(go_norm) == java_norm:
+        return None
+    return f"frames differ (go={len(go_frames)} java={len(java_frames)})"
+
+
+def problems(scenario, go, java):
+    """None when the pair matches. Otherwise one string naming the mismatch and the allowed stderr."""
+    notes = []
+    expected = EXPECTED_EXIT[scenario]
+    if go.code != expected or java.code != expected:
+        notes.append(f"exit go={go.code} java={java.code} expected={expected}")
+    if go.stdout != java.stdout:
+        notes.append("stdout differs")
+    if go.origin != ORIGIN or java.origin != go.origin:
+        notes.append(f"origin go={go.origin!r} java={java.origin!r}")
+    if go.error or java.error:
+        notes.append(f"server go={go.error!r} java={java.error!r}")
+    try:
+        mismatch = frames_problem(scenario, go.frames, java.frames)
+        if mismatch:
+            notes.append(mismatch)
+    except CompareError as exc:
+        notes.append(str(exc))
+    err = stderr_problem(scenario, go.stderr, java.stderr)
+    if err:
+        notes.append(err)
+    if not notes:
+        return None
+    return scenario + ": " + "; ".join(notes) + "\nallowed stderr: " + ALLOWED_STDERR[scenario]
+
+
+def accept_value(key):
+    return base64.b64encode(hashlib.sha1(key.encode("ascii") + GUID).digest()).decode("ascii")
+
+
+class BufConn:
+    def __init__(self, conn, rest=b""):
+        self.conn = conn
+        self.buf = bytearray(rest)
+
+    def recv(self, n):
+        if self.buf:
+            take = bytes(self.buf[:n])
+            del self.buf[:n]
+            return take
+        return self.conn.recv(n)
+
+    def sendall(self, data):
+        self.conn.sendall(data)
+
+    def settimeout(self, timeout):
+        self.conn.settimeout(timeout)
+
+    def close(self):
+        self.conn.close()
+
+
+def recv_exact(conn, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionClosed()
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def read_headers(conn):
+    data = bytearray()
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            raise ConnectionClosed()
+        data.extend(chunk)
+        if len(data) > 65536:
+            raise ProtocolError("handshake headers are too large")
+    head, rest = bytes(data).split(b"\r\n\r\n", 1)
+    return head.decode("iso-8859-1"), rest
+
+
+def header_map(head):
+    lines = head.split("\r\n")
+    headers = {}
+    for line in lines[1:]:
+        if ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        headers[name.strip().lower()] = value.strip()
+    return lines[0] if lines else "", headers
+
+
+def accept_handshake(conn):
+    head, rest = read_headers(conn)
+    request, headers = header_map(head)
+    parts = request.split(" ")
+    path = parts[1].split("?", 1)[0] if len(parts) >= 2 else ""
+    if path != "/ws":
+        raise ProtocolError(f"path {request!r}")
+    key = headers.get("sec-websocket-key", "")
+    if not key:
+        raise ProtocolError("missing Sec-WebSocket-Key")
+    response = (
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Accept: {accept_value(key)}\r\n"
+        "\r\n"
+    )
+    conn.sendall(response.encode("ascii"))
+    return BufConn(conn, rest), headers.get("origin", "")
+
+
+def send_frame(conn, opcode, payload):
+    header = bytearray()
+    header.append(0x80 | opcode)
+    n = len(payload)
+    if n < 126:
+        header.append(n)
+    elif n < 65536:
+        header.append(126)
+        header.extend(n.to_bytes(2, "big"))
+    else:
+        header.append(127)
+        header.extend(n.to_bytes(8, "big"))
+    conn.sendall(bytes(header) + payload)
+
+
+def read_frame(conn):
+    first = recv_exact(conn, 2)
+    b0, b1 = first[0], first[1]
+    fin = b0 & 0x80
+    opcode = b0 & 0x0F
+    masked = b1 & 0x80
+    length = b1 & 0x7F
+    if length == 126:
+        length = int.from_bytes(recv_exact(conn, 2), "big")
+    elif length == 127:
+        length = int.from_bytes(recv_exact(conn, 8), "big")
+    mask = recv_exact(conn, 4) if masked else None
+    payload = recv_exact(conn, length) if length else b""
+    if mask:
+        payload = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+    return fin, opcode, payload
+
+
+def read_message(conn, frames=None):
+    parts = []
+    opcode = None
+    while True:
+        fin, op, payload = read_frame(conn)
+        if op == 0x9:
+            send_frame(conn, 0xA, payload)
+            continue
+        if op == 0xA:
+            continue
+        if op == 0x8:
+            if frames is not None:
+                frames.append(b"CLOSE:" + payload)
+            raise PeerClose(payload)
+        if op == 0x0:
+            if opcode is None:
+                raise ProtocolError("continuation without a start frame")
+            parts.append(payload)
+        elif op in (0x1, 0x2):
+            if parts:
+                raise ProtocolError("new data frame before the previous message finished")
+            opcode = op
+            parts.append(payload)
+        else:
+            raise ProtocolError(f"opcode {op}")
+        if fin:
+            if opcode != 0x1:
+                raise ProtocolError(f"expected a text frame, got opcode {opcode}")
+            return b"".join(parts)
+
+
+def send_text(conn, payload):
+    send_frame(conn, 0x1, payload)
+
+
+def send_close(conn, code, reason):
+    send_frame(conn, 0x8, code.to_bytes(2, "big") + reason.encode("utf-8"))
+
+
+def client_send_close(conn, code, reason):
+    payload = code.to_bytes(2, "big") + reason.encode("utf-8")
+    mask = b"\x01\x02\x03\x04"
+    masked = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+    header = bytes([0x88, 0x80 | len(payload)]) + mask
+    conn.sendall(header + masked)
+
+
+def client_send_text(conn, payload):
+    mask = b"\x01\x02\x03\x04"
+    masked = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+    header = bytearray()
+    header.append(0x81)
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(n.to_bytes(2, "big"))
+    else:
+        header.append(0x80 | 127)
+        header.extend(n.to_bytes(8, "big"))
+    header.extend(mask)
+    conn.sendall(bytes(header) + masked)
+
+
+def client_handshake(conn, path, origin):
+    key = base64.b64encode(b"0123456789abcdef").decode("ascii")
+    request = (
+        f"GET {path} HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        f"Origin: {origin}\r\n"
+        "\r\n"
+    )
+    conn.sendall(request.encode("ascii"))
+    data = bytearray()
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            raise ConnectionClosed()
+        data.extend(chunk)
+    head = bytes(data).split(b"\r\n\r\n", 1)[0].decode("iso-8859-1")
+    status = head.split("\r\n", 1)[0]
+    if " 101 " not in status and not status.endswith(" 101"):
+        raise ProtocolError(status)
+    headers = header_map(head)[1]
+    if headers.get("sec-websocket-accept", "") != accept_value(key):
+        raise ProtocolError("Sec-WebSocket-Accept")
+
+
+def drain(conn, timeout, frames):
+    conn.settimeout(timeout)
+    try:
+        while True:
+            read_message(conn, frames)
+    except (ConnectionClosed, PeerClose, socket.timeout, OSError):
+        return
+
+
+def take(conn, frames):
+    frames.append(read_message(conn, frames))
+
+
+# Replies that each consume one client frame, then replies sent with no further client frame.
+SCRIPTED = {
+    "success": ((AUTHENTICATED, SNAPSHOT, LEASE, ACCEPTED), (SKIP, SUCCEEDED)),
+    "unexpected-type": ((WHOOPS,), ()),
+    "error-frame": ((AUTHENTICATED, ERROR), ()),
+    "missing-lease": ((AUTHENTICATED, SNAPSHOT, ERROR), ()),
+    "empty-lease": ((AUTHENTICATED, SNAPSHOT, EMPTY_LEASE), ()),
+    "missing-command": ((AUTHENTICATED, SNAPSHOT, LEASE, LEASE), ()),
+    "empty-command": ((AUTHENTICATED, SNAPSHOT, LEASE, EMPTY_COMMAND), ()),
+    "followup": (
+        (AUTHENTICATED, SNAPSHOT, LEASE, ACCEPTED),
+        (OTHER_SUCCEEDED, DELIVERED, ERROR, CANCELLED, FAILED_STATUS),
+    ),
+    "invalid-json": ((INVALID_JSON,), ()),
+    "too-big": ((TOO_BIG,), ()),
+}
+
+
+def play(conn, scenario):
+    """Read client frames, including close payloads, and write one branch of main.go."""
+    frames = []
+    if scenario == "timeout":
+        conn.settimeout(45)
+        try:
+            while True:
+                take(conn, frames)
+        except (ConnectionClosed, PeerClose, socket.timeout, OSError):
+            return frames
+    if scenario == "server-close":
+        conn.settimeout(10)
+        take(conn, frames)
+        send_close(conn, 1001, "server close")
+        drain(conn, 5, frames)
+        return frames
+    scripted = SCRIPTED.get(scenario)
+    if scripted is None:
+        raise SetupError(f"unknown scenario {scenario}")
+    lead, followups = scripted
+    conn.settimeout(10)
+    for reply in lead:
+        take(conn, frames)
+        send_text(conn, reply)
+    for reply in followups:
+        send_text(conn, reply)
+    drain(conn, 5, frames)
+    return frames
+
+
+def probe_env():
+    env = os.environ.copy()
+    env.pop("WSPROBE_URL", None)
+    return env
+
+
+def run_probe(argv, env, limit):
+    proc = subprocess.Popen(
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=limit)
+        return proc.returncode, stdout, stderr
+    except subprocess.TimeoutExpired:
+        harness.stop_pid(proc.pid)
+        stdout, stderr = proc.communicate()
+        code = proc.returncode if proc.returncode is not None else -1
+        return code, stdout, stderr
+
+
+def run_one(listener, scenario, argv, env, limit):
+    box = {}
+
+    def serve():
+        conn = None
+        try:
+            listener.settimeout(20)
+            conn, _ = listener.accept()
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            conn.settimeout(10)
+            if scenario == "dial-403":
+                head, _rest = read_headers(conn)
+                _request, headers = header_map(head)
+                box["origin"] = headers.get("origin", "")
+                box["frames"] = []
+                conn.sendall(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                return
+            wrapped, origin = accept_handshake(conn)
+            box["origin"] = origin
+            box["frames"] = play(wrapped, scenario)
+        except Exception as exc:
+            box["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    code, stdout, stderr = run_probe(argv, env, limit)
+    thread.join(timeout=15)
+    if thread.is_alive():
+        box["error"] = box.get("error") or "scripted server did not finish"
+    return Run(
+        code, stdout, stderr, box.get("frames") or [], box.get("origin", ""), box.get("error"),
+    )
+
+
+def ensure_go(root):
+    binary = root / "build" / "go-bin" / "wsprobe"
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return binary
+    proc = subprocess.run([sys.executable, str(root / "java" / "scripts" / "go-bin")], cwd=root)
+    if proc.returncode != 0 or not (binary.is_file() and os.access(binary, os.X_OK)):
+        raise SetupError(f"go-bin exited {proc.returncode}")
+    return binary
+
+
+def java_jar(root):
+    jar = root / "java" / "wsprobe" / "target" / "wsprobe.jar"
+    if not jar.is_file():
+        raise SetupError(f"wsprobe jar not found: {jar}")
+    return jar
+
+
+def evidence_dir(root, label):
+    path = root / "build" / "wsprobe-diff" / label
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def write_run(directory, scenario, which, run):
+    (directory / f"{scenario}-{which}.stdout").write_bytes(run.stdout)
+    (directory / f"{scenario}-{which}.stderr").write_bytes(run.stderr)
+    (directory / f"{scenario}-{which}.frames").write_bytes(b"\n".join(run.frames) + (b"\n" if run.frames else b""))
+
+
+def shown_frame(frame):
+    try:
+        return normalize_frame(frame) if b"command.request" in frame else frame
+    except CompareError as exc:
+        return str(exc).encode()
+
+
+def snippet(blob):
+    text = blob.decode("utf-8", "replace")
+    if len(text) > 600:
+        return text[:600] + "\n..."
+    return text
+
+
+def default_mode(label):
+    root = harness.REPO
+    directory = evidence_dir(root, label)
+    go = ensure_go(root)
+    jar = java_jar(root)
+    java = harness.resolve_java()
+    env = probe_env()
+    go_argv = [str(go)]
+    java_argv = [java, "-jar", str(jar)]
+    lock = acquire_lock(LOCK_PATH)
+    listener = None
+    try:
+        try:
+            listener = bind_listen(PORT)
+        except PortBusy as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        failed = []
+        summary = []
+        for scenario in SCENARIOS:
+            limit = 50 if scenario == "timeout" else 20
+            print(f"wsprobe-diff: {scenario} go", flush=True)
+            go_run = run_one(listener, scenario, go_argv, env, limit)
+            print(f"wsprobe-diff: {scenario} java", flush=True)
+            java_run = run_one(listener, scenario, java_argv, env, limit)
+            write_run(directory, scenario, "go", go_run)
+            write_run(directory, scenario, "java", java_run)
+            problem = problems(scenario, go_run, java_run)
+            summary.append({
+                "scenario": scenario,
+                "go_exit": go_run.code,
+                "java_exit": java_run.code,
+                "frames": len(go_run.frames),
+                "ok": problem is None,
+            })
+            if problem:
+                failed.append(problem)
+                print(problem, file=sys.stderr)
+                print("--- go stdout ---\n" + snippet(go_run.stdout), file=sys.stderr)
+                print("--- java stdout ---\n" + snippet(java_run.stdout), file=sys.stderr)
+                print("--- go stderr ---\n" + snippet(go_run.stderr), file=sys.stderr)
+                print("--- java stderr ---\n" + snippet(java_run.stderr), file=sys.stderr)
+                if go_run.frames or java_run.frames:
+                    print("--- go frames ---", file=sys.stderr)
+                    for frame in go_run.frames:
+                        print(snippet(shown_frame(frame)), file=sys.stderr)
+                    print("--- java frames ---", file=sys.stderr)
+                    for frame in java_run.frames:
+                        print(snippet(shown_frame(frame)), file=sys.stderr)
+        harness.write_json(directory / "result.json", {"label": label, "mode": "diff", "scenarios": summary})
+        if failed:
+            print(f"wsprobe-diff: {label} failed {len(failed)} scenario(s)", file=sys.stderr)
+            return 1
+        print(f"wsprobe-diff: {label} ok ({len(SCENARIOS)} scenarios)")
+        return 0
+    finally:
+        if listener is not None:
+            listener.close()
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
+
+
+def gateway_ws_url(urls):
+    http = (urls or {}).get("stream-gateway", "")
+    if not http.startswith("http://"):
+        raise SetupError(f"stream-gateway url {http!r}")
+    return "ws://" + http[len("http://"):] + "/ws"
+
+
+def floor3_env(base, grpc_addr):
+    """Go device-sim env. frstack drops DEVICE_ID; set it after that so the sim is vacuum-floor-3."""
+    env = harness.go_env_without_defaults(base)
+    env["GATEWAY_GRPC_ADDR"] = grpc_addr
+    env["DEVICE_ID"] = "vacuum-floor-3"
+    return env
+
+
+def device_online(control_url, device_id, timeout_s=30):
+    deadline = time.monotonic() + timeout_s
+    request = urllib.request.Request(
+        control_url + "/v1/devices",
+        headers={"Authorization": "Bearer dev-operator-token"},
+    )
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(request, timeout=2) as response:
+                body = json.loads(response.read().decode("utf-8"))
+            for device in body.get("devices") or []:
+                if device.get("device_id") == device_id and device.get("state") == "ONLINE":
+                    return True
+        except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError):
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def live_mode(label):
+    root = harness.REPO
+    directory = evidence_dir(root, label)
+    jar = java_jar(root)
+    java = harness.resolve_java()
+    sim_pid = None
+    started = False
+    try:
+        code = frstack.up(label, java="none")
+        started = True
+        if code != 0:
+            return 2
+        state_path = frstack.stack_path(root, label)
+        state = json.loads(state_path.read_text())
+        if state.get("status") != "up":
+            raise SetupError(f"frstack status {state.get('status')}")
+        ws_url = gateway_ws_url(state.get("urls") or {})
+        grpc_addr = state.get("grpc_addr")
+        control = (state.get("urls") or {}).get("control-api")
+        if not grpc_addr or not control:
+            raise SetupError("frstack state is missing grpc_addr or control-api")
+        binary = root / "build" / "go-bin" / "device-sim"
+        if not binary.is_file():
+            raise SetupError(f"device-sim binary missing: {binary}")
+        log_path = directory / "device-sim-floor-3.log"
+        env = floor3_env(os.environ, grpc_addr)
+        with log_path.open("ab") as log:
+            proc = subprocess.Popen(
+                [str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+        sim_pid = proc.pid
+        if not device_online(control, "vacuum-floor-3", 30):
+            raise SetupError("vacuum-floor-3 did not become ONLINE; see " + str(log_path))
+        probe_env_live = os.environ.copy()
+        probe_env_live["WSPROBE_URL"] = ws_url
+        print(f"wsprobe-diff: live {ws_url}", flush=True)
+        exit_code, stdout, stderr = run_probe([java, "-jar", str(jar)], probe_env_live, 45)
+        (directory / "live.stdout").write_bytes(stdout)
+        (directory / "live.stderr").write_bytes(stderr)
+        harness.write_json(directory / "result.json", {
+            "label": label,
+            "mode": "live",
+            "url": ws_url,
+            "exit": exit_code,
+            "device_id": "vacuum-floor-3",
+        })
+        if exit_code != 0:
+            print(f"wsprobe-diff: live exit {exit_code}", file=sys.stderr)
+            print(snippet(stderr), file=sys.stderr)
+            print(snippet(stdout), file=sys.stderr)
+            return 1
+        print(f"wsprobe-diff: {label} live ok")
+        return 0
+    finally:
+        if sim_pid:
+            harness.stop_pid(sim_pid)
+        if started:
+            frstack.down(label)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--live", action="store_true")
+    args = parser.parse_args(argv)
+    harness.require_label(args.label)
+    harness.terminate_on_signals()
+    try:
+        if args.live:
+            return live_mode(args.label)
+        return default_mode(args.label)
+    except SetupError as exc:
+        print(f"wsprobe-diff: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -26,7 +26,7 @@ Run these from the repository root. `java/scripts/mvn` is the Maven entry point.
 
 ## Labels, names, and ports
 
-A label matches `[a-z0-9][a-z0-9-]{0,62}`. Containers and networks are `frj-<label>` or `frj-<label>-*` and are removed on every exit path, including setup failures. Two labels can run at once when neither name is a prefix of the other (`p2-1-go` does not match `p2-1-stack`). Host binds use `127.0.0.1` and an ephemeral port. They do not use 8080, 8081, 8082, 8083, 9090, or 3001. Inside a container the service keeps its own port and publishes it as `127.0.0.1::port`.
+A label matches `[a-z0-9][a-z0-9-]{0,62}`. Containers and networks are `frj-<label>` or `frj-<label>-*` and are removed on every exit path, including setup failures. Two labels can run at once when neither name is a prefix of the other (`p2-1-go` does not match `p2-1-stack`). Cleanup for `p2-3` also removes everything of a concurrently running `p2-3-java`, so start every label with your package id and give side-by-side stacks sibling labels (`p2-3-go` and `p2-3-java`, never `p2-3` and `p2-3-java`). SIGTERM and SIGHUP stop `runtime-matrix`, `frstack` and `service-image-check` through the same cleanup path. Only SIGKILL skips it, and the next run with the same label removes the leftovers first. Host binds use `127.0.0.1` and an ephemeral port. They do not use 8080, 8081, 8082, 8083, 9090, or 3001. Inside a container the service keeps its own port and publishes it as `127.0.0.1::port`.
 
 Exit codes, unless a script documents otherwise: 0 the checked thing passed, 1 it failed, 2 the harness or Docker or the build failed. A Java launcher whose boot jar is missing exits 127. `runtime-matrix` treats that as a test failure (exit 1), not a setup error.
 
