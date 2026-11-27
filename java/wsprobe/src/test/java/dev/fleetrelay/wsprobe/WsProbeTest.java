@@ -18,6 +18,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 
@@ -328,9 +329,44 @@ class WsProbeTest {
         assertThat(full.aborted).isTrue();
         assertThat(queue.receiveText(Duration.ofSeconds(1))).isEqualTo("one");
         queue.onClose(full, 1001, "server close");
+        assertThat(full.closes).isEmpty();
         assertThatThrownBy(() -> queue.receiveText(Duration.ofMillis(200)))
                 .isInstanceOf(ProbeFailure.class)
                 .hasMessage("websocket: inbound queue full");
+    }
+
+    @Test
+    void serverCloseIsEchoedBeforeTheProbeObservesIt() {
+        StubSocket socket = new StubSocket();
+        socket.heldClose = new CompletableFuture<>();
+        JdkProbeIo io = new JdkProbeIo();
+        CompletionStage<?> gate = io.onClose(socket, 1001, "server close");
+        assertThat(gate).isNotNull();
+        assertThat(gate.toCompletableFuture().isDone()).isFalse();
+        assertThat(socket.closes).containsExactly("1001 server close");
+        assertThat(socket.aborted).isFalse();
+        assertThatThrownBy(() -> io.receiveText(Duration.ofMillis(40)))
+                .isInstanceOf(TimeoutException.class);
+        socket.heldClose.complete(socket);
+        assertThat(gate.toCompletableFuture().isDone()).isTrue();
+        assertThat(socket.aborted).isTrue();
+        assertThatThrownBy(() -> io.receiveText(Duration.ofSeconds(1)))
+                .isInstanceOf(PeerClose.class)
+                .hasMessage("received close frame: status = StatusGoingAway and reason = \"server close\"");
+    }
+
+    @Test
+    void oversizedMessageAttemptsClose1009AndStillFailsWhenSendCloseRejectsIt() {
+        StubSocket socket = new StubSocket();
+        socket.refuseStatus = 1009;
+        JdkProbeIo io = new JdkProbeIo();
+        io.onText(socket, "x".repeat(WsProbe.READ_LIMIT + 1), true);
+        assertThat(socket.closes).containsExactly("1009 " + JdkProbeIo.TOO_BIG_REASON);
+        assertThat(socket.aborted).isTrue();
+        assertThat(socket.requests).isZero();
+        assertThatThrownBy(() -> io.receiveText(Duration.ofMillis(200)))
+                .isInstanceOf(ProbeFailure.class)
+                .hasMessage("websocket: message too big");
     }
 
     private static String status(String id, String status) {
@@ -402,6 +438,9 @@ class WsProbeTest {
     private static final class StubSocket implements WebSocket {
         int requests;
         boolean aborted;
+        int refuseStatus;
+        CompletableFuture<WebSocket> heldClose;
+        final List<String> closes = new ArrayList<>();
 
         @Override
         public CompletableFuture<WebSocket> sendText(CharSequence data, boolean last) {
@@ -425,6 +464,13 @@ class WsProbeTest {
 
         @Override
         public CompletableFuture<WebSocket> sendClose(int statusCode, String reason) {
+            closes.add(statusCode + " " + reason);
+            if (statusCode == refuseStatus && refuseStatus != 0) {
+                return CompletableFuture.failedFuture(new IllegalArgumentException("statusCode"));
+            }
+            if (heldClose != null) {
+                return heldClose;
+            }
             return CompletableFuture.completedFuture(this);
         }
 

@@ -8,10 +8,13 @@ Usage:
 Default mode holds an exclusive flock on /tmp/frj-wsprobe-13000.lock and binds
 127.0.0.1:13000 only while that lock is held. Go's probe dials that address and
 no other. If the port is already taken, the script exits 2 with a clear message.
-It plays the success path and each failure branch in tests/e2e/wsprobe/main.go:
-an unexpected frame type, a server close, an error frame, and one 30s timeout.
-Client data frames, exit codes, and stdout are compared. stderr may differ only
-in the runtime error text listed in ALLOWED_STDERR.
+It plays every exit path of tests/e2e/wsprobe/main.go: success, an unexpected
+frame type, a server close, an error frame, one 30s timeout, the four payload
+mismatches, the follow-up filter, invalid JSON, an oversized message, and a
+dial rejected with HTTP 403. Client data frames and close frames, exit codes,
+and stdout are compared. stderr may differ only in the runtime error text
+listed in ALLOWED_STDERR. The one close-frame exception is the 1009 the JDK
+refuses, listed there too.
 
 The two clock values inside command.request (idempotency_key ws-e2e-<unixnano>
 and expires_at RFC3339Nano UTC) are substituted before the byte compare. Each
@@ -49,15 +52,43 @@ LOCK_PATH = "/tmp/frj-wsprobe-13000.lock"
 PORT = 13000
 ORIGIN = "http://localhost:3000"
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-SCENARIOS = ("success", "unexpected-type", "server-close", "error-frame", "timeout")
+SCENARIOS = (
+    "success",
+    "unexpected-type",
+    "server-close",
+    "error-frame",
+    "missing-lease",
+    "empty-lease",
+    "missing-command",
+    "empty-command",
+    "followup",
+    "invalid-json",
+    "too-big",
+    "dial-403",
+    "timeout",
+)
 EXPECTED_EXIT = {
     "success": 0,
     "unexpected-type": 2,
     "server-close": 2,
     "error-frame": 2,
+    "missing-lease": 2,
+    "empty-lease": 2,
+    "missing-command": 2,
+    "empty-command": 2,
+    "followup": 0,
+    "invalid-json": 2,
+    "too-big": 2,
+    "dial-403": 2,
     "timeout": 2,
 }
 # What stderr is allowed to do. Exit code and stdout are still exact.
+# Close frames are part of the byte compare (b"CLOSE:" + payload). JDK WebSocket.sendClose
+# rejects 1002, 1003, 1004, 1005, 1006, 1007, 1009, 1010, 1012, 1013, 1014, 1015, and
+# 1016-2999 (failed future, IllegalArgumentException, no frame). 1001 is legal and must
+# match, including the reason. too-big is the scenario that hits a refused code (1009).
+# An empty close is status 1005, which the JDK also refuses; Go would echo an empty
+# payload. No scenario sends an empty close.
 ALLOWED_STDERR = {
     "success": "both empty. A success path prints nothing on stderr.",
     "unexpected-type": (
@@ -70,7 +101,44 @@ ALLOWED_STDERR = {
     ),
     "server-close": (
         "Go's panic text wraps coder/websocket's close error. Java writes one line. "
-        "Both must contain 'received close frame'. The status formatting and the stack may differ."
+        "Both must contain 'received close frame'. The status formatting and the stack may differ. "
+        "The close payload itself is compared: both sides send 1001 reason 'server close'."
+    ),
+    "missing-lease": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'missing lease.changed response'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "empty-lease": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'empty lease id'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "missing-command": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'missing command.status response'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "empty-command": (
+        "Go writes a panic stack and Java writes one line. Both must contain "
+        "'empty command id'. The stack and the 'panic:' wrapper may differ."
+    ),
+    "followup": "both empty. The follow-up filter prints nothing on stderr and exits 0.",
+    "invalid-json": (
+        "Both must contain 'invalid character'. Go writes a panic stack around "
+        "encoding/json's 'invalid character \\'j\\' after top-level value'. Java writes that line. "
+        "The stack and the 'panic:' wrapper may differ."
+    ),
+    "too-big": (
+        "Both must contain 'message too big'. Go also appends ': read limited at 32769 bytes' "
+        "and a panic stack. They are not byte-compared. "
+        "Close frames: Go writes close 1009 reason 'read limited at 32769 bytes' "
+        "(payload 03 f1 plus that UTF-8). Java sends no close frame, because JDK "
+        "WebSocket.sendClose rejects 1009. That one close payload is the only allowed "
+        "frame difference. Data frames must still match. JDK sendClose also rejects 1005 "
+        "(empty close); no scenario sends one."
+    ),
+    "dial-403": (
+        "Both must contain 'failed to WebSocket dial', and neither side records a frame. "
+        "Go's text is 'expected handshake response status code 101 but got 403'. "
+        "Java's text names WebSocketHandshakeException. They are not byte-compared."
     ),
     "timeout": (
         "Both must contain 'context deadline exceeded'. Go writes a panic stack "
@@ -82,8 +150,16 @@ PHRASES = {
     "unexpected-type": b"missing authenticated response",
     "error-frame": b"missing snapshot response",
     "server-close": b"received close frame",
+    "missing-lease": b"missing lease.changed response",
+    "empty-lease": b"empty lease id",
+    "missing-command": b"missing command.status response",
+    "empty-command": b"empty command id",
+    "invalid-json": b"invalid character",
+    "too-big": b"message too big",
+    "dial-403": b"failed to WebSocket dial",
     "timeout": b"context deadline exceeded",
 }
+EMPTY_STDERR = ("success", "followup")
 
 AUTHENTICATED = b'{"device_id":"","payload":{"operator_id":"dev-operator","role":"operator"},"schema_version":1,"type":"authenticated"}'
 SNAPSHOT = b'{"device_id":"","payload":{"devices":[]},"schema_version":1,"type":"snapshot"}'
@@ -104,6 +180,30 @@ SKIP = b'{"device_id":"vacuum-floor-3","payload":{"note":"skip"},"schema_version
 SUCCEEDED = ACCEPTED.replace(b'"status":"ACCEPTED"', b'"status":"SUCCEEDED"', 1)
 WHOOPS = b'{"device_id":"","payload":{"devices":[]},"schema_version":1,"type":"whoops"}'
 ERROR = b'{"device_id":"","payload":{"message":"invalid development token"},"schema_version":1,"type":"error"}'
+EMPTY_LEASE = LEASE.replace(b'"lease_id":"lease-e2e-1"', b'"lease_id":""', 1)
+EMPTY_COMMAND = ACCEPTED.replace(b'"command_id":"cmd-e2e-1"', b'"command_id":""', 1)
+INVALID_JSON = b'{"type":"authenticated"} junk'
+TOO_BIG = AUTHENTICATED + b" " * (32769 - len(AUTHENTICATED))
+
+
+def command_status(command_id, status):
+    frame = ACCEPTED.replace(b'"command_id":"cmd-e2e-1"', b'"command_id":"' + command_id + b'"', 1)
+    return frame.replace(b'"status":"ACCEPTED"', b'"status":"' + status + b'"', 1)
+
+
+OTHER_SUCCEEDED = command_status(b"cmd-other", b"SUCCEEDED")
+DELIVERED = command_status(b"cmd-e2e-1", b"DELIVERED")
+CANCELLED = command_status(b"cmd-e2e-1", b"CANCELLED")
+FAILED_STATUS = command_status(b"cmd-e2e-1", b"FAILED")
+
+
+def close_marker(code, reason):
+    """Bytes the server sees in a close frame, prefixed so they sit in the frame list."""
+    return b"CLOSE:" + code.to_bytes(2, "big") + reason.encode("utf-8")
+
+
+# Go's too-big close. JDK sendClose rejects 1009, so Java's list omits this one entry.
+TOO_BIG_CLOSE = close_marker(1009, "read limited at 32769 bytes")
 
 # Go's RFC3339Nano: optional fraction, no trailing zero. idempotency_key is ws-e2e-<unix nano>.
 _IDEM = re.compile(rb'"idempotency_key":"ws-e2e-[0-9]+"')
@@ -163,6 +263,9 @@ def acquire_lock(path):
 def bind_listen(port):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        # TIME_WAIT from our own previous listener must not look like a foreign bind.
+        # On Linux SO_REUSEADDR does not override a live listener; SO_REUSEPORT would, and it is not set.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", port))
     except OSError as exc:
         sock.close()
@@ -190,14 +293,29 @@ def normalize_frames(frames):
 
 
 def stderr_problem(scenario, go_err, java_err):
-    if scenario == "success":
+    if scenario in EMPTY_STDERR:
         if go_err.strip() or java_err.strip():
-            return "success stderr must be empty"
+            return f"{scenario} stderr must be empty"
         return None
     phrase = PHRASES[scenario]
     if phrase not in go_err or phrase not in java_err:
         return f"both stderrs must contain {phrase.decode()}"
     return None
+
+
+def without_refused_close(frames):
+    return [frame for frame in frames if frame != TOO_BIG_CLOSE]
+
+
+def frames_problem(scenario, go_frames, java_frames):
+    go_norm = normalize_frames(go_frames)
+    java_norm = normalize_frames(java_frames)
+    if go_norm == java_norm:
+        return None
+    # JDK sendClose rejects 1009. Java may omit that one close; every other frame must match.
+    if scenario == "too-big" and TOO_BIG_CLOSE not in java_norm and without_refused_close(go_norm) == java_norm:
+        return None
+    return f"frames differ (go={len(go_frames)} java={len(java_frames)})"
 
 
 def problems(scenario, go, java):
@@ -213,10 +331,9 @@ def problems(scenario, go, java):
     if go.error or java.error:
         notes.append(f"server go={go.error!r} java={java.error!r}")
     try:
-        if normalize_frames(go.frames) != normalize_frames(java.frames):
-            notes.append(
-                f"frames differ (go={len(go.frames)} java={len(java.frames)})"
-            )
+        mismatch = frames_problem(scenario, go.frames, java.frames)
+        if mismatch:
+            notes.append(mismatch)
     except CompareError as exc:
         notes.append(str(exc))
     err = stderr_problem(scenario, go.stderr, java.stderr)
@@ -341,7 +458,7 @@ def read_frame(conn):
     return fin, opcode, payload
 
 
-def read_message(conn):
+def read_message(conn, frames=None):
     parts = []
     opcode = None
     while True:
@@ -352,6 +469,8 @@ def read_message(conn):
         if op == 0xA:
             continue
         if op == 0x8:
+            if frames is not None:
+                frames.append(b"CLOSE:" + payload)
             raise PeerClose(payload)
         if op == 0x0:
             if opcode is None:
@@ -376,6 +495,14 @@ def send_text(conn, payload):
 
 def send_close(conn, code, reason):
     send_frame(conn, 0x8, code.to_bytes(2, "big") + reason.encode("utf-8"))
+
+
+def client_send_close(conn, code, reason):
+    payload = code.to_bytes(2, "big") + reason.encode("utf-8")
+    mask = b"\x01\x02\x03\x04"
+    masked = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+    header = bytes([0x88, 0x80 | len(payload)]) + mask
+    conn.sendall(header + masked)
 
 
 def client_send_text(conn, payload):
@@ -424,57 +551,65 @@ def client_handshake(conn, path, origin):
         raise ProtocolError("Sec-WebSocket-Accept")
 
 
-def drain(conn, timeout):
+def drain(conn, timeout, frames):
     conn.settimeout(timeout)
     try:
         while True:
-            read_message(conn)
+            read_message(conn, frames)
     except (ConnectionClosed, PeerClose, socket.timeout, OSError):
         return
 
 
+def take(conn, frames):
+    frames.append(read_message(conn, frames))
+
+
+# Replies that each consume one client frame, then replies sent with no further client frame.
+SCRIPTED = {
+    "success": ((AUTHENTICATED, SNAPSHOT, LEASE, ACCEPTED), (SKIP, SUCCEEDED)),
+    "unexpected-type": ((WHOOPS,), ()),
+    "error-frame": ((AUTHENTICATED, ERROR), ()),
+    "missing-lease": ((AUTHENTICATED, SNAPSHOT, ERROR), ()),
+    "empty-lease": ((AUTHENTICATED, SNAPSHOT, EMPTY_LEASE), ()),
+    "missing-command": ((AUTHENTICATED, SNAPSHOT, LEASE, LEASE), ()),
+    "empty-command": ((AUTHENTICATED, SNAPSHOT, LEASE, EMPTY_COMMAND), ()),
+    "followup": (
+        (AUTHENTICATED, SNAPSHOT, LEASE, ACCEPTED),
+        (OTHER_SUCCEEDED, DELIVERED, ERROR, CANCELLED, FAILED_STATUS),
+    ),
+    "invalid-json": ((INVALID_JSON,), ()),
+    "too-big": ((TOO_BIG,), ()),
+}
+
+
 def play(conn, scenario):
-    """Read client data frames and write the scripted replies for one branch of main.go."""
-    messages = []
+    """Read client frames, including close payloads, and write one branch of main.go."""
+    frames = []
     if scenario == "timeout":
         conn.settimeout(45)
         try:
             while True:
-                messages.append(read_message(conn))
+                take(conn, frames)
         except (ConnectionClosed, PeerClose, socket.timeout, OSError):
-            return messages
+            return frames
     if scenario == "server-close":
         conn.settimeout(10)
-        messages.append(read_message(conn))
+        take(conn, frames)
         send_close(conn, 1001, "server close")
-        drain(conn, 5)
-        return messages
-    if scenario == "unexpected-type":
-        conn.settimeout(10)
-        messages.append(read_message(conn))
-        send_text(conn, WHOOPS)
-        drain(conn, 5)
-        return messages
-    if scenario == "error-frame":
-        conn.settimeout(10)
-        messages.append(read_message(conn))
-        send_text(conn, AUTHENTICATED)
-        messages.append(read_message(conn))
-        send_text(conn, ERROR)
-        drain(conn, 5)
-        return messages
-    if scenario == "success":
-        conn.settimeout(10)
-        for reply in (AUTHENTICATED, SNAPSHOT, LEASE):
-            messages.append(read_message(conn))
-            send_text(conn, reply)
-        messages.append(read_message(conn))
-        send_text(conn, ACCEPTED)
-        send_text(conn, SKIP)
-        send_text(conn, SUCCEEDED)
-        drain(conn, 5)
-        return messages
-    raise SetupError(f"unknown scenario {scenario}")
+        drain(conn, 5, frames)
+        return frames
+    scripted = SCRIPTED.get(scenario)
+    if scripted is None:
+        raise SetupError(f"unknown scenario {scenario}")
+    lead, followups = scripted
+    conn.settimeout(10)
+    for reply in lead:
+        take(conn, frames)
+        send_text(conn, reply)
+    for reply in followups:
+        send_text(conn, reply)
+    drain(conn, 5, frames)
+    return frames
 
 
 def probe_env():
@@ -507,6 +642,15 @@ def run_one(listener, scenario, argv, env, limit):
             conn, _ = listener.accept()
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             conn.settimeout(10)
+            if scenario == "dial-403":
+                head, _rest = read_headers(conn)
+                _request, headers = header_map(head)
+                box["origin"] = headers.get("origin", "")
+                box["frames"] = []
+                conn.sendall(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                return
             wrapped, origin = accept_handshake(conn)
             box["origin"] = origin
             box["frames"] = play(wrapped, scenario)

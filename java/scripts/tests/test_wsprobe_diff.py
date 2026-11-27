@@ -18,7 +18,30 @@ def _run(code, stdout=b"", stderr=b"", frames=None, origin=diff.ORIGIN, error=No
 
 class CompareTest(unittest.TestCase):
     def test_every_scenario_has_an_exit_and_an_allowed_stderr(self):
-        self.assertEqual(diff.SCENARIOS, ("success", "unexpected-type", "server-close", "error-frame", "timeout"))
+        self.assertEqual(
+            diff.SCENARIOS,
+            (
+                "success",
+                "unexpected-type",
+                "server-close",
+                "error-frame",
+                "missing-lease",
+                "empty-lease",
+                "missing-command",
+                "empty-command",
+                "followup",
+                "invalid-json",
+                "too-big",
+                "dial-403",
+                "timeout",
+            ),
+        )
+        self.assertEqual(set(diff.PHRASES), set(diff.SCENARIOS) - {"success", "followup"})
+        self.assertEqual(len(diff.TOO_BIG), 32769)
+        self.assertIn(b'"lease_id":""', diff.EMPTY_LEASE)
+        self.assertNotIn(b"lease-e2e-1", diff.EMPTY_LEASE)
+        self.assertIn(b'"command_id":""', diff.EMPTY_COMMAND)
+        self.assertEqual(diff.TOO_BIG_CLOSE, b"CLOSE:\x03\xf1read limited at 32769 bytes")
         for scenario in diff.SCENARIOS:
             self.assertIn(scenario, diff.EXPECTED_EXIT)
             self.assertIn(scenario, diff.ALLOWED_STDERR)
@@ -81,6 +104,53 @@ class CompareTest(unittest.TestCase):
         timeout_java.stdout = b""
         timeout_go.code = 0
         self.assertIn("exit", diff.problems("timeout", timeout_go, timeout_java))
+
+    def test_a_missing_close_echo_fails_the_compare(self):
+        auth = b'{"type":"authenticate"}'
+        echoed = diff.close_marker(1001, "server close")
+        go = _run(2, b"", b"panic: received close frame: status = StatusGoingAway\n", [auth, echoed])
+        java = _run(2, b"", b"received close frame: status = StatusGoingAway\n", [auth])
+        self.assertIn("frames differ", diff.problems("server-close", go, java))
+        java.frames = [auth, echoed]
+        self.assertIsNone(diff.problems("server-close", go, java))
+        java.frames = [auth, diff.close_marker(1001, "other")]
+        self.assertIn("frames differ", diff.problems("server-close", go, java))
+
+    def test_too_big_allows_only_the_jdk_refused_1009_close(self):
+        auth = b'{"type":"authenticate"}'
+        go = _run(
+            2,
+            b"",
+            b"panic: websocket: message too big: read limited at 32769 bytes\n",
+            [auth, diff.TOO_BIG_CLOSE],
+        )
+        java = _run(2, b"", b"websocket: message too big\n", [auth])
+        self.assertIsNone(diff.problems("too-big", go, java))
+        java.frames = [auth, diff.TOO_BIG_CLOSE]
+        self.assertIsNone(diff.problems("too-big", go, java))
+        java.frames = [auth, b"CLOSE:\x03\xe8"]
+        self.assertIn("frames differ", diff.problems("too-big", go, java))
+        java.frames = [auth]
+        java.stderr = b"reset\n"
+        self.assertIn("message too big", diff.problems("too-big", go, java))
+
+    def test_new_exit_paths_use_their_phrases(self):
+        auth = b'{"type":"authenticate"}'
+        cases = (
+            ("missing-lease", 2, b"panic: missing lease.changed response\n", b"missing lease.changed response\n"),
+            ("empty-lease", 2, b"panic: empty lease id\n", b"empty lease id\n"),
+            ("missing-command", 2, b"panic: missing command.status response\n", b"missing command.status response\n"),
+            ("empty-command", 2, b"panic: empty command id\n", b"empty command id\n"),
+            ("invalid-json", 2, b"panic: invalid character 'j' after top-level value\n", b"invalid character 'j' after top-level value\n"),
+            ("dial-403", 2, b"panic: failed to WebSocket dial: expected handshake response status code 101 but got 403\n", b'failed to WebSocket dial: Get "http://127.0.0.1:13000/ws": dial java.net.http.WebSocketHandshakeException\n'),
+        )
+        for scenario, code, go_err, java_err in cases:
+            frames = [] if scenario == "dial-403" else [auth]
+            self.assertIsNone(diff.problems(scenario, _run(code, b"line\n", go_err, frames), _run(code, b"line\n", java_err, frames)))
+        follow = _run(0, b"ws_terminal_status=FAILED\n", b"", [auth])
+        self.assertIsNone(diff.problems("followup", follow, _run(0, b"ws_terminal_status=FAILED\n", b"", [auth])))
+        noisy = _run(0, b"ws_terminal_status=FAILED\n", b"noise\n", [auth])
+        self.assertIn("followup stderr must be empty", diff.problems("followup", follow, noisy))
 
     def test_busy_port_message_names_the_lock(self):
         text = diff.port_busy_message(13000)
@@ -202,6 +272,22 @@ class ScriptedServerTest(unittest.TestCase):
         self.assertEqual(replies, [
             diff.AUTHENTICATED, diff.SNAPSHOT, diff.LEASE, diff.ACCEPTED, diff.SKIP, diff.SUCCEEDED,
         ])
+
+    def test_server_close_records_the_client_echo(self):
+        box, thread, client = self._client("server-close")
+        sent = b'{"n":1}'
+        try:
+            diff.client_handshake(client, "/ws", "http://localhost:3000")
+            diff.client_send_text(client, sent)
+            with self.assertRaises(diff.PeerClose):
+                diff.read_message(client)
+            diff.client_send_close(client, 1001, "server close")
+            client.close()
+            thread.join(5)
+        finally:
+            client.close()
+        self.assertNotIn("error", box, box.get("error"))
+        self.assertEqual(box["frames"], [sent, diff.close_marker(1001, "server close")])
 
 
 if __name__ == "__main__":

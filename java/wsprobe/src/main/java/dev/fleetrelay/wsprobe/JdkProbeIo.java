@@ -8,6 +8,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -15,9 +16,17 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * JDK {@link HttpClient} WebSocket. {@link #close()} aborts the socket and does not send a close frame,
- * matching {@code Conn.CloseNow}.
+ * matching {@code Conn.CloseNow}. A close the server already sent is echoed first: {@code coder/websocket}
+ * writes that frame before {@code Read} returns. The JDK client refuses some status codes, so those echoes
+ * are not written.
  */
 final class JdkProbeIo implements ProbeIo, WebSocket.Listener {
+
+    /** Matches {@code coder/websocket}'s close write timeout. The probe thread waits in {@code receiveText}. */
+    private static final long CLOSE_ECHO_TIMEOUT_SECONDS = 5;
+
+    /** {@code read limited at %d bytes} with the internal limit {@code defaultReadLimit+1}. */
+    static final String TOO_BIG_REASON = "read limited at 32769 bytes";
 
     /** Messages already accepted. A full queue fails the probe instead of dropping a later close. */
     static final int INBOUND_CAPACITY = 256;
@@ -194,14 +203,22 @@ final class JdkProbeIo implements ProbeIo, WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-        if (!offerItem(new PeerClose(closeLine(statusCode, reason)))) {
-            stop(webSocket);
+        if (stopped) {
+            return null;
         }
-        return null;
+        stopped = true;
+        String why = reason == null ? "" : reason;
+        // The returned stage stays incomplete until the echo has been written and the socket aborted.
+        // WebSocketImpl.processClose otherwise sends its own close (same code, empty reason) as soon as
+        // onClose returns, and that second frame would not match coder/websocket.
+        return echoClose(webSocket, statusCode, why, new PeerClose(closeLine(statusCode, why)));
     }
 
     @Override
     public void onError(WebSocket webSocket, Throwable error) {
+        if (stopped) {
+            return;
+        }
         if (!offerItem(error)) {
             stop(webSocket);
         }
@@ -243,8 +260,34 @@ final class JdkProbeIo implements ProbeIo, WebSocket.Listener {
 
     private void failTooBig(WebSocket webSocket) {
         stopped = true;
-        offerItem(new ProbeFailure("websocket: message too big"));
+        // 1009 is not legal for a JDK client sendClose. The failed future writes nothing; the difference
+        // is the too-big row next to ALLOWED_STDERR. A JDK that accepts the code writes the same payload Go does.
+        echoClose(webSocket, 1009, TOO_BIG_REASON, new ProbeFailure("websocket: message too big"));
+    }
+
+    /**
+     * Queue {@code item} only after {@code sendClose} finishes, so {@code WsProbe}'s {@code abort} cannot
+     * run first. The listener thread is not blocked. A refused status code completes the future with
+     * {@link IllegalArgumentException} and no frame is written.
+     */
+    private CompletionStage<?> echoClose(WebSocket webSocket, int statusCode, String reason, Object item) {
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        CompletableFuture<?> sent;
+        try {
+            sent = webSocket.sendClose(statusCode, reason);
+        } catch (RuntimeException refused) {
+            finishEcho(webSocket, item, gate);
+            return gate;
+        }
+        sent.orTimeout(CLOSE_ECHO_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .whenComplete((ok, err) -> finishEcho(webSocket, item, gate));
+        return gate;
+    }
+
+    private void finishEcho(WebSocket webSocket, Object item, CompletableFuture<Void> gate) {
+        offerItem(item);
         abortSocket(webSocket);
+        gate.complete(null);
     }
 
     private void stop(WebSocket webSocket) {
