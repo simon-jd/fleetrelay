@@ -11,6 +11,87 @@
 
   <artifactId>dispatcher</artifactId>
   <name>dispatcher</name>
-  <!-- Placeholder from phase 0.3; filled in phase 2. -->
-  <description>Outbox publisher, retry scanner and leader election.</description>
+  <description>Outbox publisher, retry scanner and leader election (port of cmd/dispatcher).</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-store</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-runtime</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-config</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-contract</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.lettuce</groupId>
+      <artifactId>lettuce-core</artifactId>
+    </dependency>
+    <!--
+      The lab image unpacks this classifier jar into /app/native. Lettuce's event loop loads it.
+      Both classifiers ship; Netty picks the running architecture.
+    -->
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-transport-native-epoll</artifactId>
+      <classifier>linux-x86_64</classifier>
+    </dependency>
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-transport-native-epoll</artifactId>
+      <classifier>linux-aarch_64</classifier>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-test-support</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <mainClass>dev.fleetrelay.dispatcher.DispatcherApplication</mainClass>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
 </project>

@@ -1,0 +1,23 @@
+// Generator for the dispatcher %.6f golden. check-go-goldens copies this file to
+// build/_metricsgen/main.go and runs: go run . <out-dir>
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Stderr.WriteString("usage: metricsgen <out-dir>\n")
+		os.Exit(2)
+	}
+	var b []byte
+	for _, v := range []float64{0, 1.0000005, 0.1234565, 2.0000025, 12.3456785, 0.0078125, 86400.1234565} {
+		b = fmt.Appendf(b, "%.6f\n", v)
+	}
+	if err := os.WriteFile(filepath.Join(os.Args[1], "metrics.txt"), b, 0o644); err != nil {
+		panic(err)
+	}
+}
