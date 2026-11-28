@@ -1,0 +1,141 @@
+// Go-side checker for the Java device-sim journal tests (JournalGoInteropTest, JournalLoadDifferentialTest).
+//
+// GoTool copies this file to main.go in a build directory beside an unmodified copy of cmd/device-sim/journal.go and
+// runs `go build` there, inside the repository module, so every accept/reject decision and every byte below comes
+// from the Go simulator's own code.
+//
+//	journalcheck open <path> <device>
+//	    openDeviceState(path, device). Exit 0 and write json.Marshal(snapshot) to stdout with no other bytes, or
+//	    write the error to stderr and exit 1.
+//	journalcheck verify <journal> <tsv>...
+//	    Opens <journal> for the fixture device. Exit 1 unless json.Marshal of the loaded snapshot is byte-equal to the
+//	    file, and every row of every tsv (base64 proto.Marshal of a Command, TAB, fingerprint), replayed at session
+//	    generation 7, is a cached ACK_RESULT_SUCCEEDED with fresh=false and err=nil, its commandFingerprint equals
+//	    column 2, and the effect count never changes.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	fleetrelayv1 "github.com/fleetrelay/fleetrelay/gen/fleetrelay/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// device in fpgen-main.go.txt.
+const fixtureDevice = "sim-<1>& x"
+
+func open(path, device string) int {
+	s, err := openDeviceState(path, device)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer s.Close()
+	b, err := json.Marshal(s.snapshot)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	os.Stdout.Write(b)
+	return 0
+}
+
+func verify(journal string, tsvs []string) int {
+	raw, err := os.ReadFile(journal)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	s, err := openDeviceState(journal, fixtureDevice)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "open:", err)
+		return 1
+	}
+	defer s.Close()
+	remarshal, err := json.Marshal(s.snapshot)
+	if err != nil || !bytes.Equal(remarshal, raw) {
+		fmt.Fprintf(os.Stderr, "re-marshal differs (err=%v)\njava: %s\ngo:   %s\n", err, raw, remarshal)
+		return 1
+	}
+	effects := s.snapshot.Effects
+	rows := 0
+	failed := false
+	for _, name := range tsvs {
+		f, err := os.Open(name)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<24)
+		for sc.Scan() {
+			if sc.Text() == "" {
+				continue
+			}
+			parts := strings.Split(sc.Text(), "\t")
+			if len(parts) != 2 {
+				fmt.Fprintf(os.Stderr, "bad row in %s: %q\n", name, sc.Text())
+				return 1
+			}
+			wire, err := base64.StdEncoding.DecodeString(parts[0])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			c := &fleetrelayv1.Command{}
+			if err := proto.Unmarshal(wire, c); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			c.SessionGeneration = 7
+			fp, fpErr := commandFingerprint(c)
+			ack, fresh, err := s.execute(context.Background(), fixtureDevice, 7, c, 0)
+			ok := err == nil && fpErr == nil && !fresh && ack.GetResult() == fleetrelayv1.AckResult_ACK_RESULT_SUCCEEDED &&
+				fp == parts[1] && s.snapshot.Effects == effects
+			fmt.Printf("replay %q result=%s detail=%q fresh=%v err=%v fingerprint_match=%v effects=%d ok=%v\n",
+				c.CommandId, ack.GetResult(), ack.GetDetail(), fresh, err, fp == parts[1], s.snapshot.Effects, ok)
+			if !ok {
+				failed = true
+			}
+			rows++
+		}
+		f.Close()
+		if err := sc.Err(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
+	fmt.Println("rows", rows, "effects", s.snapshot.Effects)
+	if failed || rows == 0 {
+		return 1
+	}
+	return 0
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: journalcheck open <path> <device> | verify <journal> <tsv>...")
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "open":
+		if len(os.Args) != 4 {
+			os.Exit(2)
+		}
+		os.Exit(open(os.Args[2], os.Args[3]))
+	case "verify":
+		if len(os.Args) < 4 {
+			os.Exit(2)
+		}
+		os.Exit(verify(os.Args[2], os.Args[3:]))
+	default:
+		os.Exit(2)
+	}
+}

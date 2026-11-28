@@ -1,0 +1,88 @@
+// Fixture generator for the Java device-sim cross-compatibility test. Lives under build/ (git-ignored, and
+// the leading underscore keeps it out of ./... patterns); journal.go next to it is an unmodified copy of
+// cmd/device-sim/journal.go, so the journal file it writes is produced by the Go simulator's own code.
+//
+//	go run ./build/_fpgen gen <outdir>                 writes journal.json and commands.tsv
+//	go run ./build/_fpgen verify <journal> <commands.tsv>  opens a (Java-written) journal and replays every command
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	fleetrelayv1 "github.com/fleetrelay/fleetrelay/gen/fleetrelay/v1"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+const device = "sim-<1>& x"
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func commands() []*fleetrelayv1.Command {
+	exp := timestamppb.New(time.Date(2099, 1, 1, 0, 0, 0, 123456789, time.UTC))
+	list := must(structpb.NewList([]any{1, "x", map[string]any{"k": math.Copysign(0, -1)}, []any{}, map[string]any{}}))
+	p2 := must(structpb.NewStruct(map[string]any{"b": true, "n": nil, "num": 1.5e300, "neg": -3, "": "empty key", "ｱ": 1, "\U0001F600": 2, "é": 3, "Z": 4, "a": 5}))
+	p2.Fields["list"] = structpb.NewListValue(list)
+	p5 := must(structpb.NewStruct(map[string]any{"deep": map[string]any{"deeper": map[string]any{"deepest": []any{nil, false, "\u0000<>&"}}}}))
+	p5.Fields["nan"] = structpb.NewNumberValue(math.NaN())
+	p5.Fields["inf"] = structpb.NewNumberValue(math.Inf(-1))
+	p5.Fields["unset"] = &structpb.Value{}
+	return []*fleetrelayv1.Command{
+		{CommandId: "cmd-1", IdempotencyKey: "idem-1", CommandType: "PAUSE_TASK", Payload: must(structpb.NewStruct(map[string]any{"task": "synthetic"})), DeviceSequence: 1, LeaseEpoch: 1, SessionGeneration: 1, ExpiresAt: exp},
+		{CommandId: "cmd-<html>&", IdempotencyKey: "idem-2", CommandType: "START_TASK", Payload: p2, DeviceSequence: 2, LeaseEpoch: 1, SessionGeneration: 1, ExpiresAt: exp},
+		{CommandId: "κόσμος ", CommandType: "RETURN_HOME", Payload: &structpb.Struct{}, DeviceSequence: 5, LeaseEpoch: 2, SessionGeneration: 1, ExpiresAt: timestamppb.New(time.Date(2098, 6, 1, 0, 0, 0, 0, time.UTC))},
+		{CommandId: "cmd\nctl\u0001", IdempotencyKey: "idem-4", CommandType: "QUERY_STATE", DeviceSequence: 1<<63 + 5, LeaseEpoch: 1<<63 + 1, SessionGeneration: 1, ExpiresAt: &timestamppb.Timestamp{Seconds: 253402300799, Nanos: 999999999}},
+		{CommandId: "zz-last", IdempotencyKey: "idem-5", CommandType: "CANCEL_TASK", Payload: p5, DeviceSequence: 1<<63 + 6, LeaseEpoch: 1<<63 + 1, SessionGeneration: 1, ExpiresAt: exp},
+	}
+}
+
+func main() {
+	ctx := context.Background()
+	switch os.Args[1] {
+	case "gen":
+		out := os.Args[2]
+		must(0, os.MkdirAll(out, 0o755))
+		s := must(openDeviceState(filepath.Join(out, "journal.json"), device))
+		defer s.Close()
+		tsv := must(os.Create(filepath.Join(out, "commands.tsv")))
+		defer tsv.Close()
+		for _, c := range commands() {
+			ack, fresh, err := s.execute(ctx, device, 1, c, 0)
+			if err != nil || !fresh || ack.Result != fleetrelayv1.AckResult_ACK_RESULT_SUCCEEDED {
+				panic(fmt.Sprint(ack, fresh, err))
+			}
+			fp := must(commandFingerprint(c))
+			fmt.Fprintf(tsv, "%s\t%s\n", base64.StdEncoding.EncodeToString(must(proto.Marshal(c))), fp)
+		}
+		fmt.Println("effects", s.snapshot.Effects)
+	case "verify":
+		s := must(openDeviceState(os.Args[2], device))
+		defer s.Close()
+		f := must(os.Open(os.Args[3]))
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			parts := strings.Split(sc.Text(), "\t")
+			c := &fleetrelayv1.Command{}
+			must(0, proto.Unmarshal(must(base64.StdEncoding.DecodeString(parts[0])), c))
+			c.SessionGeneration = 7
+			ack, fresh, err := s.execute(ctx, device, 7, c, 0)
+			fmt.Printf("replay %q result=%s detail=%q fresh=%v err=%v fingerprint_match=%v\n", c.CommandId, ack.GetResult(), ack.GetDetail(), fresh, err, must(commandFingerprint(c)) == parts[1])
+		}
+		fmt.Println("effects", s.snapshot.Effects)
+	}
+}
