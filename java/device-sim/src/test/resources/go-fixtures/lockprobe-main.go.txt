@@ -1,0 +1,68 @@
+// Go lock contender for OwnerLockInteropTest.
+//
+// GoTool copies this file to main.go in a build directory beside an unmodified copy of cmd/device-sim/journal.go and
+// runs `go build` there, inside the repository module.
+//
+//	lockprobe hold <lockfile>
+//	    os.OpenFile(lockfile, O_CREATE|O_RDWR, 0600) and syscall.Flock(LOCK_EX|LOCK_NB), exactly as
+//	    openDeviceState takes the owner lock. Prints "locked" once held and keeps it until stdin reaches EOF.
+//	    Exit 3 when the flock fails.
+//	lockprobe try <journal> <device>
+//	    openDeviceState(journal, device). Exit 0 only when the error contains "journal already owned:" (printed to
+//	    stdout). Exit 1 when the lock was acquired. Exit 4 for any other error.
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"syscall"
+)
+
+func hold(path string) int {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 3
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		fmt.Fprintln(os.Stderr, "flock:", err)
+		return 3
+	}
+	fmt.Println("locked")
+	io.Copy(io.Discard, os.Stdin)
+	return 0
+}
+
+func try(journal, device string) int {
+	s, err := openDeviceState(journal, device)
+	if err == nil {
+		s.Close()
+		fmt.Println("acquired")
+		return 1
+	}
+	fmt.Println(err.Error())
+	if strings.Contains(err.Error(), "journal already owned:") {
+		return 0
+	}
+	return 4
+}
+
+func main() {
+	if len(os.Args) < 3 {
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "hold":
+		os.Exit(hold(os.Args[2]))
+	case "try":
+		if len(os.Args) != 4 {
+			os.Exit(2)
+		}
+		os.Exit(try(os.Args[2], os.Args[3]))
+	default:
+		os.Exit(2)
+	}
+}
