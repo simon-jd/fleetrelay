@@ -13,7 +13,8 @@ import tools.jackson.databind.ValueSerializer;
 /**
  * Jackson (de)serializers for a {@code json.RawMessage} held as a Java {@link String}. The captured text is a slice of
  * the original input, then {@link GoJson#compact}: number spelling, escapes and duplicate keys are not re-parsed
- * through a tree.
+ * through a tree. A raw value whose input bytes are not well-formed UTF-8 is refused: Go keeps those bytes, and a
+ * Java string cannot.
  */
 public final class RawJson {
 
@@ -51,7 +52,14 @@ public final class RawJson {
             } else {
                 p.finishToken();
             }
-            return GoJson.compact(slice(start, p.currentLocation()));
+            TokenStreamLocation end = p.currentLocation();
+            if (GoInput.substitutedBetween(start, end)) {
+                // Go's json.RawMessage keeps ill-formed UTF-8 bytes as they are; a Java string cannot. Refuse the
+                // value rather than hold different bytes than Go (fail closed).
+                return (String) ctxt.reportInputMismatch(this,
+                        "json.RawMessage holds ill-formed UTF-8, which RawJson cannot keep byte for byte");
+            }
+            return GoJson.compact(slice(start, end));
         }
 
         /** JSON {@code null} is the four bytes {@code null}. A missing field is not this value. */

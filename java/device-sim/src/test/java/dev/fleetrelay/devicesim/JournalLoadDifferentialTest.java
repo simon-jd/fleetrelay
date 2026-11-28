@@ -480,13 +480,14 @@ class JournalLoadDifferentialTest {
                 () -> one.executed(obj("\uD83D\uDE00".repeat(12_501), ENTRY_A)).text().getBytes(UTF_8), null, true,
                 null));
 
-        // Lone-surrogate escapes (A6, optional pinned rows). Go substitutes U+FFFD; Java refuses the file. Jackson
-        // refuses an unpaired surrogate in a name by itself; in a string value it decodes one, which the codec refuses.
-        r.add(failClosed("lone low-surrogate escape in an id",
+        // Lone-surrogate escapes: parity rows since P2-11 (amendments B1-B3), which closed the A6 deviation. The core
+        // gate rewrites each unpaired escape to U+FFFD before Jackson sees it, as Go's unquote does, in names and
+        // values; both runtimes accept and json.Marshal writes the raw U+FFFD.
+        r.add(acceptLoneSurrogate("lone low-surrogate escape in an id",
                 () -> one.executed(obj("cmd" + u("dc00"), ENTRY_A)).text()));
-        r.add(failClosed("lone high-surrogate escape in detail",
+        r.add(acceptLoneSurrogate("lone high-surrogate escape in detail",
                 () -> one.executed(obj("cmd-a", entry("1", q("x" + u("d800") + "y"), q(FP_A), "5", "3"))).text()));
-        r.add(failClosed("reversed surrogate escapes in detail",
+        r.add(acceptLoneSurrogate("reversed surrogate escapes in detail",
                 () -> one.executed(obj("cmd-a", entry("1", q(u("de00") + u("d83d")), q(FP_A), "5", "3"))).text()));
         r.add(rejectEarlier("lone high-surrogate escape at the end of device_id",
                 one.device(q(DEVICE + u("d800"))).text()));
@@ -537,8 +538,52 @@ class JournalLoadDifferentialTest {
                 null, true, U_FFFD);
     }
 
-    private static Row failClosed(String name, Supplier<String> content) {
-        return new Row(name, DEVICE, Expect.FAIL_CLOSED, () -> content.get().getBytes(UTF_8), null, true, U_FFFD);
+    /**
+     * Both accept (P2-11 amendment B3). The input bytes are {@code content}; the canonical {@code json.Marshal} text is
+     * the same text with each unpaired surrogate escape replaced by raw U+FFFD.
+     */
+    private static Row acceptLoneSurrogate(String name, Supplier<String> content) {
+        return new Row(name, DEVICE, Expect.ACCEPT, () -> content.get().getBytes(UTF_8),
+                () -> replaceUnpairedSurrogateEscapes(content.get()), false, null);
+    }
+
+    /**
+     * Go's {@code unquote} for surrogate escapes: a high surrogate escape followed directly by a low one is kept as a
+     * pair; every other surrogate escape becomes U+FFFD. Other escapes and characters are copied.
+     */
+    private static String replaceUnpairedSurrogateEscapes(String json) {
+        StringBuilder out = new StringBuilder(json.length());
+        int i = 0;
+        while (i < json.length()) {
+            char c = json.charAt(i);
+            if (c != '\\') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (json.charAt(i + 1) != 'u') {
+                out.append(json, i, i + 2);
+                i += 2;
+                continue;
+            }
+            int cp = Integer.parseInt(json.substring(i + 2, i + 6), 16);
+            boolean high = cp >= 0xD800 && cp <= 0xDBFF;
+            if (high && json.startsWith("\\" + "u", i + 6)) {
+                int low = Integer.parseInt(json.substring(i + 8, i + 12), 16);
+                if (low >= 0xDC00 && low <= 0xDFFF) {
+                    out.append(json, i, i + 12);
+                    i += 12;
+                    continue;
+                }
+            }
+            if (cp >= 0xD800 && cp <= 0xDFFF) {
+                out.append((char) 0xFFFD);
+            } else {
+                out.append(json, i, i + 6);
+            }
+            i += 6;
+        }
+        return out.toString();
     }
 
     private static Supplier<byte[]> bytesOf(Supplier<?> content) {

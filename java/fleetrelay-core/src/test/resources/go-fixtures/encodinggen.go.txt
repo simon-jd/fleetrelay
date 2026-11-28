@@ -1,0 +1,465 @@
+// Generator for the P2-11 byte-encoding goldens. check-go-goldens copies this file to
+// build/_encodinggen/main.go (a directory Go's ./... walk skips) and runs: go run . <out-dir>
+// The committed encoding-gate.json next to this file must match that output byte for byte.
+//
+// Every row is a byte sequence decoded by Go's encoding/json in the three ways the Java readers model:
+//
+//	unmarshal  json.Unmarshal                                         (GoJson.mapper / GoJson.read)
+//	rest       json.NewDecoder + DisallowUnknownFields, one Decode    (GoJson.restReader, control-api)
+//	journal    LimitReader(16 MiB) Decoder + DisallowUnknownFields,
+//	           then a second Decode that must return io.EOF           (GoJson.strictReader, device-sim)
+//
+// A row decodes into one Go type (target). The table records whether Go accepts, Go's error text and
+// kind, and on success json.Marshal of the decoded value, which the Java test compares with GoJson.write.
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+const journalLimit = 16 << 20
+
+// probe mirrors EncodingProbe in GoEncodingGateTest: field order, names and Go types.
+type probe struct {
+	S   string            `json:"s"`
+	N   int64             `json:"n"`
+	L   []string          `json:"l"`
+	M   map[string]string `json:"m"`
+	Raw json.RawMessage   `json:"raw"`
+}
+
+type result struct {
+	OK        bool   `json:"ok"`
+	Value     string `json:"value,omitempty"`
+	ValueHex  string `json:"valueHex,omitempty"`
+	Error     string `json:"error,omitempty"`
+	ErrorKind string `json:"errorKind,omitempty"`
+}
+
+type row struct {
+	Name     string `json:"name"`
+	Group    string `json:"group"`
+	Target   string `json:"target"`
+	InputHex string `json:"inputHex,omitempty"`
+	Spec     string `json:"spec,omitempty"`
+	// Lone marks rows whose input holds a \u escape of an unpaired UTF-16 surrogate.
+	Lone      bool   `json:"lone"`
+	Unmarshal result `json:"unmarshal"`
+	Rest      result `json:"rest"`
+	Journal   result `json:"journal"`
+}
+
+type singleByte struct {
+	Byte      int    `json:"byte"`
+	Unmarshal string `json:"unmarshal"`
+}
+
+type doc struct {
+	JournalLimit int          `json:"journalLimit"`
+	Rows         []row        `json:"rows"`
+	SingleBytes  []singleByte `json:"singleBytes"`
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Stderr.WriteString("usage: encodinggen <out-dir>\n")
+		os.Exit(2)
+	}
+	b, err := json.MarshalIndent(doc{JournalLimit: journalLimit, Rows: rows(), SingleBytes: singleBytes()}, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+	b = append(b, '\n')
+	if err := os.WriteFile(os.Args[1]+"/encoding-gate.json", b, 0o644); err != nil {
+		panic(err)
+	}
+}
+
+func cat(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+func s(text string) []byte { return []byte(text) }
+
+func raw(v ...int) []byte {
+	b := make([]byte, len(v))
+	for i, x := range v {
+		b[i] = byte(x)
+	}
+	return b
+}
+
+var bom = raw(0xEF, 0xBB, 0xBF)
+
+// bs is one backslash. u returns the six-byte JSON escape backslash, 'u', hex. Spelled out so the source holds
+// no escape sequence that an editor could turn into the character itself.
+var bs = string(rune(92))
+
+func u(hex4 string) string { return bs + "u" + hex4 }
+
+func utf16le(text string, withBOM bool) []byte {
+	var out []byte
+	if withBOM {
+		out = append(out, 0xFF, 0xFE)
+	}
+	for _, u := range utf16.Encode([]rune(text)) {
+		out = append(out, byte(u), byte(u>>8))
+	}
+	return out
+}
+
+func utf16be(text string, withBOM bool) []byte {
+	var out []byte
+	if withBOM {
+		out = append(out, 0xFE, 0xFF)
+	}
+	for _, u := range utf16.Encode([]rune(text)) {
+		out = append(out, byte(u>>8), byte(u))
+	}
+	return out
+}
+
+func utf32le(text string, withBOM bool) []byte {
+	var out []byte
+	if withBOM {
+		out = append(out, 0xFF, 0xFE, 0x00, 0x00)
+	}
+	for _, r := range text {
+		out = append(out, byte(r), byte(r>>8), byte(r>>16), byte(r>>24))
+	}
+	return out
+}
+
+func utf32be(text string, withBOM bool) []byte {
+	var out []byte
+	if withBOM {
+		out = append(out, 0x00, 0x00, 0xFE, 0xFF)
+	}
+	for _, r := range text {
+		out = append(out, byte(r>>24), byte(r>>16), byte(r>>8), byte(r))
+	}
+	return out
+}
+
+// str wraps bytes as the value of "s" in a probe object.
+func str(content []byte) []byte { return cat(s(`{"s":"`), content, s(`"}`)) }
+
+// padTo returns {} followed by spaces so that, with suffix appended, the document is n bytes long.
+func padTo(n int, suffix []byte) []byte {
+	b := make([]byte, n-len(suffix))
+	b[0] = '{'
+	b[1] = '}'
+	for i := 2; i < len(b); i++ {
+		b[i] = ' '
+	}
+	return append(b, suffix...)
+}
+
+func rows() []row {
+	var out []row
+	add := func(group, name, target string, in []byte) {
+		out = append(out, decode(group, name, target, in, ""))
+	}
+	obj := s(`{"s":"a"}`)
+
+	// UTF-8 byte-order mark.
+	add("bom", "bom-object", "probe", cat(bom, obj))
+	add("bom", "bom-array", "strings", cat(bom, s(`["a"]`)))
+	add("bom", "bom-string", "string", cat(bom, s(`"a"`)))
+	add("bom", "bom-number", "int", cat(bom, s(`1`)))
+	add("bom", "bom-null", "probe", cat(bom, s(`null`)))
+	add("bom", "space-then-bom", "probe", cat(s(" "), bom, obj))
+	add("bom", "bom-in-string", "probe", str(cat(bom, s("a"))))
+	add("bom", "bom-escaped", "probe", s(`{"s":"`+u("feff")+`"}`))
+	add("bom", "bom-after-object", "probe", cat(obj, bom))
+	add("bom", "bom-after-number", "int", cat(s("7"), bom))
+	add("bom", "bom-between-tokens", "probe", cat(s(`{"s":`), bom, s(`"a"}`)))
+	add("bom", "double-bom", "probe", cat(bom, bom, obj))
+
+	// UTF-16 and UTF-32, with and without a byte-order mark.
+	add("utf16", "utf16le-object", "probe", utf16le(`{"s":"a"}`, false))
+	add("utf16", "utf16be-object", "probe", utf16be(`{"s":"a"}`, false))
+	add("utf16", "utf16le-bom-object", "probe", utf16le(`{"s":"a"}`, true))
+	add("utf16", "utf16be-bom-object", "probe", utf16be(`{"s":"a"}`, true))
+	add("utf16", "utf16le-array", "strings", utf16le(`["a"]`, false))
+	add("utf16", "utf16be-array", "strings", utf16be(`["a"]`, false))
+	add("utf16", "utf16le-string", "string", utf16le(`"a"`, false))
+	add("utf16", "utf16be-string", "string", utf16be(`"a"`, false))
+	add("utf16", "utf16le-number", "int", utf16le(`1`, false))
+	add("utf16", "utf16le-number-2-digits", "int", utf16le(`12`, false))
+	add("utf16", "utf16be-number", "int", utf16be(`1`, false))
+	add("utf16", "utf16le-bom-number", "int", utf16le(`1`, true))
+	add("utf16", "utf16le-null", "probe", utf16le(`null`, false))
+	add("utf16", "utf16le-non-ascii", "probe", utf16le(`{"s":"é"}`, false))
+	add("utf32", "utf32le-object", "probe", utf32le(`{"s":"a"}`, false))
+	add("utf32", "utf32be-object", "probe", utf32be(`{"s":"a"}`, false))
+	add("utf32", "utf32le-bom-object", "probe", utf32le(`{"s":"a"}`, true))
+	add("utf32", "utf32be-bom-object", "probe", utf32be(`{"s":"a"}`, true))
+	add("utf32", "utf32le-number", "int", utf32le(`1`, false))
+	add("utf32", "utf32be-number", "int", utf32be(`1`, false))
+	add("utf32", "utf32le-array", "strings", utf32le(`["a"]`, false))
+
+	// Ill-formed UTF-8 inside strings: Go replaces each byte that does not start a valid sequence with U+FFFD.
+	add("utf8-in-string", "str-ff", "probe", str(raw('a', 0xFF, 'b')))
+	add("utf8-in-string", "str-fe", "probe", str(raw(0xFE)))
+	add("utf8-in-string", "str-f5", "probe", str(raw(0xF5, 0x80, 0x80, 0x80)))
+	add("utf8-in-string", "str-stray-continuation", "probe", str(raw('a', 0x80, 'b')))
+	add("utf8-in-string", "str-two-continuations", "probe", str(raw(0x80, 0xBF)))
+	add("utf8-in-string", "str-truncated-2", "probe", str(raw(0xC3)))
+	add("utf8-in-string", "str-truncated-3", "probe", str(raw(0xE2, 0x82)))
+	add("utf8-in-string", "str-truncated-4", "probe", str(raw(0xF0, 0x9F, 0x98)))
+	add("utf8-in-string", "str-truncated-then-ascii", "probe", str(raw(0xE2, 0x82, 'x')))
+	add("utf8-in-string", "str-surrogate-d800", "probe", str(raw(0xED, 0xA0, 0x80)))
+	add("utf8-in-string", "str-surrogate-dfff", "probe", str(raw(0xED, 0xBF, 0xBF)))
+	add("utf8-in-string", "str-surrogate-pair-cesu", "probe", str(raw(0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80)))
+	add("utf8-in-string", "str-above-10ffff", "probe", str(raw(0xF4, 0x90, 0x80, 0x80)))
+	add("utf8-in-string", "str-max-10ffff", "probe", str(raw(0xF4, 0x8F, 0xBF, 0xBF)))
+	add("utf8-in-string", "str-fffd-itself", "probe", str(raw(0xEF, 0xBF, 0xBD)))
+	add("utf8-in-string", "str-valid-mix", "probe", str(s("é€😀"+string(rune(0x2028))+"<&>")))
+	add("utf8-in-string", "str-invalid-in-array", "strings", cat(s(`["`), raw(0xFF), s(`","b`), raw(0xC0, 0xAF), s(`"]`)))
+	add("utf8-in-string", "str-invalid-scalar", "string", cat(s(`"`), raw(0xFF, 'x', 0x80), s(`"`)))
+	add("utf8-in-string", "str-invalid-after-escape", "probe", str(cat(s(bs+"n"), raw(0xFF), s(u("0041")))))
+	// A json.RawMessage keeps the raw bytes, so Go's value is ill-formed UTF-8 here (valueHex).
+	add("utf8-in-string", "raw-invalid-string", "probe", cat(s(`{"raw":"a`), raw(0xFF), s(`b"}`)))
+	add("utf8-in-string", "raw-invalid-object", "probe", cat(s(`{"raw":{"k`), raw(0xC0, 0xB2), s(`":"`), raw(0xED, 0xA0, 0x80), s(`"}}`)))
+	add("utf8-in-key", "key-ff-map", "map", cat(s(`{"m`), raw(0xFF), s(`":"v"}`)))
+	add("utf8-in-key", "key-overlong-map", "map", cat(s(`{"`), raw(0xC1, 0xB3), s(`":"v"}`)))
+	add("utf8-in-key", "key-overlong-s-probe", "probe", cat(s(`{"`), raw(0xC1, 0xB3), s(`":"v"}`)))
+	add("utf8-in-key", "key-ff-probe", "probe", cat(s(`{"s`), raw(0xFF), s(`":"v"}`)))
+	add("utf8-in-key", "key-invalid-nested-map", "probe", cat(s(`{"m":{"k`), raw(0xE2, 0x82), s(`":"v`), raw(0x80), s(`"}}`)))
+
+	// Overlong encodings.
+	add("overlong", "overlong-2-in-string", "probe", str(raw('v', '-', 0xC0, 0xB2)))
+	add("overlong", "overlong-2-c1", "probe", str(raw(0xC1, 0xA1)))
+	add("overlong", "overlong-3-in-string", "probe", str(raw(0xE0, 0x80, 0xB2)))
+	add("overlong", "overlong-4-in-string", "probe", str(raw(0xF0, 0x80, 0x80, 0xB2)))
+	add("overlong", "overlong-nul-c080", "probe", str(raw('a', 0xC0, 0x80, 'b')))
+	add("overlong", "overlong-quote-c0a2", "probe", str(raw(0xC0, 0xA2)))
+	add("overlong", "overlong-backslash-c19c", "probe", str(raw(0xC1, 0x9C)))
+	add("overlong", "overlong-slash-e080af", "probe", str(raw(0xE0, 0x80, 0xAF)))
+	add("overlong", "overlong-brace-outside", "probe", raw(0xC1, 0xBB, 0xC1, 0xBD))
+	add("overlong", "overlong-quote-outside", "string", raw(0xC0, 0xA2, 'a', 0xC0, 0xA2))
+	add("overlong", "overlong-space-outside", "probe", cat(raw(0xC0, 0xA0), obj))
+
+	// Ill-formed UTF-8 outside strings.
+	add("utf8-outside", "outside-ff-before", "probe", cat(raw(0xFF), obj))
+	add("utf8-outside", "outside-ff-between", "probe", cat(s(`{"s":"a",`), raw(0xFF), s(`"n":1}`)))
+	add("utf8-outside", "outside-80-before-colon", "probe", cat(s(`{"s"`), raw(0x80), s(`:"a"}`)))
+	add("utf8-outside", "outside-ff-after-object", "probe", cat(obj, raw(0xFF)))
+	add("utf8-outside", "outside-ff-after-space", "probe", cat(obj, s(" "), raw(0xFF)))
+	add("utf8-outside", "outside-ff-after-number", "int", cat(s("1"), raw(0xFF)))
+	add("utf8-outside", "outside-ff-after-string", "string", cat(s(`"a"`), raw(0xFF)))
+	add("utf8-outside", "outside-c3a9-before", "probe", cat(s("é"), obj))
+	add("utf8-outside", "outside-c3a9-after", "probe", cat(obj, s("é")))
+	add("utf8-outside", "outside-nbsp-before", "probe", cat(raw(0xC2, 0xA0), obj))
+	add("utf8-outside", "outside-u2028-before", "probe", cat(s(string(rune(0x2028))), obj))
+	add("utf8-outside", "outside-in-array", "strings", cat(s(`["a",`), raw(0xFF), s(`]`)))
+
+	// Escaped lone surrogates: Go's unquote turns an unpaired \u surrogate into U+FFFD; a valid pair decodes.
+	lone := func(name, target string, in []byte) {
+		r := decode("lone-surrogate", name, target, in, "")
+		r.Lone = true
+		out = append(out, r)
+	}
+	lone("esc-d800", "probe", s(`{"s":"`+u("d800")+`"}`))
+	lone("esc-dfff", "probe", s(`{"s":"`+u("dfff")+`"}`))
+	lone("esc-dbff-upper", "probe", s(`{"s":"x`+u("DBFF")+`y"}`))
+	lone("esc-dc00-first", "probe", s(`{"s":"`+u("dc00")+u("d800")+`"}`))
+	lone("esc-reversed-pair", "probe", s(`{"s":"`+u("de00")+u("d83d")+`"}`))
+	lone("esc-high-high-low", "probe", s(`{"s":"`+u("d800")+u("d800")+u("dc00")+`"}`))
+	lone("esc-high-then-ascii", "probe", s(`{"s":"`+u("d800")+`A"}`))
+	lone("esc-high-then-escaped-ascii", "probe", s(`{"s":"`+u("d800")+u("0041")+`"}`))
+	lone("esc-high-then-raw-emoji", "probe", cat(s(`{"s":"`+u("d83d")), raw(0xF0, 0x9F, 0x98, 0x80), s(`"}`)))
+	lone("esc-high-then-raw-surrogate", "probe", cat(s(`{"s":"`+u("d800")), raw(0xED, 0xB0, 0x80), s(`"}`)))
+	lone("esc-high-then-escaped-newline", "probe", s(`{"s":"`+u("d800")+bs+`n"}`))
+	lone("esc-high-at-end-then-pair", "probe", s(`{"s":"`+u("d800")+`","l":["`+u("d83d")+u("de00")+`"]}`))
+	lone("esc-in-array", "strings", s(`["`+u("d800")+`","`+u("dfff")+`"]`))
+	lone("esc-scalar", "string", s(`"`+u("dfff")+`"`))
+	lone("esc-key-map", "map", s(`{"`+u("d800")+`":"v"}`))
+	lone("esc-key-probe", "probe", s(`{"`+u("d800")+`":"v"}`))
+	lone("esc-key-pair-and-lone-map", "map", s(`{"`+u("d83d")+u("de00")+u("dc00")+`":"v"}`))
+	lone("esc-key-fold-s", "probe", s(`{"`+u("d800")+`s":"v"}`))
+	lone("esc-raw-keeps-text", "probe", s(`{"raw":"`+u("d800")+u("0041")+`"}`))
+	lone("esc-raw-object-keeps-text", "probe", s(`{"raw":{"`+u("dfff")+`":"`+u("d800")+`"}}`))
+	add("lone-surrogate", "esc-valid-pair", "probe", s(`{"s":"`+u("d83d")+u("de00")+`"}`))
+	add("lone-surrogate", "esc-valid-pair-upper", "probe", s(`{"s":"`+u("D83D")+u("DE00")+`"}`))
+	add("lone-surrogate", "esc-backslash-u-text", "probe", s(`{"s":"`+bs+u("d800")+`"}`))
+	add("lone-surrogate", "esc-escaped-backslash-then-pair", "probe", s(`{"s":"`+bs+bs+u("d83d")+u("de00")+`"}`))
+	add("lone-surrogate", "esc-fffd", "probe", s(`{"s":"`+u("fffd")+`"}`))
+	add("lone-surrogate", "esc-key-pair-map", "map", s(`{"`+u("d83d")+u("de00")+`":"v"}`))
+
+	// Raw NUL (0x00).
+	add("nul", "nul-in-string", "probe", str(raw('a', 0x00, 'b')))
+	add("nul", "nul-before", "probe", cat(raw(0x00), obj))
+	add("nul", "nul-between", "probe", cat(s(`{"s":"a",`), raw(0x00), s(`"n":1}`)))
+	add("nul", "nul-after-object", "probe", cat(obj, raw(0x00)))
+	add("nul", "nul-after-space", "probe", cat(obj, s(" \n"), raw(0x00)))
+	add("nul", "nul-after-number", "int", cat(s("5"), raw(0x00)))
+	add("nul", "nul-only", "probe", raw(0x00))
+	add("nul", "nul-escaped", "probe", s(`{"s":"a`+u("0000")+`b"}`))
+	add("nul", "nul-in-key", "map", cat(s(`{"k`), raw(0x00), s(`":"v"}`)))
+
+	// Whitespace: Go accepts exactly SP, HT, LF and CR around a value.
+	add("whitespace", "ws-leading", "probe", cat(s(" \t\r\n"), obj))
+	add("whitespace", "ws-trailing", "probe", cat(obj, s(" \t\r\n")))
+	add("whitespace", "ws-both-number", "int", s(" \n 42 \r\n"))
+	add("whitespace", "ws-both-string", "string", s("\t\"a\"\t"))
+	add("whitespace", "ws-inside", "probe", s("{ \"s\" :\t\"a\" ,\r\n\"l\" : [ \"x\" , \"y\" ] }"))
+	add("whitespace", "ws-only", "probe", s(" \t\r\n"))
+	add("whitespace", "empty", "probe", s(""))
+	add("whitespace", "ws-vt-before", "probe", cat(raw(0x0B), obj))
+	add("whitespace", "ws-ff-before", "probe", cat(raw(0x0C), obj))
+	add("whitespace", "ws-vt-after", "probe", cat(obj, raw(0x0B)))
+	add("whitespace", "ws-nbsp-after", "probe", cat(obj, raw(0xC2, 0xA0)))
+	add("whitespace", "ws-u0085-before", "probe", cat(raw(0xC2, 0x85), obj))
+	add("whitespace", "ws-ideographic-after", "probe", cat(obj, s(string(rune(0x3000)))))
+	add("whitespace", "ws-raw-tab-in-string", "probe", str(s("a\tb")))
+	add("whitespace", "ws-raw-newline-in-string", "probe", str(s("a\nb")))
+
+	// Decoder edges: Go's Decoder stops at the end of the first value and never reads what follows.
+	add("decoder", "number-then-letter", "int", s("12x"))
+	add("decoder", "string-then-letter", "string", s(`"a"x`))
+	add("decoder", "object-then-object", "probe", s(`{"s":"a"}{"s":"b"}`))
+	add("decoder", "object-then-garbage", "probe", s(`{"s":"a"} ]`))
+	add("decoder", "number-then-dot-eof", "int", s("12."))
+	add("decoder", "truncated-object", "probe", s(`{"s":"a"`))
+	add("decoder", "truncated-literal", "probe", s(`nul`))
+	add("decoder", "null-then-letter", "probe", s(`nullx`))
+	add("decoder", "valid-full", "probe", s(`{"s":"a","n":-3,"l":["x"],"m":{"k":"v"},"raw":{ "a" : [1, 2.50] }}`))
+	add("decoder", "unknown-field-then-garbage", "probe", cat(s(`{"zzz":1}`), raw(0xFF)))
+
+	// The journal reads through io.LimitReader(16 MiB): bytes after the cap are never seen.
+	for _, c := range []struct {
+		name   string
+		inside bool
+		suffix []byte
+	}{
+		{"after-cap-ff", false, raw(0xFF)},
+		{"after-cap-nul", false, raw(0x00)},
+		{"after-cap-bom", false, bom},
+		{"after-cap-utf16le-object", false, utf16le(`{}`, false)},
+		{"inside-cap-ff", true, raw(0xFF)},
+		{"inside-cap-nul", true, raw(0x00)},
+		{"inside-cap-bom", true, bom},
+	} {
+		var in []byte
+		var spec string
+		if c.inside {
+			in = padTo(journalLimit, c.suffix)
+			spec = "inside-cap:" + hex.EncodeToString(c.suffix)
+		} else {
+			in = append(padTo(journalLimit, nil), c.suffix...)
+			spec = "after-cap:" + hex.EncodeToString(c.suffix)
+		}
+		out = append(out, decode("cap", c.name, "probe", in, spec))
+	}
+	return out
+}
+
+// singleBytes records json.Unmarshal's error for each one-byte document. Its text quotes the byte with Go's
+// quoteChar, which the Java gate reproduces. An empty string means the byte alone is accepted.
+func singleBytes() []singleByte {
+	out := make([]singleByte, 0, 256)
+	for b := 0; b < 256; b++ {
+		var v json.RawMessage
+		err := json.Unmarshal([]byte{byte(b)}, &v)
+		text := ""
+		if err != nil {
+			text = err.Error()
+		}
+		out = append(out, singleByte{Byte: b, Unmarshal: text})
+	}
+	return out
+}
+
+func target(name string) any {
+	switch name {
+	case "probe":
+		return new(probe)
+	case "strings":
+		return new([]string)
+	case "string":
+		return new(string)
+	case "int":
+		return new(int64)
+	case "map":
+		return new(map[string]string)
+	}
+	panic("unknown target " + name)
+}
+
+func decode(group, name, tgt string, in []byte, spec string) row {
+	r := row{Name: name, Group: group, Target: tgt, Spec: spec}
+	if spec == "" {
+		r.InputHex = hex.EncodeToString(in)
+	}
+	r.Unmarshal = run(tgt, func(v any) error { return json.Unmarshal(in, v) })
+	r.Rest = run(tgt, func(v any) error {
+		dec := json.NewDecoder(bytes.NewReader(in))
+		dec.DisallowUnknownFields()
+		return dec.Decode(v)
+	})
+	r.Journal = run(tgt, func(v any) error { return journalDecode(in, v) })
+	return r
+}
+
+func run(tgt string, fn func(any) error) result {
+	v := target(tgt)
+	if err := fn(v); err != nil {
+		return result{Error: err.Error(), ErrorKind: kind(err)}
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	if utf8.Valid(b) {
+		return result{OK: true, Value: string(b)}
+	}
+	// Only a json.RawMessage keeps ill-formed bytes; json.Marshal coerces every string to valid UTF-8.
+	return result{OK: true, ValueHex: hex.EncodeToString(b)}
+}
+
+func kind(err error) string {
+	var syntax *json.SyntaxError
+	switch {
+	case errors.As(err, &syntax):
+		return "syntax"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	case err.Error() == "trailing json":
+		return "trailing"
+	case strings.HasPrefix(err.Error(), "json: unknown field"):
+		return "unknown-field"
+	default:
+		return "type"
+	}
+}
+
+func journalDecode(in []byte, v any) error {
+	dec := json.NewDecoder(io.LimitReader(bytes.NewReader(in), journalLimit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	err := dec.Decode(&extra)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err == nil {
+		return errors.New("trailing json")
+	}
+	return err
+}

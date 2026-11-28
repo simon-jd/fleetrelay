@@ -301,9 +301,10 @@ final class JournalCodec {
     }
 
     /**
-     * Jackson turns a lone-surrogate escape inside a string value into an unpaired UTF-16 surrogate, where Go
-     * substitutes U+FFFD. Java would then hold a different value than Go and re-persist it as {@code ?}. The file is
-     * refused instead: a fail-closed deviation beside the ill-formed UTF-8 rows (Jackson already refuses it in names).
+     * Fail-closed backstop. Since P2-11, {@code GoJson}'s gate rewrites every unpaired surrogate escape to U+FFFD
+     * before Jackson sees it, as Go does, and raw surrogate bytes are refused by the A12 UTF-8 gate, so a decoded
+     * journal holds no unpaired surrogate and this check fires only if the core gate regresses. An unpaired surrogate
+     * would make Java hold a different value than Go and re-persist it as {@code ?}; the file is refused instead.
      */
     private static void rejectUnpairedSurrogates(JournalFile f) throws InvalidJournal {
         requireNoUnpairedSurrogate(f.deviceId);
