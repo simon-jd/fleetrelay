@@ -57,6 +57,22 @@ public final class ControlClient {
     }
 
     /**
+     * Console {@code g.post}: the exact body bytes (the {@code withDevice} output), the internal token, and the actor
+     * headers (main.go:429-431). Unbounded, like {@code http.DefaultClient}.
+     */
+    public <T> T postRaw(Ctx ctx, String path, byte[] body, String actorId, String actorRole, Class<T> type) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("X-FleetRelay-Actor-ID", actorId);
+        headers.put("X-FleetRelay-Actor-Role", actorRole);
+        return post(ctx, path, body, type, false, headers, true);
+    }
+
+    /** Console {@code g.get} with {@code Authorization: Bearer <token>} (main.go:406-407, 326-327). Unbounded. */
+    public <T> T getAs(Ctx ctx, String path, String bearerToken, Class<T> type) {
+        return get(ctx, path, type, "Bearer " + bearerToken, false, true);
+    }
+
+    /**
      * One JSON value. A {@code null} token is success and returns null. Trailing bytes are ignored. Anything else
      * that is not an object throws.
      */
@@ -65,10 +81,14 @@ public final class ControlClient {
     }
 
     private <T> T post(Ctx ctx, String path, Object body, Class<T> type, boolean bounded) {
+        return post(ctx, path, GoJson.write(body).getBytes(StandardCharsets.UTF_8), type, bounded, Map.of(), false);
+    }
+
+    private <T> T post(Ctx ctx, String path, byte[] bytes, Class<T> type, boolean bounded,
+            Map<String, String> headers, boolean goDecoder) {
         String url = base + path;
-        byte[] bytes = GoJson.write(body).getBytes(StandardCharsets.UTF_8);
         try {
-            return ctx.call(() -> exchange(ctx, "POST", url, bytes, type, null, bounded));
+            return ctx.call(() -> exchange(ctx, "POST", url, bytes, type, null, bounded, headers, goDecoder));
         } catch (ControlCallException failure) {
             throw failure;
         } catch (DeadlineExceededException failure) {
@@ -82,9 +102,14 @@ public final class ControlClient {
 
     @SuppressWarnings("unchecked")
     private <T> T get(Ctx ctx, String path, Class<T> type, String authorization, boolean bounded) {
+        return get(ctx, path, type, authorization, bounded, false);
+    }
+
+    private <T> T get(Ctx ctx, String path, Class<T> type, String authorization, boolean bounded,
+            boolean goDecoder) {
         String url = base + path;
         try {
-            return ctx.call(() -> exchange(ctx, "GET", url, null, type, authorization, bounded));
+            return ctx.call(() -> exchange(ctx, "GET", url, null, type, authorization, bounded, Map.of(), goDecoder));
         } catch (ControlCallException failure) {
             throw failure;
         } catch (DeadlineExceededException failure) {
@@ -98,12 +123,12 @@ public final class ControlClient {
 
     @SuppressWarnings("unchecked")
     private <T> T exchange(Ctx ctx, String method, String url, byte[] body, Class<T> type, String authorization,
-            boolean bounded) throws IOException {
+            boolean bounded, Map<String, String> headers, boolean goDecoder) throws IOException {
         // The disconnect listener lives on this child. Cancelling it in finally drops the listener.
         // A parent cancel cancels the child. Ctx.background() never finishes, so the listener must not sit there.
         Ctx bound = ctx.withCancel();
         try {
-            return exchangeBound(bound, ctx, method, url, body, type, authorization, bounded);
+            return exchangeBound(bound, ctx, method, url, body, type, authorization, bounded, headers, goDecoder);
         } finally {
             bound.cancel();
         }
@@ -111,7 +136,8 @@ public final class ControlClient {
 
     @SuppressWarnings("unchecked")
     private <T> T exchangeBound(Ctx bound, Ctx ctx, String method, String url, byte[] body, Class<T> type,
-            String authorization, boolean bounded) throws IOException {
+            String authorization, boolean bounded, Map<String, String> headers, boolean goDecoder)
+            throws IOException {
         if (ctx.err() == Ctx.DEADLINE_EXCEEDED) {
             throw new ControlCallException(method.equals("POST")
                     ? "Post \"" + url + "\": context deadline exceeded"
@@ -137,6 +163,9 @@ public final class ControlClient {
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json");
             connection.setRequestProperty("X-FleetRelay-Internal-Token", internalToken);
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                connection.setRequestProperty(header.getKey(), header.getValue());
+            }
             connection.setFixedLengthStreamingMode(body.length);
         }
         track(bound, connection);
@@ -165,6 +194,9 @@ public final class ControlClient {
             }
             if (type == null) {
                 return null;
+            }
+            if (goDecoder) {
+                return decodeFirstValue(connection.getInputStream(), type);
             }
             String text = readLimited(connection.getInputStream(), 1 << 20);
             return GoJson.read(text, type);
@@ -233,6 +265,17 @@ public final class ControlClient {
             message = failure.toString();
         }
         return new ControlCallException(op + " \"" + url + "\": " + message);
+    }
+
+    /**
+     * {@code json.NewDecoder(resp.Body).Decode(out)}: the first JSON value of the body, read from the stream up to
+     * its last byte and no further, with no size cap. Invalid UTF-8 inside strings becomes U+FFFD and a leading BOM
+     * is an error, as in Go. An empty body throws {@link dev.fleetrelay.gateway.ws.GoBody.Failure} with message
+     * {@code EOF}, so the frame text is {@code Post "<url>": EOF} (Go: {@code EOF}). A JSON {@code null} returns null
+     * (the caller maps it to Go's zero value).
+     */
+    static <T> T decodeFirstValue(InputStream input, Class<T> type) throws IOException {
+        return GoJson.read(dev.fleetrelay.gateway.ws.GoBody.firstValue(input), type);
     }
 
     private static String readLimited(InputStream input, int max) throws IOException {

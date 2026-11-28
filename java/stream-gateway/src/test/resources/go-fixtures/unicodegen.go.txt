@@ -1,0 +1,46 @@
+// Go's Unicode tables for the Origin check: unicode.SimpleFold, unicode.ToLower, unicode.ToUpper and
+// strconv.IsPrint over every rune. GoText and WsOrigin.quote read the same file from the main resources, and
+// GoUnicodeTablesTest checks that both copies are byte for byte equal to this output.
+//
+// check-go-goldens copies this file to build/_unicodegen/main.go and runs `go run . <outdir>`.
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: unicodegen <outdir>")
+		os.Exit(2)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# unicode.Version %s\n", unicode.Version)
+	fmt.Fprintln(&b, "# C rune simplefold tolower toupper (hex), for every rune where one differs from the rune")
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		sf, lo, up := unicode.SimpleFold(r), unicode.ToLower(r), unicode.ToUpper(r)
+		if sf != r || lo != r || up != r {
+			fmt.Fprintf(&b, "C %x %x %x %x\n", r, sf, lo, up)
+		}
+	}
+	fmt.Fprintln(&b, "# N first last (hex): ranges where strconv.IsPrint is false")
+	start := rune(-1)
+	for r := rune(0); r <= unicode.MaxRune+1; r++ {
+		np := r <= unicode.MaxRune && !strconv.IsPrint(r)
+		if np && start < 0 {
+			start = r
+		}
+		if !np && start >= 0 {
+			fmt.Fprintf(&b, "N %x %x\n", start, r-1)
+			start = -1
+		}
+	}
+	if err := os.WriteFile(filepath.Join(os.Args[1], "go-unicode.txt"), []byte(b.String()), 0o644); err != nil {
+		panic(err)
+	}
+}

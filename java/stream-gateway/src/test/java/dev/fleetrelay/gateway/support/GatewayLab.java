@@ -92,6 +92,7 @@ public class GatewayLab implements ApplicationContextInitializer<ConfigurableApp
             GatewayEnvironment.clear();
             GatewaySignals.clear();
             ConnectHooks.reset();
+            dev.fleetrelay.gateway.ws.ConsoleHooks.reset();
             closeQuiet(handle.stub);
             closeQuiet(handle.httpProxy);
             closeQuiet(handle.redisProxy);

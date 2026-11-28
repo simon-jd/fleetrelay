@@ -1,0 +1,287 @@
+// withdevicegen: Go goldens for withDevice (cmd/stream-gateway/main.go:307-316), the payload
+// re-encoding the gateway applies before POSTing lease.acquire and command.request bodies.
+//
+// java/scripts/check-go-goldens copies this file to build/_withdevicegen/main.go and runs
+// `go run . <outdir>` inside the repository module. It writes <outdir>/withdevice.jsonl,
+// JSON Lines written by encoding/json, one object per input, in the order below:
+//
+//	{"id":str,"payload_hex":str,"device_id_hex":str,"result":str}
+//
+// payload_hex is the raw payload (json.RawMessage) given to withDevice ("" = zero bytes, which
+// is what a missing envelope payload gives); device_id_hex is the device id string's bytes;
+// result is the hex of withDevice's output, or "ERR" when it returns an error, or "PANIC"
+// (JSON null payload: assignment to a nil map, F28).
+//
+// The withDevice block below is copied VERBATIM from main.go:307-316. Drift guard: the generator
+// reads its own source (go:embed main.go) and cmd/stream-gateway/main.go (found by walking up
+// from the working directory to the go.mod of github.com/fleetrelay/fleetrelay) and exits 3
+// unless the block occurs there exactly once, byte for byte.
+//
+// Large inputs (depth 9999, the 1500-digit fraction) are built in code; every row stores its
+// exact bytes. Output is deterministic.
+package main
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+//go:embed main.go
+var selfSource string
+
+const expectedBlocks = 1
+
+// ===== BEGIN VERBATIM W main.go:307-316 =====
+func withDevice(payload json.RawMessage, device string) (json.RawMessage, error) {
+	var v map[string]any
+	if len(payload) == 0 {
+		v = map[string]any{}
+	} else if e := json.Unmarshal(payload, &v); e != nil {
+		return nil, e
+	}
+	v["device_id"] = device
+	return json.Marshal(v)
+}
+
+// ===== END VERBATIM W =====
+
+type row struct {
+	ID          string `json:"id"`
+	PayloadHex  string `json:"payload_hex"`
+	DeviceIDHex string `json:"device_id_hex"`
+	Result      string `json:"result"`
+}
+
+func call(p []byte, d string) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = "PANIC"
+		}
+	}()
+	b, e := withDevice(json.RawMessage(p), d)
+	if e != nil {
+		return "ERR"
+	}
+	return hex.EncodeToString(b)
+}
+
+type input struct {
+	id      string
+	payload []byte
+	device  string
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: withdevicegen <outdir>")
+		os.Exit(2)
+	}
+	driftGuard()
+	bad := []byte{0xF0, 0x90, 0x80, 0x41, 0xE2, 0x82, 0x42, 0xED, 0xA0, 0x80, 0xC0, 0xAF}
+	cat := func(parts ...[]byte) []byte {
+		var out []byte
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	n := func(v string) []byte { return []byte(`{"n":` + v + `}`) }
+	s := func(v string) []byte { return []byte(v) }
+	arrs := func(k int) string { return strings.Repeat("[", k) + strings.Repeat("]", k) }
+	objs := func(k int) string { return strings.Repeat(`{"k":`, k-1) + "{}" + strings.Repeat("}", k-1) }
+	in := []input{
+		// numbers: the W1 values and float64 spelling
+		{"num-30.0", s(`{"ttl_seconds":30.0}`), "vacuum-floor-2"},
+		{"num-0.12345678901234567890", n("0.12345678901234567890"), "d"},
+		{"num-1.50", n("1.50"), "d"},
+		{"num-100.00", n("100.00"), "d"},
+		{"num-0.0001", n("0.0001"), "d"},
+		{"num-w1-all", s(`{"command_type":"start","payload":{"a":0.12345678901234567890,"b":1.50,"c":100.00,"d":0.0001}}`), "vacuum-floor-2"},
+		{"num-12345678901234567890", n("12345678901234567890"), "d"},
+		{"num-1e21", n("1e21"), "d"},
+		{"num-1e20", n("1e20"), "d"},
+		{"num-below-1e21", n("999999999999999900000"), "d"},
+		{"num-999999999999999999999", n("999999999999999999999"), "d"},
+		{"num-123456789012345678901234", n("123456789012345678901234"), "d"},
+		{"num-1e-6", n("1e-6"), "d"},
+		{"num-below-1e-6", n("9.99999e-7"), "d"},
+		{"num-1e-7", n("1e-7"), "d"},
+		{"num-0.0000011", n("0.0000011"), "d"},
+		{"num-0.000001234", n("0.000001234"), "d"},
+		{"num-minus-0", n("-0"), "d"},
+		{"num-minus-0.0", n("-0.0"), "d"},
+		{"num-1e309", n("1e309"), "d"},
+		{"num-1e-400", n("1e-400"), "d"},
+		{"num-minus-1e-400", n("-1e-400"), "d"},
+		{"num-2e-324", n("2e-324"), "d"},
+		{"num-5e-324", n("5e-324"), "d"},
+		{"num-1e308", n("1e308"), "d"},
+		{"num-max-float", n("1.7976931348623157e308"), "d"},
+		{"num-above-max-float", n("1.7976931348623159e308"), "d"},
+		{"num-0.1e1", n("0.1e1"), "d"},
+		{"num-1E+2", n("1E+2"), "d"},
+		{"num-1500-digit-fraction", n("0." + strings.Repeat("1", 1500)), "d"},
+		{"num-401-digit-integer", n("1" + strings.Repeat("0", 400)), "d"},
+		{"num-1e400-in-array", s(`{"n":[1e400]}`), "d"},
+		// strings and escapes
+		{"str-html", s(`{"v":"<a href='x'>&amp;</a>"}`), "d"},
+		{"str-html-device", s(`{}`), "vac<&>"},
+		{"str-u2028-raw", s("{\"v\":\"a\u2028b\u2029c\"}"), "d"},
+		{"str-u2028-escaped", s(`{"v":"a\u2028b\u2029c"}`), "d"},
+		{"str-device-u2028", s(`{}`), "a\u2028b"},
+		{"str-controls", s(`{"v":"\u0000\u0001\u001f\b\f\n\t\u007f\r"}`), "d"},
+		{"str-raw-del", s("{\"v\":\"\x7f\"}"), "d"},
+		{"str-device-controls", s(`{}`), "a\x01b\n\x7f"},
+		{"str-escaped-pair", s(`{"v":"\ud83d\ude00"}`), "d"},
+		{"str-reversed-pair", s(`{"v":"\ude00\ud83d"}`), "d"},
+		{"str-high-then-A", s(`{"v":"\ud800A"}`), "d"},
+		{"str-high-then-escaped-A", s(`{"v":"\ud800\u0041"}`), "d"},
+		{"str-lone-high-value", s(`{"v":"\ud800"}`), "d"},
+		{"str-lone-low-value", s(`{"v":"\udc00"}`), "d"},
+		{"str-lone-surrogate-key", s(`{"\ud800":1}`), "d"},
+		{"str-colliding-keys", s(`{"\ud800":1,"` + "\uFFFD" + `":2}`), "d"},
+		{"str-colliding-keys-reversed", s(`{"` + "\uFFFD" + `":2,"\ud800":1}`), "d"},
+		{"str-raw-non-ascii", s("{\"v\":\"\u00e9\U0001F600\u4e2d\",\"\u00e9\":1}"), "d"},
+		{"str-escaped-non-ascii", s(`{"v":"\u00e9\u00E9"}`), "d"},
+		{"str-slash", s(`{"v":"\/a\/"}`), "d"},
+		{"str-fffd-device", s(`{}`), "\uFFFD"},
+		{"str-invalid-utf8-value", cat(s(`{"v":"`), bad, s(`"}`)), "d"},
+		{"str-invalid-utf8-key", cat(s(`{"`), bad, s(`":1}`)), "d"},
+		{"str-invalid-utf8-device", s(`{}`), string(bad)},
+		// key order and duplicates
+		{"key-order-ffff-10000", s("{\"\uFFFF\":1,\"\U00010000\":2,\"b\":3,\"a\":4,\"B\":5,\"\":6}"), "d"},
+		{"key-order-mixed", s(`{"z":1,"device_iD":2,"Device_id":3,"a":4,"_":5,"~":6,"0":7}`), "d"},
+		{"key-dup", s(`{"a":1,"a":2}`), "d"},
+		{"key-dup-case", s(`{"a":1,"A":2,"a":3}`), "d"},
+		{"key-dup-nested", s(`{"a":{"b":1,"b":2},"c":[{"d":1,"d":{"e":2}}]}`), "d"},
+		{"key-dup-escaped-first", s(`{"\u0061":1,"a":2}`), "d"},
+		{"key-dup-escaped-last", s(`{"a":1,"\u0061":2}`), "d"},
+		{"shape-top-level-1e400", s(`1e400`), "d"},
+		{"key-device-id-in-payload", s(`{"device_id":"y","z":1}`), "x"},
+		{"key-device-id-null-in-payload", s(`{"device_id":null}`), "x"},
+		// payload shapes
+		{"shape-empty-bytes", s(``), "d"},
+		{"shape-empty-object", s(`{}`), "d"},
+		{"shape-empty-device", s(`{}`), ""},
+		{"shape-null", s(`null`), "d"},
+		{"shape-array", s(`[]`), "d"},
+		{"shape-string", s(`"x"`), "d"},
+		{"shape-number", s(`5`), "d"},
+		{"shape-true", s(`true`), "d"},
+		{"shape-whitespace", s("{ \"a\" : 1 ,\n\"b\":[ 1 , 2 ] }"), "d"},
+		{"shape-nested", s(`{"z":{"b":[1,{"y":2,"a":1}],"a":null},"a":[true,false,null,"s",{}],"m":{"y":{"x":{}}}}`), "d"},
+		{"shape-expires-at-plus-0200", s(`{"command_type":"start","expires_at":"2031-01-01T00:00:00.123+02:00","payload":{"speed":1.50},"delivery_policy":"QUEUE_UNTIL"}`), "vacuum-floor-2"},
+		// depth
+		{"depth-objects-1000", s(objs(1000)), "d"},
+		{"depth-arrays-9999", s(`{"k":` + arrs(9998) + `}`), "d"},
+		{"depth-objects-9999", s(objs(9999)), "d"},
+	}
+	var rows []any
+	for _, x := range in {
+		rows = append(rows, row{ID: x.id, PayloadHex: hex.EncodeToString(x.payload), DeviceIDHex: hex.EncodeToString([]byte(x.device)), Result: call(x.payload, x.device)})
+	}
+	writeJSONL(os.Args[1], "withdevice.jsonl", rows)
+	fmt.Fprintf(os.Stderr, "withdevicegen: %d rows\n", len(rows))
+}
+
+// verbatimBlocks extracts every BEGIN VERBATIM ... END VERBATIM block from src.
+func verbatimBlocks(src string) (names []string, blocks []string) {
+	const begin, end = "// ===== BEGIN VERBATIM ", "// ===== END VERBATIM"
+	lines := strings.SplitAfter(src, "\n")
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(t, begin) {
+			continue
+		}
+		var sb strings.Builder
+		j := i + 1
+		for ; j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), end); j++ {
+			sb.WriteString(lines[j])
+		}
+		if j == len(lines) {
+			return nil, nil
+		}
+		// gofmt may put a blank line next to a marker; those lines are not part of the block.
+		blk := strings.TrimLeft(sb.String(), "\n")
+		for strings.HasSuffix(blk, "\n\n") {
+			blk = blk[:len(blk)-1]
+		}
+		names = append(names, strings.TrimSuffix(strings.TrimPrefix(t, begin), " ====="))
+		blocks = append(blocks, blk)
+		i = j
+	}
+	return names, blocks
+}
+
+func repoRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		b, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if err == nil && strings.HasPrefix(string(b), "module github.com/fleetrelay/fleetrelay\n") {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("repository go.mod not found above " + dir)
+		}
+		dir = parent
+	}
+}
+
+// driftGuard exits 3 unless every verbatim block of this file occurs exactly once in
+// cmd/stream-gateway/main.go. It reports to stderr only; outputs carry no guard text.
+func driftGuard() {
+	fail := func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, "drift guard: "+format+"\n", a...)
+		os.Exit(3)
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fail("%v", err)
+	}
+	mainGo, err := os.ReadFile(filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+	if err != nil {
+		fail("%v", err)
+	}
+	names, blocks := verbatimBlocks(selfSource)
+	if len(blocks) != expectedBlocks {
+		fail("expected %d verbatim blocks in own source, found %d", expectedBlocks, len(blocks))
+	}
+	for i, blk := range blocks {
+		if blk == "" || bytes.Count(mainGo, []byte(blk)) != 1 {
+			fail("block %q (%d bytes) does not occur exactly once in %s", names[i], len(blk), filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+		}
+		idx := bytes.Index(mainGo, []byte(blk))
+		first := bytes.Count(mainGo[:idx], []byte("\n")) + 1
+		last := first + strings.Count(blk, "\n") - 1
+		fmt.Fprintf(os.Stderr, "drift guard OK: block %s = %d bytes at main.go:%d-%d\n", names[i], len(blk), first, last)
+	}
+}
+
+// writeJSONL writes one encoding/json object per line.
+func writeJSONL(dir, name string, rows []any) {
+	var buf bytes.Buffer
+	for _, r := range rows {
+		b, err := json.Marshal(r)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+			os.Exit(2)
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+}

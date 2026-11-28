@@ -160,7 +160,7 @@ public class DeliveryLoop {
         return false;
     }
 
-    static boolean terminalForUi(CommandStatus status) {
+    public static boolean terminalForUi(CommandStatus status) {
         return status == CommandStatus.SUCCEEDED
                 || status == CommandStatus.FAILED
                 || status == CommandStatus.EXPIRED

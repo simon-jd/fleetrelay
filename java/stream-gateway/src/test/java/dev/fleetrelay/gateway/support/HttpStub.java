@@ -39,6 +39,11 @@ public final class HttpStub implements AutoCloseable {
 
     private final AtomicLong sessions = new AtomicLong();
     private final List<Hit> hits = new ArrayList<>();
+    private final List<ConsoleHit> consoleHits = new ArrayList<>();
+    /** Console routes (P2-7). Consulted first; null falls through to the device-path routes. */
+    public volatile java.util.function.Function<ConsoleRequest, ConsoleResponse> console;
+    /** Held console responses whose client closed the connection first. */
+    public final java.util.concurrent.atomic.AtomicInteger consoleHeldEof = new java.util.concurrent.atomic.AtomicInteger();
     private ServerSocket listen;
     private Thread accept;
     private volatile boolean closed;
@@ -73,8 +78,17 @@ public final class HttpStub implements AutoCloseable {
         commandStatus = "PENDING_TRANSPORT";
         readyzStatus = 200;
         readyzBody = "null {}";
+        console = null;
         synchronized (hits) {
             hits.clear();
+            consoleHits.clear();
+        }
+    }
+
+    /** Requests seen by {@link #console}, with their headers (lower-case names). */
+    public List<ConsoleHit> consoleHits() {
+        synchronized (hits) {
+            return List.copyOf(consoleHits);
         }
     }
 
@@ -126,6 +140,49 @@ public final class HttpStub implements AutoCloseable {
             if (path.endsWith("/ack") && (ackDelayMs > 0 || ackWatchEof)) {
                 ackReceivedNanos = System.nanoTime();
                 watchAck(socket, in);
+            }
+            java.util.function.Function<ConsoleRequest, ConsoleResponse> hook = console;
+            if (hook != null) {
+                java.util.Map<String, String> headerMap = new java.util.LinkedHashMap<>();
+                for (String headerLine : headers.split("\r\n")) {
+                    int colon = headerLine.indexOf(':');
+                    if (colon > 0) {
+                        headerMap.put(headerLine.substring(0, colon).trim().toLowerCase(java.util.Locale.ROOT),
+                                headerLine.substring(colon + 1).trim());
+                    }
+                }
+                byte[] bodyBytes = body.getBytes(StandardCharsets.ISO_8859_1);
+                ConsoleRequest request = new ConsoleRequest(method, path, bodyBytes, headerMap);
+                ConsoleResponse answer = hook.apply(request);
+                if (answer != null) {
+                    synchronized (hits) {
+                        consoleHits.add(new ConsoleHit(request, System.nanoTime(), answer.status()));
+                    }
+                    if (answer.delayMs() > 0 && !holdOrEof(socket, in, answer.delayMs())) {
+                        consoleHeldEof.incrementAndGet();
+                        return;
+                    }
+                    if (answer.drop()) {
+                        return;
+                    }
+                    OutputStream out = socket.getOutputStream();
+                    byte[] payload = answer.body().getBytes(
+                            answer.latin1() ? StandardCharsets.ISO_8859_1 : StandardCharsets.UTF_8);
+                    String text = "HTTP/1.1 " + answer.status() + " " + answer.reason() + "\r\n"
+                            + "Content-Length: " + (payload.length + answer.extraLength()) + "\r\n"
+                            + "Connection: close\r\n\r\n";
+                    out.write(text.getBytes(StandardCharsets.US_ASCII));
+                    out.write(payload);
+                    out.flush();
+                    if (answer.holdAfterMs() > 0) {
+                        try {
+                            Thread.sleep(answer.holdAfterMs());
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return;
+                }
             }
             Response response = route(method, path, body);
             synchronized (hits) {
@@ -274,7 +331,55 @@ public final class HttpStub implements AutoCloseable {
         }
     }
 
+    /** Waits {@code delayMs}, or less when the client closes; records the EOF time in the request. */
+    private static boolean holdOrEof(Socket socket, InputStream in, long delayMs) throws IOException {
+        long deadline = System.nanoTime() + delayMs * 1_000_000L;
+        socket.setSoTimeout(50);
+        byte[] one = new byte[1];
+        while (System.nanoTime() < deadline) {
+            try {
+                if (in.read(one) < 0) {
+                    return false;
+                }
+            } catch (SocketTimeoutException ignored) {
+                // keep holding
+            } catch (IOException reset) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public record Hit(String method, String path, String body, long nano, int status) {}
+
+    /** A console request. {@code body} is the exact bytes received. */
+    public record ConsoleRequest(String method, String path, byte[] body, java.util.Map<String, String> headers) {
+        public String bodyText() {
+            return new String(body, StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * {@code delayMs} holds the response; {@code drop} closes without answering; {@code latin1} sends each body char
+     * as one byte (raw invalid UTF-8); {@code extraLength} over-declares Content-Length and {@code holdAfterMs} keeps
+     * the connection open after the body.
+     */
+    public record ConsoleResponse(int status, String reason, String body, long delayMs, boolean drop, boolean latin1,
+            int extraLength, long holdAfterMs) {
+        public ConsoleResponse(int status, String reason, String body, long delayMs, boolean drop) {
+            this(status, reason, body, delayMs, drop, false, 0, 0);
+        }
+
+        public static ConsoleResponse ok(int status, String body) {
+            return new ConsoleResponse(status, status == 201 ? "Created" : "OK", body, 0, false);
+        }
+
+        public static ConsoleResponse error(int status, String reason, String body) {
+            return new ConsoleResponse(status, reason, body, 0, false);
+        }
+    }
+
+    public record ConsoleHit(ConsoleRequest request, long nano, int status) {}
 
     private record Response(int status, String reason, String body) {}
 }

@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 /**
  * Process environment for the gateway. Empty values fall through to the defaults in
  * {@code cmd/stream-gateway/main.go}. Tests install a {@link GoConfig} override before the context refreshes.
- * {@code WS_ORIGINS} is not read.
+ * {@code WS_ORIGINS} is read on every handshake by the console socket, through {@link #config()}.
  */
 @Component
 public final class GatewayEnvironment {
@@ -60,7 +60,7 @@ public final class GatewayEnvironment {
         return config.str("DEV_OPERATOR_TOKEN", "dev-operator-token");
     }
 
-    /** Stored for P2-7. This package does not send it. */
+    /** The viewer token of the console path. */
     public String viewerToken() {
         return config.str("DEV_VIEWER_TOKEN", "dev-viewer-token");
     }

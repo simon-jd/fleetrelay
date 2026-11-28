@@ -1,0 +1,279 @@
+// wsframegen: Go goldens for the console WebSocket's outbound frames, as push
+// (cmd/stream-gateway/main.go:303-306) encodes them with json.Marshal(map[string]any{...}).
+//
+// java/scripts/check-go-goldens copies this file to build/_wsframegen/main.go and runs
+// `go run . <outdir>` inside the repository module. It writes <outdir>/wsframe.jsonl, JSON Lines
+// written by encoding/json, one object per frame, in the order below:
+//
+//	{"id":str,"kind":str,"type":str,"device_id_hex":str,"input_hex":str,"output_hex":str}
+//
+// output_hex is the exact frame push enqueued on a real relay.Outbound. Per kind:
+//   - error: input = the message bytes; payload map[string]string{"message": message}.
+//     Row error-golden is WsFrame.error("d","a<b & c>") (amendment A1).
+//   - authenticated: input = {"operator_id":str,"role":str} (encoding/json); payload
+//     map[string]any{"operator_id": op, "role": control.Role(role)} as main.go:396.
+//   - resume: input = ""; payload map[string]any{"replayed": 0, "durable_replay": false}.
+//   - snapshot: input = a control-api GET /v1/devices body, decoded with json.NewDecoder into
+//     struct{Devices []control.Device `json:"devices"`} as main.go:403-408.
+//   - lease: input = a control-api Lease body decoded into control.Lease; payload
+//     map[string]any{"lease": lease} as main.go:436.
+//   - command: input = a control-api Command body decoded into control.Command, pushed as
+//     command.status with the row's device id as main.go:442.
+//
+// type is the frame's type field; device_id_hex is the device argument of push.
+//
+// The push block below is copied VERBATIM from main.go:303-306. Drift guard: the generator
+// reads its own source (go:embed main.go) and cmd/stream-gateway/main.go (found by walking up
+// from the working directory to the go.mod of github.com/fleetrelay/fleetrelay) and exits 3
+// unless the block occurs there exactly once, byte for byte. Output is deterministic.
+package main
+
+import (
+	"bytes"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/fleetrelay/fleetrelay/internal/control"
+	"github.com/fleetrelay/fleetrelay/internal/relay"
+)
+
+//go:embed main.go
+var selfSource string
+
+const expectedBlocks = 1
+
+// ===== BEGIN VERBATIM P main.go:303-306 =====
+func push(q *relay.Outbound, typ, device string, payload any) error {
+	b, _ := json.Marshal(map[string]any{"schema_version": 1, "type": typ, "device_id": device, "payload": payload})
+	return q.PushReliable(b)
+}
+
+// ===== END VERBATIM P =====
+
+type row struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Type        string `json:"type"`
+	DeviceIDHex string `json:"device_id_hex"`
+	InputHex    string `json:"input_hex"`
+	OutputHex   string `json:"output_hex"`
+}
+
+var rows []any
+
+func emit(id, kind, typ, device string, input []byte, payload any) {
+	q := relay.NewOutbound(1)
+	if err := push(q, typ, device, payload); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: push: %v\n", id, err)
+		os.Exit(4)
+	}
+	out := <-q.Reliable()
+	rows = append(rows, row{ID: id, Kind: kind, Type: typ, DeviceIDHex: hex.EncodeToString([]byte(device)), InputHex: hex.EncodeToString(input), OutputHex: hex.EncodeToString(out)})
+}
+
+// decodeBody decodes a control-api body the way gateway.do does (json.NewDecoder(...).Decode).
+func decodeBody(id string, body string, out any) {
+	if err := json.NewDecoder(strings.NewReader(body)).Decode(out); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: decode: %v\n", id, err)
+		os.Exit(4)
+	}
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: wsframegen <outdir>")
+		os.Exit(2)
+	}
+	driftGuard()
+
+	// error frames: map[string]string{"message": msg}
+	for _, e := range []struct{ id, device, msg string }{
+		{"error-golden", "d", "a<b & c>"},
+		{"error-invalid-envelope", "", "invalid envelope"},
+		{"error-unsupported-type", "vacuum-floor-2", "unsupported message type"},
+		{"error-lt-device", "<x>&", "authenticate first"},
+		{"error-u2028", "a\u2028b\u2029c", "line\u2028sep\u2029para"},
+		{"error-control-chars", "a\x01b\x1f", "nl\ncr\rtab\tbs\bff\fnul\x00us\x1f"},
+		{"error-del-non-ascii", "\x7f\u00e9", "del\x7f \u00e9 \U0001F600 \u4e2d"},
+		{"error-fffd", "\uFFFD", "bad \uFFFD byte"},
+		{"error-quotes-backslash", "q\"\\", `control-api 409 Conflict: {"error":"control lease is held by another operator"}`},
+		{"error-stub-sentinel", "vacuum-floor-2", "STUB-POST-SENTINEL"},
+		{"error-empty-message", "d", ""},
+	} {
+		emit(e.id, "error", "error", e.device, []byte(e.msg), map[string]string{"message": e.msg})
+	}
+
+	// authenticated frames
+	for _, a := range []struct {
+		id, op string
+		role   control.Role
+	}{
+		{"authenticated-operator", "dev-operator", control.RoleOperator},
+		{"authenticated-viewer", "dev-viewer", control.RoleViewer},
+	} {
+		in, _ := json.Marshal(map[string]string{"operator_id": a.op, "role": string(a.role)})
+		emit(a.id, "authenticated", "authenticated", "", in, map[string]any{"operator_id": a.op, "role": a.role})
+	}
+
+	// resume.complete
+	emit("resume-complete", "resume", "resume.complete", "", nil, map[string]any{"replayed": 0, "durable_replay": false})
+
+	// snapshot frames
+	for _, sn := range []struct{ id, body string }{
+		{"snapshot-two-devices", `{"devices":[{"device_id":"vacuum-floor-2","display_name":"Vacuum <2> & co","adapter_type":"mock","capabilities":["move","dock"],"last_seen_at":"2026-11-27T10:00:00.123456789+02:00","state":"ONLINE"},{"device_id":"arm-1","display_name":"Arm \u00e9\u2028","adapter_type":"mqtt","capabilities":[],"last_seen_at":"2026-11-27T08:00:00Z","state":"OFFLINE"}]}`},
+		{"snapshot-null-capabilities", `{"devices":[{"device_id":"d","display_name":"d","adapter_type":"mock","capabilities":null,"last_seen_at":"2026-11-27T10:00:00.120-08:00","state":"ONLINE"}]}`},
+		{"snapshot-missing-fields", `{"devices":[{"device_id":"x"}]}`},
+		{"snapshot-zero-time", `{"devices":[{"device_id":"x","display_name":"","adapter_type":"","capabilities":["a"],"last_seen_at":"0001-01-01T00:00:00Z","state":""}]}`},
+		{"snapshot-offset-plus-0000", `{"devices":[{"device_id":"x","display_name":"x","adapter_type":"mock","capabilities":[],"last_seen_at":"2026-11-27T10:00:00.100000000+00:00","state":"ONLINE"}]}`},
+		{"snapshot-fraction-digits", `{"devices":[{"device_id":"a","display_name":"a","adapter_type":"m","capabilities":[],"last_seen_at":"2026-11-27T10:00:00.1Z","state":"ONLINE"},{"device_id":"b","display_name":"b","adapter_type":"m","capabilities":[],"last_seen_at":"2026-11-27T10:00:00.000001+05:30","state":"ONLINE"},{"device_id":"c","display_name":"c","adapter_type":"m","capabilities":[],"last_seen_at":"2026-11-27T10:00:00.000000001-00:30","state":"ONLINE"}]}`},
+		{"snapshot-extra-fields", `{"devices":[{"state":"ONLINE","last_seen_at":"2026-11-27T10:00:00Z","capabilities":["x"],"adapter_type":"mock","display_name":"n","device_id":"r","extra":{"a":1}}],"next":null}`},
+		{"snapshot-devices-empty", `{"devices":[]}`},
+		{"snapshot-devices-null", `{"devices":null}`},
+		{"snapshot-null-body", `null`},
+		{"snapshot-empty-object", `{}`},
+	} {
+		var devices struct {
+			Devices []control.Device `json:"devices"`
+		}
+		decodeBody(sn.id, sn.body, &devices)
+		emit(sn.id, "snapshot", "snapshot", "", []byte(sn.body), devices)
+	}
+
+	// lease.changed frames
+	for _, l := range []struct{ id, device, body string }{
+		{"lease-active-plus-0200", "vacuum-floor-2", `{"lease_id":"l-1","device_id":"vacuum-floor-2","operator_id":"dev-operator","lease_epoch":3,"expires_at":"2026-11-27T10:00:30.5+02:00","status":"ACTIVE"}`},
+		{"lease-z", "vacuum-floor-2", `{"lease_id":"l-2","device_id":"vacuum-floor-2","operator_id":"dev-operator","lease_epoch":0,"expires_at":"2026-11-27T10:00:30Z","status":"ACTIVE","extra":true}`},
+		{"lease-minus-0800-nanos", "d", `{"lease_id":"l-3","device_id":"d","operator_id":"dev-operator","lease_epoch":18446744073709551615,"expires_at":"2026-11-27T10:00:30.123456789-08:00","status":"RELEASED"}`},
+		{"lease-plus-0000", "d", `{"lease_id":"l-4","device_id":"d","operator_id":"dev-operator","lease_epoch":1,"expires_at":"2026-11-27T10:00:30.000+00:00","status":"ACTIVE"}`},
+		{"lease-escapes", "vac<1>", `{"lease_id":"l-<5>","device_id":"other","operator_id":"op & <co>","lease_epoch":2,"expires_at":"2026-11-27T10:00:30Z","status":"ACTIVE"}`},
+		{"lease-missing-fields", "d", `{"lease_id":"l-6"}`},
+		{"lease-null-body", "d", `null`},
+	} {
+		var lease control.Lease
+		decodeBody(l.id, l.body, &lease)
+		emit(l.id, "lease", "lease.changed", l.device, []byte(l.body), map[string]any{"lease": lease})
+	}
+
+	// command.status frames
+	for _, c := range []struct{ id, device, body string }{
+		{"command-plus-0200-accepted", "vacuum-floor-2", `{"command_id":"c-1","idempotency_key":"k-1","operator_id":"dev-operator","device_id":"vacuum-floor-2","device_sequence":7,"lease_id":"l-1","lease_epoch":3,"command_type":"start","payload":{"zone":"kitchen","speed":1.50,"a":{"z":1,"b":[1,2]},"device_id":"vacuum-floor-2"},"delivery_policy":"REQUIRE_ONLINE","expires_at":"2031-01-01T00:00:00.123+02:00","status":"ACCEPTED","created_at":"2026-11-27T10:00:00.5Z","updated_at":"2026-11-27T02:00:00.5-08:00"}`},
+		{"command-minus-0800-result-detail", "d", `{"command_id":"c-2","idempotency_key":"","operator_id":"dev-operator","device_id":"d","device_sequence":0,"lease_id":"l","lease_epoch":0,"command_type":"x","payload":{ "b" : 1, "a" : [ 1 , 2 ] },"delivery_policy":"QUEUE_UNTIL","expires_at":"2031-01-01T00:00:00.1-08:00","status":"FAILED","result_detail":"device said <no> & \u2028 \u00e9","created_at":"2026-11-27T10:00:00.123456Z","updated_at":"2026-11-27T10:00:00.123456789Z"}`},
+		{"command-result-detail-empty", "d", `{"command_id":"c-3","device_id":"d","command_type":"x","payload":{},"expires_at":"2031-01-01T00:00:00Z","status":"SUCCEEDED","result_detail":"","created_at":"2026-11-27T10:00:00Z","updated_at":"2026-11-27T10:00:00Z"}`},
+		{"command-z-nanos", "d", `{"command_id":"c-4","device_id":"d","command_type":"x","payload":[1,"<",{"y":null}],"expires_at":"2031-01-01T00:00:00.000000001Z","status":"PENDING_TRANSPORT","created_at":"2026-11-27T10:00:00.100Z","updated_at":"2026-11-27T10:00:00.120000Z"}`},
+		{"command-plus-0000", "d", `{"command_id":"c-5","device_id":"d","command_type":"x","payload":{"n":30.0},"expires_at":"2031-01-01T00:00:00+00:00","status":"DISPATCHED","created_at":"2026-11-27T10:00:00+00:00","updated_at":"2026-11-27T10:00:00-00:00"}`},
+		{"command-payload-null", "d", `{"command_id":"c-6","device_id":"d","command_type":"x","payload":null,"expires_at":"2031-01-01T00:00:00Z","status":"EXPIRED","created_at":"2026-11-27T10:00:00Z","updated_at":"2026-11-27T10:00:00Z"}`},
+		{"command-payload-absent", "d", `{"command_id":"c-7","device_id":"d","command_type":"x","expires_at":"2031-01-01T00:00:00Z","status":"CANCELLED","created_at":"2026-11-27T10:00:00Z","updated_at":"2026-11-27T10:00:00Z"}`},
+		{"command-payload-escapes", "vac<&>", `{"command_id":"c-8","device_id":"vac<&>","command_type":"x","payload":{"note":"<b>&</b>","u":"a\u2028b","raw":"` + "\u2029\u00e9" + `","esc":"\/\u0041"},"expires_at":"2031-01-01T00:00:00Z","status":"ACK_TIMEOUT","created_at":"2026-11-27T10:00:00Z","updated_at":"2026-11-27T10:00:00Z"}`},
+		{"command-big-numbers", "d", `{"command_id":"c-9","device_id":"d","device_sequence":18446744073709551615,"lease_epoch":9007199254740993,"command_type":"x","payload":{"n":12345678901234567890,"f":1e21,"g":0.12345678901234567890},"expires_at":"2031-01-01T00:00:00Z","status":"REJECTED","created_at":"2026-11-27T10:00:00Z","updated_at":"2026-11-27T10:00:00Z"}`},
+		{"command-null-body", "d", `null`},
+		{"command-watcher-device", "vacuum-floor-2", `{"command_id":"c-10","device_id":"vacuum-floor-2","command_type":"start","payload":{"z":1,"a":2},"expires_at":"2031-01-01T00:00:00.120+02:00","status":"SUCCEEDED","created_at":"2026-11-27T10:00:00Z","updated_at":"2026-11-27T10:00:01Z"}`},
+	} {
+		var command control.Command
+		decodeBody(c.id, c.body, &command)
+		emit(c.id, "command", "command.status", c.device, []byte(c.body), command)
+	}
+
+	writeJSONL(os.Args[1], "wsframe.jsonl", rows)
+	fmt.Fprintf(os.Stderr, "wsframegen: %d rows\n", len(rows))
+}
+
+// verbatimBlocks extracts every BEGIN VERBATIM ... END VERBATIM block from src.
+func verbatimBlocks(src string) (names []string, blocks []string) {
+	const begin, end = "// ===== BEGIN VERBATIM ", "// ===== END VERBATIM"
+	lines := strings.SplitAfter(src, "\n")
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(t, begin) {
+			continue
+		}
+		var sb strings.Builder
+		j := i + 1
+		for ; j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), end); j++ {
+			sb.WriteString(lines[j])
+		}
+		if j == len(lines) {
+			return nil, nil
+		}
+		// gofmt may put a blank line next to a marker; those lines are not part of the block.
+		blk := strings.TrimLeft(sb.String(), "\n")
+		for strings.HasSuffix(blk, "\n\n") {
+			blk = blk[:len(blk)-1]
+		}
+		names = append(names, strings.TrimSuffix(strings.TrimPrefix(t, begin), " ====="))
+		blocks = append(blocks, blk)
+		i = j
+	}
+	return names, blocks
+}
+
+func repoRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		b, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if err == nil && strings.HasPrefix(string(b), "module github.com/fleetrelay/fleetrelay\n") {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("repository go.mod not found above " + dir)
+		}
+		dir = parent
+	}
+}
+
+// driftGuard exits 3 unless every verbatim block of this file occurs exactly once in
+// cmd/stream-gateway/main.go. It reports to stderr only; outputs carry no guard text.
+func driftGuard() {
+	fail := func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, "drift guard: "+format+"\n", a...)
+		os.Exit(3)
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fail("%v", err)
+	}
+	mainGo, err := os.ReadFile(filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+	if err != nil {
+		fail("%v", err)
+	}
+	names, blocks := verbatimBlocks(selfSource)
+	if len(blocks) != expectedBlocks {
+		fail("expected %d verbatim blocks in own source, found %d", expectedBlocks, len(blocks))
+	}
+	for i, blk := range blocks {
+		if blk == "" || bytes.Count(mainGo, []byte(blk)) != 1 {
+			fail("block %q (%d bytes) does not occur exactly once in %s", names[i], len(blk), filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+		}
+		idx := bytes.Index(mainGo, []byte(blk))
+		first := bytes.Count(mainGo[:idx], []byte("\n")) + 1
+		last := first + strings.Count(blk, "\n") - 1
+		fmt.Fprintf(os.Stderr, "drift guard OK: block %s = %d bytes at main.go:%d-%d\n", names[i], len(blk), first, last)
+	}
+}
+
+// writeJSONL writes one encoding/json object per line.
+func writeJSONL(dir, name string, rows []any) {
+	var buf bytes.Buffer
+	for _, r := range rows {
+		b, err := json.Marshal(r)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+			os.Exit(2)
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+}

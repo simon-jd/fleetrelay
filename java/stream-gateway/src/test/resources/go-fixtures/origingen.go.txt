@@ -1,0 +1,599 @@
+// origingen: Go goldens for the console WebSocket handshake of cmd/stream-gateway: Accept's
+// Origin decisions, rejection responses, the read limit and inbound RSV1 handling
+// (coder/websocket as pinned in go.mod).
+//
+// java/scripts/check-go-goldens copies this file to build/_origingen/main.go and runs
+// `go run . <outdir>` inside the repository module. It writes <outdir>/origin.jsonl, JSON Lines
+// written by encoding/json, one object per row, in the order below:
+//
+//	{"id","kind":"http"|"rsv1"|"limit","origins","request_hex","status","status_line",
+//	 "headers":[[name,value],...],"body_hex","close_code","close_reason_hex","detail"}
+//
+// Server: httptest.NewServer over an http.NewServeMux with the patterns of main.go:480-495
+// (healthz/readyz/metrics are stubs). GET /ws is gateway.websocket, whose first lines are
+// copied VERBATIM from main.go:351-357 (Accept with OriginPatterns from WS_ORIGINS, CloseNow,
+// SetReadLimit(1<<20)); env is copied VERBATIM from main.go:504-509. After those lines the
+// handler only echoes "len=N type=T" as one text frame per message it reads. For each row the
+// generator sets WS_ORIGINS to the row's origins value (recorded in "origins").
+//
+// The client writes request_hex on a fresh TCP connection (every request names
+// "Host: gw.test" unless the row says otherwise; the listener port is never recorded).
+//   - status / status_line: the response status line as sent; headers: every header line in
+//     wire order, split at the first ": ", with Date removed.
+//   - kind "http": body_hex is the response body (Content-Length bytes; none for HEAD and 101).
+//     A 101 is closed right after its header. close_code 0, close_reason_hex "".
+//   - kind "rsv1": after the 101 the client sends one masked text frame with RSV1 set (frame
+//     bytes in detail); close_code / close_reason_hex are the server's close frame.
+//   - kind "limit": after the 101 the client sends one unfragmented masked message. detail is
+//     "<text|binary> <length> <unit hex>": the payload is the unit repeated to length. When the
+//     server accepts it, body_hex is the payload of the server's echo text frame and close_code
+//     is 0; when it rejects it, body_hex is "" and close_code / close_reason_hex are the
+//     server's close frame.
+//   - detail of an http row describes the request.
+//
+// Drift guard: the generator reads its own source (go:embed main.go) and
+// cmd/stream-gateway/main.go (found by walking up from the working directory to the go.mod of
+// github.com/fleetrelay/fleetrelay) and exits 3 unless both verbatim blocks occur there exactly
+// once, byte for byte. Output is deterministic: no time, port or random value is recorded.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	_ "embed"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+//go:embed main.go
+var selfSource string
+
+const expectedBlocks = 2
+
+type gateway struct{}
+
+// ===== BEGIN VERBATIM H main.go:351-357 =====
+func (g *gateway) websocket(w http.ResponseWriter, r *http.Request) {
+	c, e := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: strings.Fields(env("WS_ORIGINS", "localhost:* 127.0.0.1:*"))})
+	if e != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(1 << 20)
+	// ===== END VERBATIM H =====
+	// Not verbatim: echo loop standing in for main.go:358-458.
+	ctx := r.Context()
+	for {
+		typ, b, e := c.Read(ctx)
+		if e != nil {
+			return
+		}
+		if c.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf("len=%d type=%v", len(b), typ))) != nil {
+			return
+		}
+	}
+}
+
+// ===== BEGIN VERBATIM E main.go:504-509 =====
+func env(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
+
+// ===== END VERBATIM E =====
+
+const (
+	defaultOrigins = "localhost:* 127.0.0.1:*"
+	customOrigins  = "console.fleet.test https://*.example.com"
+	goodKey        = "dGhlIHNhbXBsZSBub25jZQ=="
+)
+
+type row struct {
+	ID             string      `json:"id"`
+	Kind           string      `json:"kind"`
+	Origins        string      `json:"origins"`
+	RequestHex     string      `json:"request_hex"`
+	Status         int         `json:"status"`
+	StatusLine     string      `json:"status_line"`
+	Headers        [][2]string `json:"headers"`
+	BodyHex        string      `json:"body_hex"`
+	CloseCode      int         `json:"close_code"`
+	CloseReasonHex string      `json:"close_reason_hex"`
+	Detail         string      `json:"detail"`
+}
+
+func fail(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "origingen: "+format+"\n", a...)
+	os.Exit(5)
+}
+
+var full = []string{"Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: " + goodKey}
+
+// req builds "<method> <path> <proto>" + the header lines + CRLF.
+func req(method, path, proto string, hdrs ...string) []byte {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%s %s %s\r\n", method, path, proto)
+	for _, h := range hdrs {
+		sb.WriteString(h + "\r\n")
+	}
+	sb.WriteString("\r\n")
+	return []byte(sb.String())
+}
+
+// ws is a GET /ws HTTP/1.1 request with Host: gw.test and the given headers.
+func ws(hdrs ...string) []byte {
+	return req("GET", "/ws", "HTTP/1.1", append([]string{"Host: gw.test"}, hdrs...)...)
+}
+
+// with returns base without the headers starting with drop, plus add.
+func with(base []string, drop string, add ...string) []string {
+	out := []string{}
+	for _, h := range base {
+		if drop != "" && strings.HasPrefix(h, drop) {
+			continue
+		}
+		out = append(out, h)
+	}
+	return append(out, add...)
+}
+
+type response struct {
+	conn       net.Conn
+	br         *bufio.Reader
+	status     int
+	statusLine string
+	headers    [][2]string
+	body       []byte
+}
+
+// exchange sends request on a new connection and reads the response head, then the body by
+// Content-Length (no body for HEAD and 101).
+func exchange(addr string, request []byte) response {
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		fail("dial: %v", err)
+	}
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	if _, err := conn.Write(request); err != nil {
+		fail("write request: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	readLine := func() string {
+		l, err := br.ReadString('\n')
+		if err != nil {
+			fail("read response head: %v", err)
+		}
+		return strings.TrimSuffix(l, "\r\n")
+	}
+	r := response{conn: conn, br: br, headers: [][2]string{}}
+	r.statusLine = readLine()
+	parts := strings.SplitN(r.statusLine, " ", 3)
+	if len(parts) < 2 {
+		fail("bad status line %q", r.statusLine)
+	}
+	r.status, err = strconv.Atoi(parts[1])
+	if err != nil {
+		fail("bad status line %q", r.statusLine)
+	}
+	contentLength := -1
+	for {
+		l := readLine()
+		if l == "" {
+			break
+		}
+		name, value, ok := strings.Cut(l, ": ")
+		if !ok {
+			name, value, _ = strings.Cut(l, ":")
+		}
+		if strings.EqualFold(name, "Date") {
+			continue
+		}
+		if strings.EqualFold(name, "Content-Length") {
+			contentLength, _ = strconv.Atoi(value)
+		}
+		r.headers = append(r.headers, [2]string{name, value})
+	}
+	method, _, _ := strings.Cut(string(request), " ")
+	r.body = []byte{}
+	if r.status == http.StatusSwitchingProtocols || method == "HEAD" {
+		return r
+	}
+	if contentLength < 0 {
+		fail("response without Content-Length to %q", request)
+	}
+	r.body = make([]byte, contentLength)
+	if _, err := io.ReadFull(br, r.body); err != nil {
+		fail("read body: %v", err)
+	}
+	return r
+}
+
+var maskKey = [4]byte{0x11, 0x22, 0x33, 0x44}
+
+// clientFrame is one masked client frame with FIN set; b0extra adds RSV bits.
+func clientFrame(op byte, b0extra byte, p []byte) []byte {
+	h := []byte{0x80 | b0extra | op}
+	n := len(p)
+	switch {
+	case n < 126:
+		h = append(h, 0x80|byte(n))
+	case n < 65536:
+		h = append(h, 0x80|126, byte(n>>8), byte(n))
+	default:
+		var l [8]byte
+		binary.BigEndian.PutUint64(l[:], uint64(n))
+		h = append(append(h, 0x80|127), l[:]...)
+	}
+	h = append(h, maskKey[:]...)
+	out := make([]byte, len(h)+n)
+	copy(out, h)
+	for i := range p {
+		out[len(h)+i] = p[i] ^ maskKey[i%4]
+	}
+	return out
+}
+
+type serverFrame struct {
+	op      byte
+	payload []byte
+}
+
+func readServerFrame(br *bufio.Reader) serverFrame {
+	var hdr [2]byte
+	if _, err := io.ReadFull(br, hdr[:]); err != nil {
+		fail("read frame header: %v", err)
+	}
+	if hdr[0]&0x70 != 0 || hdr[1]&0x80 != 0 || hdr[0]&0x80 == 0 {
+		fail("unexpected server frame header % x", hdr)
+	}
+	n := uint64(hdr[1] & 0x7f)
+	switch n {
+	case 126:
+		var l [2]byte
+		io.ReadFull(br, l[:])
+		n = uint64(binary.BigEndian.Uint16(l[:]))
+	case 127:
+		var l [8]byte
+		io.ReadFull(br, l[:])
+		n = binary.BigEndian.Uint64(l[:])
+	}
+	p := make([]byte, n)
+	if _, err := io.ReadFull(br, p); err != nil {
+		fail("read frame payload: %v", err)
+	}
+	return serverFrame{op: hdr[0] & 0x0f, payload: p}
+}
+
+func newRow(id, kind, origins string, request []byte, r response, detail string) row {
+	return row{ID: id, Kind: kind, Origins: origins, RequestHex: hex.EncodeToString(request), Status: r.status, StatusLine: r.statusLine, Headers: r.headers, BodyHex: hex.EncodeToString(r.body), CloseReasonHex: "", Detail: detail}
+}
+
+func setOrigins(origins string) {
+	if err := os.Setenv("WS_ORIGINS", origins); err != nil {
+		fail("setenv: %v", err)
+	}
+}
+
+func httpRow(addr, id, origins string, request []byte, detail string) row {
+	setOrigins(origins)
+	r := exchange(addr, request)
+	r.conn.Close()
+	return newRow(id, "http", origins, request, r, detail)
+}
+
+func rsv1Row(addr, id string) row {
+	setOrigins(defaultOrigins)
+	request := ws(full...)
+	r := exchange(addr, request)
+	defer r.conn.Close()
+	if r.status != http.StatusSwitchingProtocols {
+		fail("%s: handshake status %d", id, r.status)
+	}
+	frame := clientFrame(0x1, 0x40, []byte("hello"))
+	if _, err := r.conn.Write(frame); err != nil {
+		fail("%s: write frame: %v", id, err)
+	}
+	f := readServerFrame(r.br)
+	if f.op != 0x8 || len(f.payload) < 2 {
+		fail("%s: expected a close frame with a code, got op %d len %d", id, f.op, len(f.payload))
+	}
+	out := newRow(id, "rsv1", defaultOrigins, request, r, fmt.Sprintf("client frame %x (FIN+RSV1 text, masked payload \"hello\")", frame))
+	out.CloseCode = int(binary.BigEndian.Uint16(f.payload))
+	out.CloseReasonHex = hex.EncodeToString(f.payload[2:])
+	return out
+}
+
+func limitRow(addr, id string, op byte, length int, unit []byte) row {
+	setOrigins(defaultOrigins)
+	request := ws(full...)
+	r := exchange(addr, request)
+	defer r.conn.Close()
+	if r.status != http.StatusSwitchingProtocols {
+		fail("%s: handshake status %d", id, r.status)
+	}
+	payload := bytes.Repeat(unit, length/len(unit)+1)[:length]
+	frame := clientFrame(op, 0, payload)
+	done := make(chan struct{})
+	go func() {
+		r.conn.Write(frame)
+		close(done)
+	}()
+	f := readServerFrame(r.br)
+	<-done
+	kind := "text"
+	if op == 0x2 {
+		kind = "binary"
+	}
+	out := newRow(id, "limit", defaultOrigins, request, r, fmt.Sprintf("%s %d %x", kind, length, unit))
+	switch f.op {
+	case 0x1:
+		out.BodyHex = hex.EncodeToString(f.payload)
+		r.conn.Write(clientFrame(0x8, 0, []byte{0x03, 0xE8}))
+	case 0x8:
+		if len(f.payload) < 2 {
+			fail("%s: close frame without a code", id)
+		}
+		out.CloseCode = int(binary.BigEndian.Uint16(f.payload))
+		out.CloseReasonHex = hex.EncodeToString(f.payload[2:])
+	default:
+		fail("%s: unexpected server frame op %d", id, f.op)
+	}
+	return out
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: origingen <outdir>")
+		os.Exit(2)
+	}
+	driftGuard()
+	g := &gateway{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"ok"}`)) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "unavailable", 503) })
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("fleetrelay_up 1\n")) })
+	mux.HandleFunc("GET /ws", g.websocket)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+
+	const deflate = "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits"
+	const protos = "Sec-WebSocket-Protocol: chat, superchat"
+	d, c := defaultOrigins, customOrigins
+	var rows []any
+	for _, x := range []struct {
+		id, origins string
+		request     []byte
+		detail      string
+	}{
+		// v3 rows (build/diagnostics/v3-probes/go/accept), default WS_ORIGINS
+		{"A01", d, ws(), "plain GET /ws, no Connection/Upgrade"},
+		{"A02", d, ws("Connection: Upgrade"), "Connection: Upgrade only"},
+		{"A03", d, ws("Upgrade: websocket"), "Upgrade: websocket only"},
+		{"A04", d, ws(full...), "full valid upgrade, absent Origin"},
+		{"A04b", d, ws(with(full, "", deflate, protos)...), "full valid upgrade offering permessage-deflate and subprotocols chat, superchat"},
+		{"A05", d, ws(with(full, "Sec-WebSocket-Version", "Sec-WebSocket-Version: 8")...), "Sec-WebSocket-Version: 8"},
+		{"A06", d, ws(with(full, "Sec-WebSocket-Version")...), "Sec-WebSocket-Version missing"},
+		{"A07", d, ws(with(full, "Sec-WebSocket-Key")...), "Sec-WebSocket-Key missing"},
+		{"A08", d, ws(with(full, "Sec-WebSocket-Key", "Sec-WebSocket-Key: invalid!")...), "Sec-WebSocket-Key invalid!"},
+		{"A09", d, ws(with(full, "Sec-WebSocket-Key", "Sec-WebSocket-Key: AAECAwQFBgcICQoLDA0O")...), "Sec-WebSocket-Key is base64 of 15 bytes"},
+		{"A10", d, ws(with(full, "", "Sec-WebSocket-Key: "+goodKey)...), "two Sec-WebSocket-Key headers"},
+		{"A11", d, ws("Connection: keep-alive, Upgrade", "Upgrade: WebSocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: "+goodKey), "Connection: keep-alive, Upgrade and Upgrade: WebSocket"},
+		{"A12", d, req("GET", "/ws", "HTTP/1.0", append([]string{"Host: gw.test"}, full...)...), "HTTP/1.0 with full upgrade headers"},
+		{"A13", d, req("HEAD", "/ws", "HTTP/1.1", append([]string{"Host: gw.test"}, full...)...), "HEAD with full upgrade headers"},
+		{"A14", d, req("HEAD", "/ws", "HTTP/1.1", "Host: gw.test"), "HEAD without upgrade headers"},
+		{"A15", d, ws("Origin: http://evil.test"), "disallowed Origin without upgrade headers"},
+		{"A16", d, ws(with(full, "", "Origin: http://evil.test")...), "disallowed Origin with full upgrade headers"},
+		{"A17", d, req("POST", "/ws", "HTTP/1.1", "Host: gw.test", "Content-Length: 0"), "POST /ws without upgrade headers"},
+		{"A17b", d, req("POST", "/ws", "HTTP/1.1", append(append([]string{"Host: gw.test"}, full...), "Content-Length: 0")...), "POST /ws with full upgrade headers"},
+		{"A18", d, ws(with(full, "", "Origin: http://localhost:5173")...), "Origin http://localhost:5173 allowed by pattern localhost:*"},
+		{"A19", d, ws(with(full, "", "Origin: http://GW.TEST")...), "Origin http://GW.TEST equals Host ignoring case"},
+		{"A20", d, ws(with(full, "Sec-WebSocket-Key", "Sec-WebSocket-Key:   "+goodKey+"  ")...), "Sec-WebSocket-Key with surrounding spaces"},
+		{"A21", d, ws(with(full, "Upgrade", "Upgrade: h2c, websocket")...), "Upgrade: h2c, websocket"},
+		{"A22", d, req("GET", "/ws/", "HTTP/1.1", "Host: gw.test"), "GET /ws/ (trailing slash)"},
+		{"A23", d, ws(with(full, "", "Origin: null")...), "Origin null"},
+		// v4 rows (build/diagnostics/v4-probes/go/accept); B02-B07 repeat A04b, A21, A16, A04, A13, A14
+		{"B01", d, ws(with(full, "Connection", "Connection: keep-alive, UPGRADE")...), "Connection: keep-alive, UPGRADE"},
+		{"B08", d, ws("Connection: UPGRADE", "Upgrade: WEBSOCKET", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: "+goodKey), "uppercase Connection: UPGRADE and Upgrade: WEBSOCKET"},
+		{"B09", d, ws("Connection: keep-alive", "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: "+goodKey), "Connection split across two header lines"},
+		// Origin parsing with the default WS_ORIGINS
+		{"O01", d, ws(with(full, "", "Origin: http://127.0.0.1:3000")...), "Origin http://127.0.0.1:3000 allowed by pattern 127.0.0.1:*"},
+		{"O02", d, ws(with(full, "", "Origin: http://localhost")...), "Origin http://localhost without port does not match localhost:*"},
+		{"O03", d, ws(with(full, "", "Origin: https://localhost:8443")...), "Origin https://localhost:8443, scheme ignored by host patterns"},
+		{"O04", d, ws(with(full, "", "Origin: localhost:5173")...), "scheme-less Origin localhost:5173 (parses with an empty host)"},
+		{"O05", d, ws(with(full, "", "Origin: http://[::1")...), "unparsable Origin http://[::1"},
+		{"O06", d, ws(with(full, "", "Origin: http://%zz")...), "unparsable Origin http://%zz"},
+		{"O07", d, ws(with(full, "", "Origin: http://[::1]:5173")...), "IPv6 Origin http://[::1]:5173 not matched by the default patterns"},
+		{"O08", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: [::1]:8081"}, with(full, "", "Origin: http://[::1]:8081")...)...), "IPv6 Origin equal to Host [::1]:8081"},
+		{"O09", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: GW.Test"}, with(full, "", "Origin: http://gw.TEST")...)...), "Host GW.Test vs Origin http://gw.TEST (case-insensitive equality)"},
+		{"O10", d, ws(with(full, "", "Origin: http://evil.test/ws?x=1")...), "Origin with path and query, host evil.test"},
+		{"O11", d, ws(with(full, "", "Origin: http://user@gw.test")...), "Origin with userinfo, host gw.test equals Host"},
+		{"O12", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: gw.test:8081"}, with(full, "", "Origin: http://gw.test")...)...), "Host gw.test:8081 vs Origin http://gw.test (port differs)"},
+		{"O13", d, ws(with(full, "", "Origin: http://localhost:5173", "Origin: http://evil.test")...), "two Origin headers, the first is allowed"},
+		{"O14", d, ws(with(full, "", "Origin: ")...), "empty Origin header value"},
+		// custom WS_ORIGINS
+		{"C01", c, ws(with(full, "", "Origin: http://console.fleet.test")...), "custom: host pattern console.fleet.test matches"},
+		{"C02", c, ws(with(full, "", "Origin: https://ops.example.com")...), "custom: scheme pattern https://*.example.com matches"},
+		{"C03", c, ws(with(full, "", "Origin: http://ops.example.com")...), "custom: :// pattern with scheme mismatch (http vs https)"},
+		{"C04", c, ws(with(full, "", "Origin: http://localhost:5173")...), "custom: default localhost pattern no longer applies"},
+		{"C05", c, ws(with(full, "", "Origin: https://example.com")...), "custom: https://*.example.com does not match the bare domain"},
+		{"C06", c, ws(with(full, "", "Origin: http://gw.test")...), "custom: Origin equal to Host is allowed without a pattern"},
+		{"C07", c, ws(full...), "custom: absent Origin"},
+		{"C08", c, ws("Origin: http://evil.test"), "custom: disallowed Origin without upgrade headers"},
+		{"C09", c, ws(with(full, "", "Origin: http://evil.test")...), "custom: disallowed Origin with full upgrade headers"},
+		{"C10", c, ws(with(full, "", "Origin: http://CONSOLE.Fleet.Test")...), "custom: pattern match is case-insensitive"},
+		{"C11", c, ws(with(full, "", "Origin: https://console.fleet.test:443")...), "custom: explicit port does not match host pattern console.fleet.test"},
+		{"C12", "[ localhost:*", ws(with(full, "", "Origin: http://localhost:5173")...), "bad pattern before a matching one"},
+		{"C13", "localhost:* [", ws(with(full, "", "Origin: http://localhost:5173")...), "bad pattern after a matching one"},
+		{"C14", "[", ws(with(full, "", "Origin: http://gw.test")...), "bad pattern only, Origin equal to Host"},
+		{"C15", "[", ws(full...), "bad pattern only, absent Origin"},
+		{"C16", `\[::1\]:*`, ws(with(full, "", "Origin: http://[::1]:5173")...), "escaped IPv6 pattern matches http://[::1]:5173"},
+		{"C17", "[::1]:*", ws(with(full, "", "Origin: http://[::1]:5173")...), "unescaped IPv6 pattern is a character class and does not match"},
+		{"C18", "null", ws(with(full, "", "Origin: null")...), "pattern null does not admit Origin null (empty host)"},
+		{"C19", "*", ws(with(full, "", "Origin: http://anything.test:1234")...), "pattern * matches any host"},
+		{"C20", "*", ws(with(full, "", "Origin: null")...), "pattern * matches the empty host of Origin null"},
+		{"C21", "https://console.fleet.test", ws(with(full, "", "Origin: https://console.fleet.test")...), "exact scheme pattern matches"},
+		// round 1 (review R0-HSK-1/2/3, V-W5-EDGE): fragment escapes, IP literals, key padding and spaces, UTF-8 hosts
+		{"F01", d, ws(with(full, "", "Origin: http://gw.test#%zz")...), "fragment with a bad escape, host equal to Host"},
+		{"F02", d, ws(with(full, "", "Origin: http://localhost:5173#%zz")...), "fragment with a bad escape, host matches localhost:*"},
+		{"F03", d, ws(with(full, "", "Origin: http://localhost:5173#ok%20frag")...), "valid fragment, host matches localhost:*"},
+		{"F04", "*", ws(with(full, "", "Origin: http://[::g]")...), "bracketed host that is not an IPv6 address"},
+		{"F05", "*", ws(with(full, "", "Origin: http://[1.2.3.4]")...), "bracketed IPv4 address"},
+		{"F06", "*", ws(with(full, "", "Origin: http://[fe80::1%25en0]:80")...), "IPv6 zone"},
+		{"F07", "*", ws(with(full, "", "Origin: http://[fe80::1%25%zz]")...), "IPv6 zone with a bad escape"},
+		{"F08", "*", ws(with(full, "", "Origin: http://[::1]x")...), "text after the closing bracket"},
+		{"F09", "*", ws(with(full, "", "Origin: http://a[::1]")...), "open bracket not at the start of the host"},
+		{"F10", "*", ws(with(full, "", "Origin: http://[]")...), "empty IP literal"},
+		{"F11", "*", ws(with(full, "", "Origin: http://[1:2:3:4:5:6:7:8:9]")...), "IPv6 literal with too many groups"},
+		{"F12", "*", ws(with(full, "", "Origin: http://[::ffff:1.2.3.4]")...), "IPv4-mapped IPv6 literal"},
+		{"F13", "*", ws(with(full, "", "Origin: http://[1::2::3]")...), "IPv6 literal with two ::"},
+		{"F14", "*", ws(with(full, "", "Origin: http://[12345::1]")...), "IPv6 group with five hex digits"},
+		{"K09", d, ws(with(full, "Sec-WebSocket-Key", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ")...), "unpadded Sec-WebSocket-Key"},
+		{"K10", d, ws(with(full, "Sec-WebSocket-Key", "Sec-WebSocket-Key: "+goodKey+"\u00a0")...), "Sec-WebSocket-Key followed by UTF-8 NBSP"},
+		{"K11", d, ws(with(full, "Sec-WebSocket-Key", "Sec-WebSocket-Key: "+goodKey+"\x85")...), "Sec-WebSocket-Key followed by a raw 0x85 byte"},
+		{"K12", d, ws(with(full, "Sec-WebSocket-Key", "Sec-WebSocket-Key: \xa0"+goodKey)...), "Sec-WebSocket-Key preceded by a raw 0xA0 byte"},
+		{"U01", d, ws(with(full, "", "Origin: http://gw.te\u017ft")...), "UTF-8 Origin host equal to Host under case folding (U+017F)"},
+		{"U02", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: k.test"}, with(full, "", "Origin: http://\u212a.test")...)...), "Kelvin sign Origin host equal to Host k.test under case folding"},
+		{"U03", "?.test", ws(with(full, "", "Origin: http://\u00e9.test")...), "pattern ? matches one multi-byte rune"},
+		{"U04", "\u00e9.test", ws(with(full, "", "Origin: http://\u00c9.test")...), "pattern match lower-cases a non-ASCII host"},
+		{"U05", "*", ws(with(full, "", "Origin: http://\xff.test")...), "invalid UTF-8 byte in the Origin host"},
+		// round 2 (review R0-HSK-1/3, R1-HSK-1/2/3)
+		{"X01", "*", ws(with(full, "", "Origin: http://[fe80::1%25%C3%A9]")...), "IPv6 zone with an escaped non-ASCII byte"},
+		{"X02", d, ws(with(full, "", "Origin: http://a%z:b@gw.test")...), "userinfo with a bad escape in the username"},
+		{"X03", d, ws(with(full, "", "Origin: http://a:b%z@gw.test")...), "userinfo with a bad escape in the password"},
+		{"X04", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: i.test"}, with(full, "", "Origin: http://\u0131.test")...)...), "dotless i Origin host against Host i.test"},
+		{"X05", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: i.test"}, with(full, "", "Origin: http://\u0130.test")...)...), "dotted I Origin host against Host i.test"},
+		{"X06", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: I.TEST"}, with(full, "", "Origin: http://\u0131.test")...)...), "dotless i Origin host against Host I.TEST"},
+		{"X07", d, req("GET", "/ws", "HTTP/1.1", append([]string{"Host: i.test"}, with(full, "", "Origin: http://%C4%B0.test")...)...), "escaped dotted I Origin host against Host i.test"},
+		{"X08", "*??.example.com", ws(with(full, "", "Origin: http://\u20ac.example.com")...), "pattern * then ?? over a three-byte rune"},
+		{"X09", "*[^\u00e9]", ws(with(full, "", "Origin: http://\u00e9")...), "pattern * then a negated class over a two-byte rune"},
+		{"X10", "\u0264.test", ws(with(full, "", "Origin: http://\ua7cb.test")...), "U+A7CB (Unicode 16): Go 1.26 tables (Unicode 15) do not lower it to U+0264"},
+		{"X11", d, ws(with(full, "", "Origin: http://\ua7cb.test")...), "U+A7CB in the 403 body: not printable for strconv.Quote under Unicode 15"},
+		{"X12", d, req("GET", "http://evil.test/ws", "HTTP/1.1", append([]string{"Host: gw.test"}, with(full, "", "Origin: http://evil.test")...)...), "absolute-form target: Origin equals the target host, not the Host header"},
+		{"X13", d, req("GET", "http://evil.test/ws", "HTTP/1.1", append([]string{"Host: gw.test"}, with(full, "", "Origin: http://gw.test")...)...), "absolute-form target: Origin equals the Host header only"},
+		{"X14", d, req("GET", "http://gw.test/ws", "HTTP/1.1", append([]string{"Host: gw.test"}, with(full, "", "Origin: http://evil.test")...)...), "absolute-form target consistent with the Host header"},
+	} {
+		rows = append(rows, httpRow(addr, x.id, x.origins, x.request, x.detail))
+	}
+	rows = append(rows, rsv1Row(addr, "R01"))
+	rows = append(rows,
+		limitRow(addr, "L01", 0x1, 1<<20, []byte("a")),
+		limitRow(addr, "L02", 0x2, 1<<20, []byte{0xff}),
+		limitRow(addr, "L03", 0x1, 1<<20+1, []byte("a")),
+		limitRow(addr, "L04", 0x2, 1<<20+1, []byte{0xff}),
+		limitRow(addr, "L05", 0x1, 1<<20, []byte("\u00e9")),
+	)
+	writeJSONL(os.Args[1], "origin.jsonl", rows)
+	fmt.Fprintf(os.Stderr, "origingen: %d rows\n", len(rows))
+}
+
+// verbatimBlocks extracts every BEGIN VERBATIM ... END VERBATIM block from src.
+func verbatimBlocks(src string) (names []string, blocks []string) {
+	const begin, end = "// ===== BEGIN VERBATIM ", "// ===== END VERBATIM"
+	lines := strings.SplitAfter(src, "\n")
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(t, begin) {
+			continue
+		}
+		var sb strings.Builder
+		j := i + 1
+		for ; j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), end); j++ {
+			sb.WriteString(lines[j])
+		}
+		if j == len(lines) {
+			return nil, nil
+		}
+		// gofmt may put a blank line next to a marker; those lines are not part of the block.
+		blk := strings.TrimLeft(sb.String(), "\n")
+		for strings.HasSuffix(blk, "\n\n") {
+			blk = blk[:len(blk)-1]
+		}
+		names = append(names, strings.TrimSuffix(strings.TrimPrefix(t, begin), " ====="))
+		blocks = append(blocks, blk)
+		i = j
+	}
+	return names, blocks
+}
+
+func repoRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		b, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if err == nil && strings.HasPrefix(string(b), "module github.com/fleetrelay/fleetrelay\n") {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("repository go.mod not found above " + dir)
+		}
+		dir = parent
+	}
+}
+
+// driftGuard exits 3 unless every verbatim block of this file occurs exactly once in
+// cmd/stream-gateway/main.go. It reports to stderr only; outputs carry no guard text.
+func driftGuard() {
+	fail := func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, "drift guard: "+format+"\n", a...)
+		os.Exit(3)
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fail("%v", err)
+	}
+	mainGo, err := os.ReadFile(filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+	if err != nil {
+		fail("%v", err)
+	}
+	names, blocks := verbatimBlocks(selfSource)
+	if len(blocks) != expectedBlocks {
+		fail("expected %d verbatim blocks in own source, found %d", expectedBlocks, len(blocks))
+	}
+	for i, blk := range blocks {
+		if blk == "" || bytes.Count(mainGo, []byte(blk)) != 1 {
+			fail("block %q (%d bytes) does not occur exactly once in %s", names[i], len(blk), filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+		}
+		idx := bytes.Index(mainGo, []byte(blk))
+		first := bytes.Count(mainGo[:idx], []byte("\n")) + 1
+		last := first + strings.Count(blk, "\n") - 1
+		fmt.Fprintf(os.Stderr, "drift guard OK: block %s = %d bytes at main.go:%d-%d\n", names[i], len(blk), first, last)
+	}
+}
+
+// writeJSONL writes one encoding/json object per line.
+func writeJSONL(dir, name string, rows []any) {
+	var buf bytes.Buffer
+	for _, r := range rows {
+		b, err := json.Marshal(r)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+			os.Exit(2)
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+}

@@ -1,0 +1,1652 @@
+#!/usr/bin/env python3
+"""W1 frame differential for the console WebSocket /ws: Go stream-gateway against Java stream-gateway.
+
+Usage:
+  java/scripts/ws-diff --label L
+  java/scripts/ws-diff --label L --sides go,go        (self-check, see below)
+  java/scripts/ws-diff --label L --only NAME[,NAME]   (debug subset; never an acceptance run)
+
+Starts frstack 'L-go' (--java none), then 'L-java' (--java stream-gateway). The two up calls run
+one after the other because both stacks build into build/go-bin; the stacks then run side by side
+on 127.0.0.1 and dynamic ports. Docker names are frj-L-go-* and frj-L-java-*; each cleanup matches
+its own prefix only. A label with a hyphen-separated part 'go', 'go2' or 'java' (for example
+'x-go' or 'x-java-y') is rejected with exit 2 before anything starts: cleanup matches frj-<stack>-*,
+so 'x' (stack 'x-go') would otherwise match the resources of a run labelled 'x-go' (stack
+'x-go-go') or 'x-go-y'. Without such a part no stack label of one run is a prefix (at a '-') of a
+stack label of another run. Both stacks are always stopped (frstack down) on every exit path,
+SIGTERM and SIGHUP included. Before any session, device vacuum-floor-2 must be ONLINE on both stacks.
+
+Every session in SESSIONS runs on both gateways at once: two threads released by one barrier, with
+identical frames and waits. The client is a raw RFC 6455 framer (no JDK or library client): it sends
+an explicit 'Host: gw.test' on both sides, masks every client frame (pongs included), and checks
+that RSV1-3 are clear and MASK is 0 on every received frame (a server must not mask, RFC 6455
+5.1; MASK=1 with an all-zero key is still a masked frame). Fragments read so far are kept on the connection, so a read timeout between two fragments
+loses nothing. Fresh offline devices are registered per session through POST /v1/sessions with
+the internal token, so the frame sequence is the same on both stacks.
+
+Comparison: reassembled messages (first opcode plus payload bytes) and the close code and reason.
+JSON is never re-parsed. Fragmentation is not compared (Tomcat fragments above 8192 bytes).
+Normalization is byte-level substitution of string values only (NORMALIZED_* constants):
+  1. command_id and lease_id values become <ID#n>, numbered per session and per side by first
+     appearance; the same value gets the same placeholder anywhere later in the session.
+  2. created_at, updated_at and last_seen_at at any depth, and expires_at only inside a "lease"
+     object, become <TS> plus the exact offset suffix (Z, +00:00, -08:00 stay distinct); fraction
+     digits are dropped. A value not in RFC 3339 form (one without an offset included) is not
+     substituted and is compared verbatim.
+  3. Command expires_at (outside "lease") is never substituted: it is the fixed
+     2031-01-01T00:00:00.123+02:00 or one strict-watch string per session (now+6s, +02:00, .123),
+     sent identically to both sides.
+  4. idempotency_key, device ids, operator_id, device_sequence and lease_epoch are never substituted.
+Watch frames (a command.status for a command id already seen in the session) form their own stream:
+  strict watch (offline device, QUEUE_UNTIL): exact, statuses PENDING_TRANSPORT then EXPIRED only,
+  and identical across its 3 runs (cross-run report only: command expires_at -> <EXP><digits><offset>
+  and the run's device id -> <RUN-DEVICE>);
+  device-sim watch (vacuum-floor-2): terminal frames equal; every frame keeps the device_id;
+  consecutive statuses differ and follow Go's lifecycle; nothing arrives in the 1 s after terminal.
+Handshakes: status code and body exact; headers except Date by case-insensitive name and exact
+value. Allowed Java differences (design 6.4): no reason phrase; exactly one added 'Connection:
+close' on a 400. No 101 may carry Sec-WebSocket-Extensions or Sec-WebSocket-Protocol.
+Every session except F28 ends with a client close (1000; one session 4000 'bye now') and compares
+the echo. F28 is asserted on its own, after an authenticate whose replies must be equal: after a
+lease.acquire with "payload":null the Go gateway ends the TCP connection without a close frame
+(1006). The Java gateway replies with the 'device_id is required' error frame, answers the
+following frame (a resume) with exactly the 'subscribe first' error frame, and echoes the client's
+1000 close. Both message lists are exact: Go has only the authenticate reply; Java has the
+authenticate reply, those two error frames and nothing else, and any other close code or a close
+timeout is a difference.
+
+Self-check (--sides go,go): starts 'L-go' and 'L-go2', both all-Go, and compares Go with Go under
+the same rules. F28 must then be 1006 on both sides. It validates the harness while no Java /ws
+exists; it is not the W1 acceptance run.
+
+Evidence: build/ws-diff/<L>/ holds meta.json (git SHA, git_dirty: 'git status --porcelain' is not
+empty, versions, parameters, normalization rules and, when the Java side runs, java_artifact: the
+sha256 of java/stream-gateway/target/stream-gateway.jar taken before the stacks start, plus
+sha256_after_up, taken once both stacks are up, and sha256_after_sessions, taken after the last
+session), <session>.<side>.wire.txt (every frame in hex), <session>.<side>.norm.txt (normalized
+messages) and result.json (per-session verdicts, F28, strict cross-run report, exit code). A later
+jar hash that differs from the first (a missing jar counts as a change) is a setup error: meta.json
+is written with both hashes first, and result.json is not written.
+
+Exit 0 when every session matches and F28 holds, 1 on any difference, 2 on a setup error (a
+rejected label and a jar changed during the run included).
+"""
+import argparse
+import base64
+import datetime
+import hashlib
+import json
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import harness
+
+frstack = harness.load_script("frstack")
+
+HOST = "gw.test"
+ORIGIN = "http://localhost:3000"
+DISALLOWED_ORIGIN = "http://evil.test"
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+KEY = base64.b64encode(b"0123456789abcdef").decode("ascii")
+CLIENT_MASK = b"\x01\x02\x03\x04"
+INTERNAL_TOKEN = "dev-internal-only"
+SIM_DEVICE = "vacuum-floor-2"
+REPLY_TIMEOUT = 10.0
+CLOSE_TIMEOUT = 5.0
+FIXED_EXPIRES = b"2031-01-01T00:00:00.123+02:00"
+DEFLATE_OFFER = (
+    "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits",
+    "Sec-WebSocket-Protocol: chat, superchat",
+)
+SIDES = {"go,java": ("go", "java"), "go,go": ("go", "go2")}
+SIDE_NAMES = frozenset(name for pair in SIDES.values() for name in pair)
+JAVA_ARTIFACT = "java/stream-gateway/target/stream-gateway.jar"
+
+# Normalization constants (design-v3 7, rules 1-4).
+NORMALIZED_ID_KEYS = ("command_id", "lease_id")
+NORMALIZED_TS_KEYS = ("created_at", "updated_at", "last_seen_at")
+NORMALIZED_LEASE_TS_KEY = "expires_at"
+NEVER_NORMALIZED = ("idempotency_key", "device_id", "operator_id", "device_sequence", "lease_epoch", "expires_at outside lease")
+
+_STR = rb'"((?:[^"\\]|\\.)*)"'
+ID_KEY_RE = re.compile(rb'(?<=[{,])"(' + b"|".join(k.encode() for k in NORMALIZED_ID_KEYS) + rb')":' + _STR)
+TS_KEY_RE = re.compile(rb'(?<=[{,])"(' + b"|".join(k.encode() for k in NORMALIZED_TS_KEYS) + rb')":' + _STR)
+TS_VALUE_RE = re.compile(rb"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$")
+LEASE_OBJ_RE = re.compile(rb'(?<=[{,])"lease":\{')
+LEASE_EXPIRES_RE = re.compile(rb'(?<=[{,])"expires_at":' + _STR)
+STRING_TOKEN_RE = re.compile(rb'"(?:[^"\\]|\\.)*"')
+STATUS_FRAME_RE = re.compile(rb'^\{"device_id":' + _STR + rb',"payload":\{"command_id":' + _STR)
+STATUS_TAIL = b',"schema_version":1,"type":"command.status"}'
+STATUS_RE = re.compile(rb'(?<=[{,])"status":"([A-Z_]+)"')
+LEASE_ID_RE = re.compile(rb'"payload":\{"lease":\{"lease_id":' + _STR)
+DEVICE_RE = re.compile(rb'^\{"device_id":' + _STR)
+
+UI_TERMINAL = {"SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED", "ACK_TIMEOUT", "REJECTED"}
+LIFECYCLE = {
+    "ACCEPTED": ("PENDING_TRANSPORT", "REJECTED"),
+    "PENDING_TRANSPORT": ("DISPATCHED", "EXPIRED", "CANCELLED"),
+    "DISPATCHED": ("SUCCEEDED", "FAILED", "ACK_TIMEOUT"),
+    "ACK_TIMEOUT": ("SUCCEEDED", "FAILED"),
+}
+
+
+class SetupError(Exception):
+    pass
+
+
+class ConnectionClosed(Exception):
+    pass
+
+
+class ProtocolError(Exception):
+    pass
+
+
+class PeerClose(Exception):
+    def __init__(self, payload, rsv=0):
+        super().__init__(payload)
+        self.payload = payload
+        self.rsv = rsv
+
+
+# ---------------------------------------------------------------- framer (copied from wsprobe-diff, extended)
+
+def accept_value(key):
+    return base64.b64encode(hashlib.sha1(key.encode("ascii") + GUID).digest()).decode("ascii")
+
+
+class BufConn:
+    """A socket plus bytes already read past a boundary. fill() keeps partial data on a timeout.
+
+    msg_opcode, msg_parts and msg_rsvs hold the data message read_message is assembling, so the
+    fragments read before a timeout are still there on the next call.
+    """
+
+    def __init__(self, conn, rest=b""):
+        self.conn = conn
+        self.buf = bytearray(rest)
+        self.msg_opcode = None
+        self.msg_parts = []
+        self.msg_rsvs = []
+
+    def fill(self, n):
+        while len(self.buf) < n:
+            chunk = self.conn.recv(65536)
+            if not chunk:
+                raise ConnectionClosed()
+            self.buf.extend(chunk)
+
+    def recv(self, n):
+        if self.buf:
+            take = bytes(self.buf[:n])
+            del self.buf[:n]
+            return take
+        return self.conn.recv(n)
+
+    def sendall(self, data):
+        self.conn.sendall(data)
+
+    def settimeout(self, timeout):
+        self.conn.settimeout(timeout)
+
+    def close(self):
+        self.conn.close()
+
+
+def read_headers(conn):
+    data = bytearray()
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(4096)
+        if not chunk:
+            raise ConnectionClosed()
+        data.extend(chunk)
+        if len(data) > 65536:
+            raise ProtocolError("handshake headers are too large")
+    head, rest = bytes(data).split(b"\r\n\r\n", 1)
+    return head.decode("iso-8859-1"), rest
+
+
+def header_list(head):
+    """[(name, value)] in wire order; the status line is skipped."""
+    out = []
+    for line in head.split("\r\n")[1:]:
+        if ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        out.append((name.strip(), value.strip()))
+    return out
+
+
+def parse_status(status_line):
+    """(protocol, code, reason). reason is '' when the line has no reason phrase."""
+    parts = status_line.split(" ", 2)
+    proto = parts[0] if parts else ""
+    try:
+        code = int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        code = 0
+    reason = parts[2] if len(parts) > 2 else ""
+    return proto, code, reason
+
+
+def client_handshake(conn, path, *, host, origin=None, extra_headers=()):
+    """Send a GET upgrade request and read the response.
+
+    Returns (status_line, head, body, BufConn). head is the raw response head in wire order without
+    the final CRLFCRLF. body is read to Content-Length on a non-101 response (to EOF, at most 2 s,
+    when there is no Content-Length) and is b'' on a 101. The BufConn holds the bytes read past the
+    head (101) or past the body (non-101).
+    """
+    lines = [
+        f"GET {path} HTTP/1.1",
+        f"Host: {host}",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        f"Sec-WebSocket-Key: {KEY}",
+        "Sec-WebSocket-Version: 13",
+    ]
+    if origin is not None:
+        lines.append(f"Origin: {origin}")
+    lines.extend(extra_headers)
+    conn.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("iso-8859-1"))
+    head, rest = read_headers(conn)
+    status_line = head.split("\r\n", 1)[0]
+    _proto, code, _reason = parse_status(status_line)
+    body = b""
+    if code != 101:
+        length = None
+        for name, value in header_list(head):
+            if name.lower() == "content-length":
+                try:
+                    length = int(value)
+                except ValueError:
+                    length = None
+        data = bytearray(rest)
+        if length is not None:
+            while len(data) < length:
+                chunk = conn.recv(length - len(data))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            body, rest = bytes(data[:length]), bytes(data[length:])
+        else:
+            conn.settimeout(2)
+            try:
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+            except (socket.timeout, OSError):
+                pass
+            body, rest = bytes(data), b""
+    return status_line, head, body, BufConn(conn, rest)
+
+
+def read_frame(conn, log=None, masked=None):
+    """One frame from a BufConn: (fin, rsv, opcode, payload). rsv is (b0 & 0x70) >> 4.
+
+    Nothing is consumed until the whole frame is buffered, so a socket timeout loses no bytes.
+    log, when given, receives ('<', raw frame bytes). masked, when given, receives the opcode of a
+    frame whose MASK bit is set (the payload is still unmasked and returned).
+    """
+    conn.fill(2)
+    b0, b1 = conn.buf[0], conn.buf[1]
+    length = b1 & 0x7F
+    pos = 2
+    if length == 126:
+        conn.fill(4)
+        length = int.from_bytes(conn.buf[2:4], "big")
+        pos = 4
+    elif length == 127:
+        conn.fill(10)
+        length = int.from_bytes(conn.buf[2:10], "big")
+        pos = 10
+    mask = None
+    if b1 & 0x80:
+        conn.fill(pos + 4)
+        mask = bytes(conn.buf[pos:pos + 4])
+        pos += 4
+    conn.fill(pos + length)
+    raw = bytes(conn.buf[:pos + length])
+    del conn.buf[:pos + length]
+    payload = raw[pos:]
+    if mask is not None:  # MASK=1, whatever the key: an all-zero key is still a masked frame
+        payload = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+        if masked is not None:
+            masked.append(b0 & 0x0F)
+    if log is not None:
+        log.append(("<", raw))
+    return bool(b0 & 0x80), (b0 & 0x70) >> 4, b0 & 0x0F, payload
+
+
+def client_send_frame(conn, op, payload, fin=True, rsv=0, log=None):
+    """A masked client frame with the given opcode, FIN and RSV bits."""
+    header = bytearray()
+    header.append((0x80 if fin else 0) | ((rsv & 0x7) << 4) | (op & 0x0F))
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(n.to_bytes(2, "big"))
+    else:
+        header.append(0x80 | 127)
+        header.extend(n.to_bytes(8, "big"))
+    header.extend(CLIENT_MASK)
+    masked = bytes(payload[i] ^ CLIENT_MASK[i % 4] for i in range(n))
+    raw = bytes(header) + masked
+    if log is not None:
+        log.append((">", raw))
+    conn.sendall(raw)
+
+
+def client_send_text(conn, payload, log=None):
+    client_send_frame(conn, 0x1, payload, log=log)
+
+
+def client_send_close(conn, code, reason, log=None):
+    client_send_frame(conn, 0x8, code.to_bytes(2, "big") + reason, log=log)
+
+
+def read_message(conn, log=None, control_rsvs=None, masked=None):
+    """(opcode, payload, rsvs): a reassembled data message and the RSV of each of its frames.
+
+    A ping gets a masked pong. A close raises PeerClose. control_rsvs, when given, receives the RSV
+    of every control frame read on the way; masked is passed to read_frame. The fragments read so
+    far live on the BufConn (msg_opcode, msg_parts, msg_rsvs): after a socket timeout between two
+    fragments the next call continues the same message.
+    """
+    while True:
+        fin, rsv, op, payload = read_frame(conn, log, masked)
+        if op >= 0x8:
+            if control_rsvs is not None:
+                control_rsvs.append(rsv)
+            if op == 0x9:
+                client_send_frame(conn, 0xA, payload, log=log)
+                continue
+            if op == 0xA:
+                continue
+            if op == 0x8:
+                raise PeerClose(payload, rsv)
+            raise ProtocolError(f"opcode {op}")
+        if op == 0x0:
+            if conn.msg_opcode is None:
+                raise ProtocolError("continuation without a start frame")
+        elif op in (0x1, 0x2):
+            if conn.msg_opcode is not None:
+                raise ProtocolError("new data frame before the previous message finished")
+            conn.msg_opcode = op
+        else:
+            raise ProtocolError(f"opcode {op}")
+        conn.msg_parts.append(payload)
+        conn.msg_rsvs.append(rsv)
+        if fin:
+            opcode, parts, rsvs = conn.msg_opcode, conn.msg_parts, conn.msg_rsvs
+            conn.msg_opcode, conn.msg_parts, conn.msg_rsvs = None, [], []
+            return opcode, b"".join(parts), rsvs
+
+
+def close_parts(payload):
+    if len(payload) < 2:
+        return 1005, b""
+    return int.from_bytes(payload[:2], "big"), payload[2:]
+
+
+# ---------------------------------------------------------------- normalization
+
+def _match_end(data, start):
+    """Index of the brace or bracket that closes the one at start, honouring JSON strings."""
+    depth = 0
+    in_str = False
+    esc = False
+    for j in range(start, len(data)):
+        c = data[j]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == 0x5C:
+                esc = True
+            elif c == 0x22:
+                in_str = False
+            continue
+        if c == 0x22:
+            in_str = True
+        elif c in (0x7B, 0x5B):
+            depth += 1
+        elif c in (0x7D, 0x5D):
+            depth -= 1
+            if depth == 0:
+                return j
+    return len(data) - 1
+
+
+def _depth(data, start, pos):
+    depth = 0
+    in_str = False
+    esc = False
+    for j in range(start, pos):
+        c = data[j]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == 0x5C:
+                esc = True
+            elif c == 0x22:
+                in_str = False
+            continue
+        if c == 0x22:
+            in_str = True
+        elif c in (0x7B, 0x5B):
+            depth += 1
+        elif c in (0x7D, 0x5D):
+            depth -= 1
+    return depth
+
+
+def _ts(value):
+    m = TS_VALUE_RE.match(value)
+    if not m:
+        return None
+    return b"<TS>" + m.group(2)
+
+
+def lease_spans(payload):
+    for m in LEASE_OBJ_RE.finditer(payload):
+        start = m.end() - 1
+        yield start, _match_end(payload, start)
+
+
+def outside_lease_expires(payload):
+    """(start, end) of every expires_at value that is not a direct member of a lease object."""
+    spans = list(lease_spans(payload))
+    out = []
+    for m in LEASE_EXPIRES_RE.finditer(payload):
+        inside = any(s < m.start() < e and _depth(payload, s, m.start()) == 1 for s, e in spans)
+        if not inside:
+            out.append((m.start(1), m.end(1)))
+    return out
+
+
+class Normalizer:
+    """Per session and per side. Ids are numbered by first appearance."""
+
+    def __init__(self):
+        self.ids = {}
+
+    def placeholder(self, value):
+        return self.ids.get(value)
+
+    def normalize(self, payload):
+        for m in ID_KEY_RE.finditer(payload):
+            value = m.group(2)
+            if value and value not in self.ids:
+                self.ids[value] = b"<ID#%d>" % (len(self.ids) + 1)
+        out = bytearray()
+        last = 0
+        for m in STRING_TOKEN_RE.finditer(payload):
+            value = m.group(0)[1:-1]
+            if value not in self.ids:
+                continue
+            k = m.end()
+            while k < len(payload) and payload[k] in b" \t\r\n":
+                k += 1
+            if k < len(payload) and payload[k] == 0x3A:
+                continue  # a key, not a value
+            out += payload[last:m.start()] + b'"' + self.ids[value] + b'"'
+            last = m.end()
+        out += payload[last:]
+        data = bytes(out)
+
+        def ts_sub(m):
+            replaced = _ts(m.group(2))
+            if replaced is None:
+                return m.group(0)
+            return b'"' + m.group(1) + b'":"' + replaced + b'"'
+
+        data = TS_KEY_RE.sub(ts_sub, data)
+        edits = []
+        for s, e in lease_spans(data):
+            for m in LEASE_EXPIRES_RE.finditer(data, s, e + 1):
+                if _depth(data, s, m.start()) != 1:
+                    continue
+                replaced = _ts(m.group(1))
+                if replaced is not None:
+                    edits.append((m.start(1), m.end(1), replaced))
+        for start, end, value in sorted(edits, reverse=True):
+            data = data[:start] + value + data[end:]
+        return data
+
+
+def command_status_id(payload):
+    """The command_id of a command.status frame, else None (classification only, never compared)."""
+    if not payload.endswith(STATUS_TAIL):
+        return None
+    m = STATUS_FRAME_RE.match(payload)
+    return m.group(2) if m else None
+
+
+def frame_status(payload):
+    found = STATUS_RE.findall(payload)
+    return found[-1].decode() if found else ""
+
+
+def frame_device(payload):
+    m = DEVICE_RE.match(payload)
+    return m.group(1) if m else None
+
+
+def reachable(src, dst):
+    seen = set()
+    todo = list(LIFECYCLE.get(src, ()))
+    while todo:
+        cur = todo.pop()
+        if cur == dst:
+            return True
+        if cur in seen:
+            continue
+        seen.add(cur)
+        todo.extend(LIFECYCLE.get(cur, ()))
+    return False
+
+
+# ---------------------------------------------------------------- data model
+
+class Message:
+    def __init__(self, opcode, payload, rsvs=None, stream="reply", cid=None):
+        self.opcode = opcode
+        self.payload = payload
+        self.rsvs = list(rsvs or [0])
+        self.stream = stream
+        self.cid = cid
+
+
+class Handshake:
+    def __init__(self, status_line, headers, body=b"", head=""):
+        self.status_line = status_line
+        self.headers = list(headers)
+        self.body = body
+        self.head = head or "\r\n".join([status_line] + [f"{n}: {v}" for n, v in headers])
+
+
+class SideRun:
+    def __init__(self, side):
+        self.side = side
+        self.handshake = None
+        self.messages = []
+        self.close = None  # ("close", code, reason) | ("eof",) | ("timeout",)
+        self.control_rsvs = []
+        self.masked_frames = []  # opcode of every received frame with MASK=1
+        self.errors = []
+        self.setup_error = None
+        self.f28 = None
+        self.wire = []
+        self.sent = []
+
+
+def classify(messages):
+    """Mark watch frames: a command.status whose command id an earlier command.status carried."""
+    seen = set()
+    for msg in messages:
+        cid = command_status_id(msg.payload)
+        msg.cid = cid
+        if cid is not None and cid in seen:
+            msg.stream = "watch"
+        else:
+            msg.stream = "reply"
+            if cid is not None:
+                seen.add(cid)
+    return messages
+
+
+def normalized(messages):
+    """[(stream, watch_key, opcode, normalized payload)] in arrival order."""
+    norm = Normalizer()
+    out = []
+    for msg in messages:
+        data = norm.normalize(msg.payload)
+        key = None
+        if msg.stream == "watch":
+            key = norm.placeholder(msg.cid) or msg.cid
+        out.append((msg.stream, key, msg.opcode, data))
+    return out
+
+
+# ---------------------------------------------------------------- frames used by the sessions
+
+AUTH_OP = b'{"schema_version":1,"message_id":"m-auth","type":"authenticate","payload":{"token":"dev-operator-token"}}'
+AUTH_VIEWER = b'{"schema_version":1,"type":"authenticate","payload":{"token":"dev-viewer-token"}}'
+AUTH_WRONG = b'{"schema_version":1,"type":"authenticate","payload":{"token":"wrong-token"}}'
+SUBSCRIBE = b'{"schema_version":1,"type":"subscribe"}'
+RESUME = b'{"schema_version":1,"type":"resume"}'
+SEQ_A = bytes.fromhex("F0908041E28242EDA080C0AF")
+F28_FRAME = b'{"schema_version":1,"type":"lease.acquire","device_id":"vacuum-floor-2","payload":null}'
+F28_ERROR = b'{"device_id":"vacuum-floor-2","payload":{"message":"device_id is required"},"schema_version":1,"type":"error"}'
+SUBSCRIBE_FIRST = b'{"device_id":"","payload":{"message":"subscribe first"},"schema_version":1,"type":"error"}'
+NUMBERS = b'{"a":0.12345678901234567890,"b":1.50,"c":100.00,"d":0.0001}'
+HTML_PAYLOAD = b'{"note":"a<b & c> \xe2\x80\xa8 caf\xc3\xa9 \\u2028 \xe2\x9c\x93"}'
+BLOB = b'{"blob":"' + b"x" * 20480 + b'"}'
+
+
+def lease_acquire(device, payload=b"{}"):
+    return b'{"schema_version":1,"type":"lease.acquire","device_id":"' + device + b'","payload":' + payload + b"}"
+
+
+def command_request(device, key, payload, policy=b"QUEUE_UNTIL", expires=FIXED_EXPIRES, ctype=b"START_TASK"):
+    return (
+        b'{"schema_version":1,"message_id":"' + key + b'","type":"command.request","device_id":"' + device
+        + b'","payload":{"lease_id":"@LEASE@","idempotency_key":"' + key + b'","command_type":"' + ctype
+        + b'","payload":' + payload + b',"delivery_policy":"' + policy + b'","expires_at":"' + expires + b'"}}'
+    )
+
+
+def strict_expiry(now=None):
+    """now+6 s in +02:00 with the fraction .123, as one string for both sides."""
+    zone = datetime.timezone(datetime.timedelta(hours=2))
+    t = datetime.datetime.fromtimestamp(int(time.time() if now is None else now) + 6, zone)
+    return t.strftime("%Y-%m-%dT%H:%M:%S").encode() + b".123+02:00"
+
+
+class Session:
+    def __init__(self, name, steps, *, devices=(), origin=ORIGIN, extra_headers=(), kind="ws",
+                 close=(1000, b""), watch=None, prepare=None, run_device=None):
+        self.name = name
+        self.steps = steps
+        self.devices = devices
+        self.origin = origin
+        self.extra_headers = extra_headers
+        self.kind = kind
+        self.close = close
+        self.watch = watch
+        self.prepare = prepare
+        self.run_device = run_device
+
+
+def T(payload):
+    return ("text", payload, 1)
+
+
+def B(payload):
+    return ("binary", payload, 1)
+
+
+def _strict(n):
+    device = f"wsd-strict-{n}".encode()
+    return Session(
+        f"strict-watch-{n}",
+        [
+            T(AUTH_OP),
+            T(lease_acquire(device)),
+            # One key for every run: keys are unique per device, and the cross-run trace stays comparable.
+            T(command_request(device, b"wsd-strict-key", HTML_PAYLOAD, expires=b"@EXP@")),
+            # EXPIRED lands 6-14 s after create; hold 16 s (Go's watcher deadline is expires_at+10 s).
+            ("watch", 18.0, 1.0, 16.0),
+        ],
+        devices=(device.decode(),),
+        watch="strict",
+        prepare=lambda: {b"@EXP@": strict_expiry()},
+        run_device=device,
+    )
+
+
+SESSIONS = [
+    Session("auth-good", [T(AUTH_OP)]),
+    Session("auth-wrong", [T(AUTH_WRONG), T(SUBSCRIBE), T(RESUME)]),
+    Session("auth-viewer", [T(AUTH_VIEWER), T(SUBSCRIBE), T(lease_acquire(b"vacuum-floor-2")), T(RESUME)]),
+    Session("reauth-failed", [T(AUTH_OP), T(AUTH_WRONG), T(SUBSCRIBE)]),
+    Session("decode-errors", [
+        T(b'{"schema_version":1,"type":"authenticate"'),
+        T(b'{"schema_version":"1","type":"resume"}'),
+        T(b'{"schema_version":1.0,"type":"resume"}'),
+        T(b'{"schema_version":1e0,"type":"resume"}'),
+        T(b'{"schema_version":1.5,"type":"resume"}'),
+        T(b'{"schema_version":-0,"type":"resume"}'),
+        T(b'{"schema_version":true,"type":"resume"}'),
+        T(b'{"schema_version":null,"type":"resume"}'),
+        T(b'{"schema_version":1,"message_id":5,"type":"resume"}'),
+        T(b""),
+        B(b""),
+        T(b'{"schema_version":1,"type":"bogus","device_id":"d-unknown"}'),
+        T(AUTH_OP),
+    ]),
+    Session("case-fold", [
+        T(b'{"\xc5\xbfchema_version":1,"type":"resume"}'),
+        T(b'{"schema_version":1,"TYPE":"subscribe"}'),
+        T(b'{"schema_version":1,"type":"authenticate","payload":{"Token":"dev-viewer-token"}}'),
+        T(b'{"schema_version":1,"type":"authenticate","payload":{"to\xe2\x84\xaaen":"dev-operator-token"}}'),
+        T(b'{"schema_version":1,"type":"subscribe","TYPE":"resume"}'),
+        T(b'{"schema_version":1,"Type":"resume","type":"subscribe"}'),
+        T(b'{"Schema_Version":1,"Device_ID":"d-fold","TYPE":"bogus"}'),
+        T(b'{"schema_version":1,"type":"authenticate","payload":{"token":"dev-operator-token","TOKEN":"nope"}}'),
+    ], close=(4000, b"bye now")),
+    Session("binary", [
+        B(b'{"schema_version":1,"type":"lease.acquire","device_id":"' + SEQ_A + b'","payload":{}}'),
+        B(AUTH_OP),
+        B(b'{"schema_version":1,"type":"\xff\xfeauth"}'),
+        B(b'{"schema_version":1,"type":"bogus","device_id":"dev\xffice"}'),
+        B(b"\xef\xbb\xbf" + RESUME),
+        T(RESUME + b" {}"),
+        T(RESUME + b"x"),
+        B(RESUME + b" {}"),
+        B(RESUME + b"x"),
+    ]),
+    Session("order", [
+        T(RESUME),
+        T(SUBSCRIBE),
+        T(lease_acquire(b"vacuum-floor-2")),
+        T(AUTH_OP),
+        T(RESUME),
+        T(SUBSCRIBE),
+        T(RESUME),
+        T(b'{"schema_version":1,"type":"lease.acquire","payload":{}}'),
+        T(RESUME),
+        T(b'{"schema_version":1,"type":"command.request","payload":{"command_type":"START_TASK"}}'),
+        T(RESUME),
+    ]),
+    Session("html", [
+        T(AUTH_OP),
+        T(lease_acquire(b"wsd-html")),
+        T(command_request(b"wsd-html", b"wsd-html-1", HTML_PAYLOAD)),
+    ], devices=("wsd-html",)),
+    Session("data", [
+        T(AUTH_OP),
+        T(SUBSCRIBE),
+        T(lease_acquire(b"wsd-data", b'{"ttl_seconds":30.0}')),
+        T(command_request(b"wsd-data", b"wsd-data-numbers", NUMBERS)),
+        T(command_request(b"wsd-data", b"wsd-data-20k", BLOB)),
+        T(command_request(b"wsd-data", b"wsd-data-online", b"{}", policy=b"REQUIRE_ONLINE")),
+        T(RESUME),
+    ], devices=("wsd-data",)),
+    Session("deflate", [
+        T(AUTH_OP),
+        T(SUBSCRIBE),
+        T(lease_acquire(b"wsd-deflate")),
+        T(command_request(b"wsd-deflate", b"wsd-deflate-20k", BLOB)),
+    ], devices=("wsd-deflate",), extra_headers=DEFLATE_OFFER),
+    Session("origin-absent", [T(AUTH_OP)], origin=None),
+    Session("origin-disallowed", [], origin=DISALLOWED_ORIGIN, kind="http"),
+    Session("devsim-watch", [
+        T(AUTH_OP),
+        T(lease_acquire(b"vacuum-floor-2")),
+        T(command_request(b"vacuum-floor-2", b"wsd-devsim-1", b"{}", policy=b"REQUIRE_ONLINE", ctype=b"PAUSE_TASK")),
+        ("watch", 20.0, 1.0),
+    ], watch="devsim"),
+    Session("reauth-viewer-watch", [
+        T(AUTH_OP),
+        T(lease_acquire(b"vacuum-floor-2")),
+        T(command_request(b"vacuum-floor-2", b"wsd-reauth-1", b"{}", policy=b"REQUIRE_ONLINE", ctype=b"PAUSE_TASK")),
+        T(AUTH_VIEWER),
+        ("watch", 20.0, 1.0),
+        T(command_request(b"vacuum-floor-2", b"wsd-reauth-2", b"{}", policy=b"REQUIRE_ONLINE", ctype=b"PAUSE_TASK")),
+    ], watch="devsim"),
+    _strict(1),
+    _strict(2),
+    _strict(3),
+    Session("f28", [T(AUTH_OP), ("f28",)], kind="f28"),
+]
+
+
+# ---------------------------------------------------------------- running one session on one side
+
+class Ctx:
+    def __init__(self, params):
+        self.params = params
+        self.lease = None
+        self.seen = set()
+        self.watched = []
+        self.done = set()
+
+
+def _fill(payload, ctx):
+    data = payload.replace(b"@LEASE@", ctx.lease or b"no-lease")
+    for key, value in ctx.params.items():
+        data = data.replace(key, value)
+    return data
+
+
+def receive(run, conn, ctx, timeout):
+    """One message, 'timeout', 'close' or 'eof'. Watch frames are classified as they arrive.
+
+    A timeout keeps any fragments already read on conn; the next call continues that message.
+    """
+    conn.settimeout(max(timeout, 0.01))
+    try:
+        opcode, payload, rsvs = read_message(conn, run.wire, run.control_rsvs, run.masked_frames)
+    except socket.timeout:
+        return "timeout"
+    except PeerClose as exc:
+        code, reason = close_parts(exc.payload)
+        run.close = ("close", code, reason)
+        return "close"
+    except (ConnectionClosed, ConnectionError):
+        run.close = ("eof",)
+        return "eof"
+    except ProtocolError as exc:
+        run.errors.append(f"protocol error: {exc}")
+        run.close = ("eof",)
+        return "eof"
+    except OSError:
+        run.close = ("eof",)
+        return "eof"
+    msg = Message(opcode, payload, rsvs)
+    cid = command_status_id(payload)
+    msg.cid = cid
+    if cid is not None and cid in ctx.seen:
+        msg.stream = "watch"
+        if frame_status(payload) in UI_TERMINAL:
+            ctx.done.add(cid)
+    else:
+        if cid is not None:
+            ctx.seen.add(cid)
+            ctx.watched.append(cid)
+            if frame_status(payload) in UI_TERMINAL:
+                ctx.done.add(cid)
+        found = LEASE_ID_RE.search(payload)
+        if found:
+            ctx.lease = found.group(1)
+    run.messages.append(msg)
+    return msg
+
+
+def expect_replies(run, conn, ctx, count, what):
+    got = 0
+    while got < count:
+        r = receive(run, conn, ctx, REPLY_TIMEOUT)
+        if r == "timeout":
+            run.errors.append(f"no reply within {REPLY_TIMEOUT}s to {what}")
+            return False
+        if r in ("close", "eof"):
+            return False
+        if r.stream == "reply":
+            got += 1
+    return True
+
+
+def wait_watch(run, conn, ctx, timeout, quiet, hold=0.0):
+    """Read until every watched command has a UI-terminal frame, then keep reading for quiet
+    seconds (and at least until hold seconds after the step started). Frames are recorded."""
+    started = time.monotonic()
+    deadline = started + timeout
+    while any(cid not in ctx.done for cid in ctx.watched):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            run.errors.append(f"watch did not reach a UI-terminal status within {timeout}s")
+            return True
+        r = receive(run, conn, ctx, left)
+        if r in ("close", "eof"):
+            return False
+        if r == "timeout":
+            continue
+    end = max(time.monotonic() + quiet, started + hold)
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return True
+        r = receive(run, conn, ctx, left)
+        if r in ("close", "eof"):
+            return False
+
+
+def close_session(run, conn, ctx, code, reason):
+    client_send_close(conn, code, reason, log=run.wire)
+    deadline = time.monotonic() + CLOSE_TIMEOUT
+    while run.close is None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            run.close = ("timeout",)
+            return
+        r = receive(run, conn, ctx, left)
+        if r == "timeout":
+            run.close = ("timeout",)
+            return
+
+
+def f28_step(run, conn, ctx):
+    client_send_text(conn, F28_FRAME, log=run.wire)
+    r = receive(run, conn, ctx, CLOSE_TIMEOUT)
+    if r == "eof":
+        run.f28 = "eof"
+        return False
+    if r == "close":
+        run.f28 = "close %d %r" % (run.close[1], run.close[2])
+        return False
+    if r == "timeout":
+        run.f28 = "no frame and no close within %ss" % CLOSE_TIMEOUT
+        return True
+    if r.payload != F28_ERROR:
+        run.f28 = "unexpected frame " + r.payload.decode("utf-8", "replace")[:200]
+        return True
+    client_send_text(conn, RESUME, log=run.wire)
+    r = receive(run, conn, ctx, REPLY_TIMEOUT)
+    if isinstance(r, Message) and r.payload == SUBSCRIBE_FIRST:
+        run.f28 = "accepted"
+        return True
+    shown = r if isinstance(r, str) else r.payload.decode("utf-8", "replace")[:200]
+    run.f28 = "error frame, then the following frame got " + shown
+    return r not in ("close", "eof")
+
+
+def register_device(control_url, device_id):
+    body = json.dumps({
+        "device": {
+            "device_id": device_id,
+            "display_name": device_id,
+            "adapter_type": "vacuum-sim",
+            "capabilities": ["START_TASK", "PAUSE_TASK"],
+        },
+        "gateway_id": "gateway-a",
+    }).encode()
+    request = urllib.request.Request(control_url + "/v1/sessions", data=body, method="POST")
+    request.add_header("Content-Type", "application/json")
+    request.add_header("X-FleetRelay-Internal-Token", INTERNAL_TOKEN)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            if response.status != 201:
+                raise SetupError(f"POST /v1/sessions {device_id} -> {response.status}")
+    except urllib.error.HTTPError as exc:
+        raise SetupError(f"POST /v1/sessions {device_id} -> {exc.code} {exc.read()[:200]!r}") from exc
+    except (OSError, urllib.error.URLError) as exc:
+        raise SetupError(f"POST /v1/sessions {device_id}: {exc}") from exc
+
+
+def drive_session(run, sock, session, params):
+    """Handshake, steps and the closing handshake of one session on a connected socket.
+
+    Everything is recorded on run; a socket or protocol failure becomes a run error and close eof.
+    """
+    try:
+        status_line, head, body, conn = client_handshake(
+            sock, "/ws", host=HOST, origin=session.origin, extra_headers=session.extra_headers,
+        )
+        run.handshake = Handshake(status_line, header_list(head), body, head)
+        if parse_status(status_line)[1] != 101:
+            return run
+        ctx = Ctx(params)
+        alive = True
+        for step in session.steps:
+            kind = step[0]
+            if kind in ("text", "binary"):
+                payload = _fill(step[1], ctx)
+                op = 0x1 if kind == "text" else 0x2
+                run.sent.append((op, payload))
+                client_send_frame(conn, op, payload, log=run.wire)
+                alive = expect_replies(run, conn, ctx, step[2], f"{kind} frame {len(run.sent)}")
+            elif kind == "watch":
+                alive = wait_watch(run, conn, ctx, *step[1:])
+            elif kind == "f28":
+                alive = f28_step(run, conn, ctx)
+            if not alive:
+                break
+        if alive and run.close is None:
+            close_session(run, conn, ctx, session.close[0], session.close[1])
+    except (OSError, ConnectionClosed, ProtocolError) as exc:
+        run.errors.append(f"{type(exc).__name__}: {exc}")
+        if run.close is None:
+            run.close = ("eof",)
+    return run
+
+
+def run_side(stack, session, params, barrier):
+    run = SideRun(stack["side"])
+    try:
+        for device in session.devices:
+            register_device(stack["control"], device)
+    except SetupError as exc:
+        run.setup_error = str(exc)
+        barrier.abort()
+        return run
+    try:
+        barrier.wait()
+    except threading.BrokenBarrierError:
+        run.setup_error = "the other side did not reach the session barrier"
+        return run
+    sock = None
+    try:
+        host, port = stack["gateway"]
+        sock = socket.create_connection((host, port), timeout=REPLY_TIMEOUT)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        drive_session(run, sock, session, params)
+    except OSError as exc:  # the connect itself; drive_session records its own errors
+        run.errors.append(f"{type(exc).__name__}: {exc}")
+        if run.close is None:
+            run.close = ("eof",)
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return run
+
+
+def run_pair(stacks, session):
+    params = session.prepare() if session.prepare else {}
+    barrier = threading.Barrier(len(stacks), timeout=120)
+    runs = [None] * len(stacks)
+
+    def work(i):
+        try:
+            runs[i] = run_side(stacks[i], session, params, barrier)
+        except Exception as exc:  # a harness bug; reported as a setup error
+            failed = SideRun(stacks[i]["side"])
+            failed.setup_error = f"{type(exc).__name__}: {exc}"
+            runs[i] = failed
+            barrier.abort()
+
+    threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(len(stacks))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=240)
+    for i, thread in enumerate(threads):
+        if thread.is_alive() or runs[i] is None:
+            stuck = SideRun(stacks[i]["side"])
+            stuck.setup_error = "session thread did not finish"
+            runs[i] = stuck
+    return params, runs
+
+
+# ---------------------------------------------------------------- comparison
+
+def short(data, limit=300):
+    text = data.decode("utf-8", "backslashreplace") if isinstance(data, bytes) else str(data)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def side_handshake_problems(side, hs):
+    problems = []
+    if hs is None:
+        return [f"{side}: no handshake response"]
+    if parse_status(hs.status_line)[1] != 101:
+        return problems
+    names = {n.lower(): v for n, v in hs.headers}
+    for banned in ("sec-websocket-extensions", "sec-websocket-protocol"):
+        if banned in names:
+            problems.append(f"{side}: 101 carries {banned}: {names[banned]}")
+    if names.get("sec-websocket-accept") != accept_value(KEY):
+        problems.append(f"{side}: 101 Sec-WebSocket-Accept {names.get('sec-websocket-accept')!r}")
+    return problems
+
+
+def handshake_problems(go, other, allow_java):
+    """Status code and body exact; headers except Date by lower-case name and exact value.
+
+    With allow_java: the other side may lack the reason phrase, and may add exactly
+    'Connection: close' on a 400 (design 6.4 (a), (c)).
+    """
+    if go is None or other is None:
+        return ["handshake missing on a side"]
+    problems = []
+    gp, gc, gr = parse_status(go.status_line)
+    op, oc, orr = parse_status(other.status_line)
+    if gc != oc:
+        problems.append(f"status code {gc} vs {oc}")
+    if gp != op:
+        problems.append(f"protocol {gp} vs {op}")
+    if gr != orr and not (allow_java and orr == ""):
+        problems.append(f"reason phrase {gr!r} vs {orr!r}")
+    go_h = sorted((n.lower(), v) for n, v in go.headers if n.lower() != "date")
+    other_h = sorted((n.lower(), v) for n, v in other.headers if n.lower() != "date")
+    extra = list(other_h)
+    missing = []
+    for item in go_h:
+        if item in extra:
+            extra.remove(item)
+        else:
+            missing.append(item)
+    if allow_java and gc == 400 and extra == [("connection", "close")] and not missing:
+        extra = []
+    if extra or missing:
+        problems.append(f"headers: missing {missing} extra {extra}")
+    if go.body != other.body:
+        problems.append(f"body {short(go.body)!r} vs {short(other.body)!r}")
+    return problems
+
+
+def rsv_problems(run):
+    """RSV1-3 set on any received frame, or MASK=1 on any server frame (RFC 6455 5.1)."""
+    out = []
+    for i, msg in enumerate(run.messages):
+        if any(msg.rsvs):
+            out.append(f"{run.side}: message {i} has RSV bits {msg.rsvs}")
+    if any(run.control_rsvs):
+        out.append(f"{run.side}: a control frame has RSV bits {run.control_rsvs}")
+    if run.masked_frames:
+        out.append(f"{run.side}: server frames with MASK=1, opcodes {run.masked_frames}")
+    return out
+
+
+def streams(run):
+    classify(run.messages)
+    norm = normalized(run.messages)
+    replies = [(op, data) for stream, _key, op, data in norm if stream == "reply"]
+    watches = {}
+    for stream, key, op, data in norm:
+        if stream == "watch":
+            watches.setdefault(key, []).append((op, data))
+    return norm, replies, watches
+
+
+def create_frames(run):
+    """{watch key: (create status, create device)} for each command whose create echo is a reply."""
+    out = {}
+    nz = Normalizer()
+    for msg in run.messages:
+        nz.normalize(msg.payload)
+        if msg.stream == "reply" and msg.cid is not None:
+            key = nz.placeholder(msg.cid) or msg.cid
+            out[key] = (frame_status(msg.payload), frame_device(msg.payload))
+    return out
+
+
+def devsim_problems(side, creates, watches):
+    problems = []
+    for key, (status, device) in creates.items():
+        frames = watches.get(key, [])
+        if not frames:
+            problems.append(f"{side}: watch {short(key)} has no terminal frame")
+            continue
+        statuses = [status] + [frame_status(data) for _op, data in frames]
+        for prev, cur in zip(statuses, statuses[1:]):
+            if prev == cur:
+                problems.append(f"{side}: watch {short(key)} repeats {cur}")
+            elif not reachable(prev, cur):
+                problems.append(f"{side}: watch {short(key)} {prev} -> {cur} is not in Go's lifecycle")
+        if statuses[-1] not in UI_TERMINAL:
+            problems.append(f"{side}: watch {short(key)} ends at {statuses[-1]}, not UI-terminal")
+        for st in statuses[1:-1]:
+            if st in UI_TERMINAL:
+                problems.append(f"{side}: watch {short(key)} has a frame after terminal {st}")
+        for _op, data in frames:
+            if frame_device(data) != device:
+                problems.append(f"{side}: watch {short(key)} frame device_id {short(frame_device(data) or b'')}")
+    for key in watches:
+        if key not in creates:
+            problems.append(f"{side}: watch frames for {short(key)} without a create echo")
+    return problems
+
+
+def strict_problems(side, creates, watches):
+    problems = []
+    if len(creates) != 1:
+        problems.append(f"{side}: strict watch expects one command, got {len(creates)}")
+    for key, (status, _device) in creates.items():
+        statuses = [frame_status(data) for _op, data in watches.get(key, [])]
+        if status != "PENDING_TRANSPORT" or statuses != ["EXPIRED"]:
+            problems.append(f"{side}: strict watch statuses {[status] + statuses}, want PENDING_TRANSPORT then EXPIRED")
+    return problems
+
+
+def _first_difference(got, want):
+    n = min(len(got), len(want))
+    idx = next((i for i in range(n) if got[i] != want[i]), n)
+    shown = [f"op={lst[idx][0]} {short(lst[idx][1])}" if idx < len(lst) else "missing" for lst in (got, want)]
+    return idx, shown[0], shown[1]
+
+
+def f28_problems(mode, a, b, sent_close=("close", 1000, b"")):
+    """F28 verdicts and exact message lists. a is Go; b is Java (mode 'diff') or Go (mode 'self').
+
+    Both authenticate replies are equal. A Go side has only that reply and ends the TCP connection
+    without a close frame (f28 'eof'). The Java side has that reply, F28_ERROR, SUBSCRIBE_FIRST (its
+    answer to the following frame) and nothing else, and its close is the echo of sent_close.
+    """
+    problems = []
+    auth_a = [(m.opcode, m.payload) for m in a.messages[:1]]
+    auth_b = [(m.opcode, m.payload) for m in b.messages[:1]]
+    if auth_a != auth_b or not auth_a:
+        problems.append("F28 session: the authenticate replies differ")
+    for run in ((a, b) if mode == "self" else (a,)):
+        got = [(m.opcode, m.payload) for m in run.messages]
+        if got != auth_a:
+            problems.append(f"{run.side}: F28 session has {len(got)} messages, want only the authenticate reply")
+    if mode != "self":
+        want = auth_a + [(0x1, F28_ERROR), (0x1, SUBSCRIBE_FIRST)]
+        got = [(m.opcode, m.payload) for m in b.messages]
+        if got != want:
+            idx, shown_got, shown_want = _first_difference(got, want)
+            problems.append(
+                f"{b.side}: F28 message list differs at {idx} ({len(got)} messages, want {len(want)}): "
+                f"{shown_got} want {shown_want}"
+            )
+        if b.close != sent_close:
+            problems.append(f"{b.side}: F28 close {b.close!r} is not the echo of {sent_close!r}")
+    if a.f28 != "eof":
+        problems.append(f"{a.side}: F28 must end the connection without a close frame (1006), got {a.f28!r}")
+    want_b = "eof" if mode == "self" else "accepted"
+    if b.f28 != want_b:
+        if want_b == "eof":
+            problems.append(f"{b.side}: F28 must end the connection without a close frame (1006), got {b.f28!r}")
+        else:
+            problems.append(
+                f"{b.side}: F28 must send the device_id is required error frame and accept the next frame, got {b.f28!r}"
+            )
+    return problems
+
+
+def compare_session(session, a, b, mode="diff"):
+    """Problems for one session. a is the Go side; b is Java (mode 'diff') or Go (mode 'self')."""
+    problems = []
+    for run in (a, b):
+        problems.extend(f"{run.side}: {err}" for err in run.errors)
+        problems.extend(side_handshake_problems(run.side, run.handshake))
+        problems.extend(rsv_problems(run))
+    problems.extend(handshake_problems(a.handshake, b.handshake, allow_java=(mode == "diff")))
+    if session.kind == "http":
+        if a.handshake is not None and parse_status(a.handshake.status_line)[1] == 101:
+            problems.append(f"{a.side}: expected a rejection, got 101")
+        return problems
+    if session.kind == "f28":
+        problems.extend(f28_problems(mode, a, b, ("close", session.close[0], session.close[1])))
+        return problems
+    _norm_a, replies_a, watches_a = streams(a)
+    _norm_b, replies_b, watches_b = streams(b)
+    if replies_a != replies_b:
+        n = min(len(replies_a), len(replies_b))
+        idx = next((i for i in range(n) if replies_a[i] != replies_b[i]), n)
+        left = replies_a[idx] if idx < len(replies_a) else None
+        right = replies_b[idx] if idx < len(replies_b) else None
+        problems.append(
+            f"reply {idx} differs ({a.side} {len(replies_a)} messages, {b.side} {len(replies_b)}): "
+            f"{a.side}={short(left[1]) if left else 'missing'} {b.side}={short(right[1]) if right else 'missing'}"
+        )
+    sent_close = ("close", session.close[0], session.close[1])
+    if a.close != sent_close:
+        problems.append(f"{a.side}: close {a.close!r} is not the echo of {sent_close!r}")
+    if a.close != b.close:
+        problems.append(f"close {a.close!r} vs {b.close!r}")
+    creates_a = create_frames(a)
+    creates_b = create_frames(b)
+    if session.watch == "devsim":
+        problems.extend(devsim_problems(a.side, creates_a, watches_a))
+        problems.extend(devsim_problems(b.side, creates_b, watches_b))
+        for key in set(watches_a) | set(watches_b):
+            last_a = watches_a.get(key, [None])[-1]
+            last_b = watches_b.get(key, [None])[-1]
+            if last_a != last_b:
+                problems.append(
+                    f"watch {short(key)} terminal frames differ: {short(last_a[1]) if last_a else 'missing'} "
+                    f"vs {short(last_b[1]) if last_b else 'missing'}"
+                )
+    else:
+        if watches_a != watches_b:
+            problems.append(f"watch streams differ: {a.side}={short(repr(watches_a))} {b.side}={short(repr(watches_b))}")
+        if session.watch == "strict":
+            problems.extend(strict_problems(a.side, creates_a, watches_a))
+            problems.extend(strict_problems(b.side, creates_b, watches_b))
+    return problems
+
+
+def cross_run_trace(run, device):
+    """Strict-watch trace for the cross-run report: normalized frames, command expires_at -> <EXP>."""
+    classify(run.messages)
+    lines = []
+    for stream, key, op, data in normalized(run.messages):
+        for start, end in sorted(outside_lease_expires(data), reverse=True):
+            value = data[start:end]
+            m = TS_VALUE_RE.match(value)
+            if m:
+                digits = len(m.group(1)) - 1 if m.group(1) else 0
+                data = data[:start] + b"<EXP>%d" % digits + m.group(2) + data[end:]
+        if device:
+            data = data.replace(b'"' + device + b'"', b'"<RUN-DEVICE>"')
+        lines.append(f"{stream} {short(key or b'', 40)} {op} {data.decode('utf-8', 'backslashreplace')}")
+    lines.append(f"close {run.close!r}")
+    return lines
+
+
+def cross_run_problems(traces):
+    """traces: {side: [trace per run]}. Every run of a side must give the same trace."""
+    problems = []
+    for side, runs in traces.items():
+        if len(runs) < 2:
+            continue
+        for i, trace in enumerate(runs[1:], start=2):
+            if trace != runs[0]:
+                problems.append(f"{side}: strict watch run {i} differs from run 1 under <EXP>")
+    return problems
+
+
+# ---------------------------------------------------------------- evidence
+
+def wire_lines(run):
+    out = []
+    if run.handshake is not None:
+        out.append("handshake " + run.handshake.head.replace("\r\n", " | "))
+        if run.handshake.body:
+            out.append("body " + run.handshake.body.hex())
+    for direction, raw in run.wire:
+        b0 = raw[0]
+        out.append(
+            f"{direction} fin={b0 >> 7} rsv={(b0 & 0x70) >> 4} op={b0 & 0x0F} len={len(raw)} raw={raw.hex()}"
+        )
+    out.append(f"close {run.close!r}")
+    if run.f28 is not None:
+        out.append(f"f28 {run.f28}")
+    for err in run.errors:
+        out.append(f"error {err}")
+    return out
+
+
+def norm_lines(run):
+    classify(run.messages)
+    out = []
+    for stream, key, op, data in normalized(run.messages):
+        tag = stream if key is None else f"{stream}[{key.decode('utf-8', 'replace')}]"
+        out.append(f"{tag} op={op} {data.decode('utf-8', 'backslashreplace')}")
+    out.append(f"close {run.close!r}")
+    return out
+
+
+def write_session(directory, session, runs):
+    for run in runs:
+        base = directory / f"{session.name}.{run.side}"
+        (base.parent / (base.name + ".wire.txt")).write_text("\n".join(wire_lines(run)) + "\n")
+        (base.parent / (base.name + ".norm.txt")).write_text("\n".join(norm_lines(run)) + "\n")
+
+
+def evidence_dir(root, label):
+    path = root / "build" / "ws-diff" / label
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def versions(mode):
+    out = {"python": platform.python_version()}
+    try:
+        out["go"] = harness.go_version()
+    except SystemExit as exc:
+        out["go"] = f"unavailable: {exc}"
+    if mode == "diff":
+        try:
+            out["java"] = harness.java_version_line()
+        except SystemExit as exc:
+            out["java"] = f"unavailable: {exc}"
+    proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True)
+    out["docker"] = proc.stdout.strip() or proc.stderr.strip()
+    return out
+
+
+# ---------------------------------------------------------------- stacks
+
+def label_problem(label):
+    """Why label cannot be used, or None.
+
+    Cleanup matches frj-<stack label>-* by prefix. A part of the label equal to a side name could
+    make one run's stack label ('x-go') a '-'-prefix of another run's ('x-go-go', 'x-go-y-java').
+    """
+    if not label or not harness.LABEL_RE.match(label):
+        return f"label must match {harness.LABEL_RE.pattern}, got {label!r}"
+    clash = sorted(set(label.split("-")) & SIDE_NAMES)
+    if clash:
+        return f"label {label!r} has the part(s) {clash}; no '-'-separated part may be one of {sorted(SIDE_NAMES)}"
+    for side in SIDE_NAMES:
+        if not harness.LABEL_RE.match(f"{label}-{side}"):
+            return f"label {label!r} is too long for the stack label {label}-{side}"
+    return None
+
+
+def stack_labels(label, sides):
+    problem = label_problem(label)
+    if problem:
+        raise SetupError(problem)
+    return [f"{label}-{side}" for side in sides]
+
+
+def device_online(control_url, device_id, timeout_s=30):
+    deadline = time.monotonic() + timeout_s
+    request = urllib.request.Request(
+        control_url + "/v1/devices",
+        headers={"Authorization": "Bearer dev-operator-token"},
+    )
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(request, timeout=2) as response:
+                body = json.loads(response.read().decode("utf-8"))
+            for device in body.get("devices") or []:
+                if device.get("device_id") == device_id and device.get("state") == "ONLINE":
+                    return True
+        except (OSError, ValueError, urllib.error.URLError):
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def stack_info(side, label):
+    state = json.loads(frstack.stack_path(harness.REPO, label).read_text())
+    if state.get("status") != "up":
+        raise SetupError(f"frstack {label} status {state.get('status')}")
+    urls = state.get("urls") or {}
+    gateway = urls.get("stream-gateway", "")
+    control = urls.get("control-api", "")
+    if not gateway.startswith("http://") or not control.startswith("http://"):
+        raise SetupError(f"frstack {label} urls {urls}")
+    host, port = gateway[len("http://"):].rsplit(":", 1)
+    return {"side": side, "label": label, "gateway": (host, int(port)), "control": control, "java": state.get("java")}
+
+
+def git_dirty(root):
+    """True when 'git status --porcelain' in root prints anything (uncommitted or untracked files).
+    --untracked-files=normal pins git's default, whatever status.showUntrackedFiles says."""
+    proc = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=normal"], cwd=root, capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        raise SetupError(f"git status --porcelain: {proc.stderr.strip()}")
+    return bool(proc.stdout.strip())
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def source_identity(root, mode):
+    """{'git_dirty': bool, 'java_artifact': {'path', 'sha256'} or None}. The jar is hashed only when
+    the Java side runs (mode 'diff'); sha256 is None when the jar does not exist. This hash is taken
+    before any stack starts; check_java_artifact hashes the jar again later in the run."""
+    out = {"git_dirty": git_dirty(root), "java_artifact": None}
+    if mode == "diff":
+        jar = root / JAVA_ARTIFACT
+        out["java_artifact"] = {"path": JAVA_ARTIFACT, "sha256": file_sha256(jar) if jar.is_file() else None}
+    return out
+
+
+def check_java_artifact(root, directory, meta, stage):
+    """Hash the jar again and record it as meta['java_artifact']['sha256_<stage>'] in meta.json.
+
+    stage is 'after_up' (both stacks started) or 'after_sessions'. A hash that is not the one taken
+    before the stacks started (a missing jar is None) raises SetupError after meta.json is written,
+    so meta.json holds both hashes. Nothing happens when the Java side does not run.
+    """
+    artifact = meta.get("java_artifact")
+    if artifact is None:
+        return
+    jar = root / artifact["path"]
+    now = file_sha256(jar) if jar.is_file() else None
+    artifact["sha256_" + stage] = now
+    harness.write_json(directory / "meta.json", meta)
+    if now != artifact["sha256"]:
+        raise SetupError(
+            f"{artifact['path']} changed during the run: sha256 {artifact['sha256']} before the stacks started, "
+            f"{now} {stage.replace('_', ' ')}"
+        )
+
+
+def build_meta(root, label, mode, sides, labels, sessions, only):
+    meta = {
+        "label": label,
+        "mode": mode,
+        "sides": list(sides),
+        "stacks": labels,
+        "git_sha": harness.git_sha(),
+        **source_identity(root, mode),
+        "versions": versions(mode),
+        "started": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "parameters": {
+            "host": HOST,
+            "origin": ORIGIN,
+            "disallowed_origin": DISALLOWED_ORIGIN,
+            "sec_websocket_key": KEY,
+            "reply_timeout_s": REPLY_TIMEOUT,
+            "close_timeout_s": CLOSE_TIMEOUT,
+            "fixed_expires_at": FIXED_EXPIRES.decode(),
+            "sessions": [s.name for s in sessions],
+            "partial": bool(only),
+        },
+        "normalization": {
+            "id_keys": list(NORMALIZED_ID_KEYS),
+            "timestamp_keys_any_depth": list(NORMALIZED_TS_KEYS),
+            "timestamp_key_inside_lease": NORMALIZED_LEASE_TS_KEY,
+            "never": list(NEVER_NORMALIZED),
+        },
+    }
+    return meta
+
+
+def run(label, sides, only=None):
+    root = harness.REPO
+    mode = "self" if sides[1] != "java" else "diff"
+    labels = stack_labels(label, sides)
+    for stack_label in labels:
+        harness.require_label(stack_label)
+    sessions = [s for s in SESSIONS if not only or s.name in only]
+    if only and len(sessions) != len(only):
+        raise SetupError(f"unknown session in --only: {sorted(set(only) - {s.name for s in SESSIONS})}")
+    directory = evidence_dir(root, label)
+    meta = build_meta(root, label, mode, sides, labels, sessions, only)
+    harness.write_json(directory / "meta.json", meta)
+    if only:
+        print(f"ws-diff: partial run ({', '.join(only)}); not an acceptance run", flush=True)
+    try:
+        stacks = []
+        for side, stack_label in zip(sides, labels):
+            java = "none" if side.startswith("go") else "stream-gateway"
+            print(f"ws-diff: frstack up {stack_label} --java {java}", flush=True)
+            code = frstack.up(stack_label, java=java)
+            if code != 0:
+                raise SetupError(f"frstack up {stack_label} exited {code}")
+            stacks.append(stack_info(side, stack_label))
+        check_java_artifact(root, directory, meta, "after_up")
+        for stack in stacks:
+            if not device_online(stack["control"], SIM_DEVICE, 60):
+                raise SetupError(f"{SIM_DEVICE} did not become ONLINE on {stack['label']}")
+        meta["stack_urls"] = {s["side"]: {"gateway": "%s:%d" % s["gateway"], "control": s["control"]} for s in stacks}
+        harness.write_json(directory / "meta.json", meta)
+        results = []
+        failed = 0
+        traces = {s["side"]: [] for s in stacks}
+        for session in sessions:
+            params, runs = run_pair(stacks, session)
+            for r in runs:
+                if r.setup_error:
+                    raise SetupError(f"{session.name} {r.side}: {r.setup_error}")
+            write_session(directory, session, runs)
+            problems = compare_session(session, runs[0], runs[1], mode)
+            if session.watch == "strict":
+                for r in runs:
+                    traces[r.side].append(cross_run_trace(r, session.run_device))
+            entry = {
+                "session": session.name,
+                "ok": not problems,
+                "problems": problems,
+                "params": {k.decode(): v.decode() for k, v in params.items()},
+                "messages": {r.side: len(r.messages) for r in runs},
+                "close": {r.side: repr(r.close) for r in runs},
+            }
+            if session.kind == "f28":
+                entry["f28"] = {r.side: r.f28 for r in runs}
+            results.append(entry)
+            if problems:
+                failed += 1
+                print(f"ws-diff: {session.name} DIFF", flush=True)
+                for problem in problems:
+                    print(f"  {problem}", flush=True)
+            else:
+                print(f"ws-diff: {session.name} ok", flush=True)
+        check_java_artifact(root, directory, meta, "after_sessions")
+        cross = cross_run_problems(traces)
+        for problem in cross:
+            print(f"ws-diff: strict cross-run: {problem}", flush=True)
+        strict_count = min((len(v) for v in traces.values()), default=0)
+        exit_code = 1 if failed or cross else 0
+        harness.write_json(directory / "result.json", {
+            "label": label,
+            "mode": mode,
+            "git_sha": meta["git_sha"],
+            "git_dirty": meta["git_dirty"],
+            "sessions": results,
+            "strict_cross_run": {
+                "runs": strict_count,
+                "problems": cross,
+                "traces": traces,
+            },
+            "exit": exit_code,
+            "finished": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        })
+        if exit_code:
+            print(f"ws-diff: {label} {failed} session(s) differ; evidence {directory}", file=sys.stderr)
+        else:
+            print(f"ws-diff: {label} ok ({len(sessions)} sessions, mode {mode}); evidence {directory}")
+        return exit_code
+    finally:
+        # Both stacks, even one that never started: down is idempotent and removes only frj-<its label>-*.
+        for stack_label in labels:
+            try:
+                frstack.down(stack_label)
+            except Exception as exc:  # down must not hide the other stack's cleanup
+                print(f"ws-diff: frstack down {stack_label}: {exc}", file=sys.stderr)
+            try:
+                harness.cleanup(stack_label)
+            except Exception as exc:
+                print(f"ws-diff: cleanup {stack_label}: {exc}", file=sys.stderr)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--sides", default="go,java", help=argparse.SUPPRESS)
+    parser.add_argument("--only", default="", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    harness.require_label(args.label)
+    if args.sides not in SIDES:
+        print(f"ws-diff: --sides must be one of {sorted(SIDES)}", file=sys.stderr)
+        return 2
+    problem = label_problem(args.label)
+    if problem:
+        print(f"ws-diff: --label: {problem}", file=sys.stderr)
+        return 2
+    harness.terminate_on_signals()
+    only = [name for name in args.only.split(",") if name] or None
+    try:
+        return run(args.label, SIDES[args.sides], only)
+    except SetupError as exc:
+        print(f"ws-diff: setup: {exc}", file=sys.stderr)
+        return 2
+    except SystemExit as exc:
+        if isinstance(exc.code, int) and exc.code >= 128:
+            raise  # SIGTERM/SIGHUP via terminate_on_signals; the finally blocks already ran
+        print(f"ws-diff: setup: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # a harness bug is a setup error, never a verdict
+        import traceback
+        traceback.print_exc()
+        print(f"ws-diff: setup: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

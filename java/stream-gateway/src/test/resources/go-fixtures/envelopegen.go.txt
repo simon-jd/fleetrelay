@@ -1,0 +1,786 @@
+// envelopegen: Go goldens for the console WebSocket decode path of cmd/stream-gateway.
+//
+// java/scripts/check-go-goldens copies this file to build/_envelopegen/main.go and runs
+// `go run . <outdir>` inside the repository module (github.com/fleetrelay/fleetrelay), so
+// internal/control and internal/relay are the real packages. Files written into os.Args[1]:
+//
+//	envelope-decode.jsonl, one object per single-message input:
+//	  {"id","input_hex","text_ok","err","sv","message_id_hex","type_hex","device_id_hex",
+//	   "payload_hex","token_hex","with_device"}
+//	  text_ok = utf8.Valid(input); err = json.Unmarshal(input, &envelope) != nil (the other
+//	  columns are the envelope as Go leaves it, also after an error); payload_hex = the raw
+//	  json.RawMessage bytes ("" when absent); token_hex = the anonymous authenticate token
+//	  struct decoded from the payload with the error ignored (main.go:383-386);
+//	  with_device = hex of withDevice(payload, device_id), or "ERR", or "PANIC".
+//
+//	envelope-session.jsonl, one object per scripted session run through the verbatim read loop:
+//	  {"id","frames":[{"op":"text"|"binary","hex"}],"replies_hex":[...],
+//	   "posts":[{"path","body_hex","actor_id","actor_role"}],"gets":[{"path","authorization"}]}
+//	  Every decode row whose id also appears here is the same input, preceded by an operator
+//	  authenticate frame when the decoded type is subscribe, lease.acquire or command.request
+//	  (plus a subscribe frame for resume). Its op is "text" when the input is valid UTF-8,
+//	  otherwise "binary" (Go's read loop ignores the message type). A decode row whose session
+//	  panics in Go (F28: withDevice on a JSON null payload) has no session row. Rows whose id
+//	  starts with "s-" or "a3-" are scripted sessions.
+//
+// Stubs (not verbatim): the gateway keeps only devToken "dev-operator-token", viewerToken
+// "dev-viewer-token" and get/post methods that record the call and return the errors
+// STUB-GET-SENTINEL / STUB-POST-SENTINEL; post records json.Marshal(in) as main.go:205 does.
+// The connection's Read returns the scripted frames, then io.EOF. The queue is the real
+// relay.NewOutbound(64); replies are drained after the loop returns.
+//
+// Two blocks below are copied VERBATIM from cmd/stream-gateway/main.go:
+//
+//	block A = main.go:295-350 (envelope, push, withDevice, terminalForUI, watchCommand)
+//	block B = main.go:369-458 (the read loop: decode, switch, control-api calls, 1013 check)
+//
+// Drift guard: at start-up the generator reads its own source (go:embed main.go) and
+// cmd/stream-gateway/main.go (found by walking up from the working directory to the go.mod of
+// github.com/fleetrelay/fleetrelay) and exits 3 unless each block occurs there exactly once,
+// byte for byte.
+//
+// Output is deterministic: no time, port or random value is recorded, and rows keep the order
+// below. Every row stores its exact input bytes as hex (no input_repeat compression is used).
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/coder/websocket"
+	"github.com/fleetrelay/fleetrelay/internal/control"
+	"github.com/fleetrelay/fleetrelay/internal/relay"
+)
+
+//go:embed main.go
+var selfSource string
+
+const expectedBlocks = 2
+
+var (
+	errGetSentinel  = errors.New("STUB-GET-SENTINEL")
+	errPostSentinel = errors.New("STUB-POST-SENTINEL")
+)
+
+type postCall struct {
+	Path      string `json:"path"`
+	BodyHex   string `json:"body_hex"`
+	ActorID   string `json:"actor_id"`
+	ActorRole string `json:"actor_role"`
+}
+
+type getCall struct {
+	Path          string `json:"path"`
+	Authorization string `json:"authorization"`
+}
+
+type gateway struct {
+	devToken, viewerToken string
+	posts                 []postCall
+	gets                  []getCall
+}
+
+func (g *gateway) get(ctx context.Context, path string, out any, headers http.Header) error {
+	g.gets = append(g.gets, getCall{Path: path, Authorization: headers.Get("Authorization")})
+	return errGetSentinel
+}
+
+func (g *gateway) post(ctx context.Context, path string, in, out any, headers http.Header) error {
+	b, _ := json.Marshal(in) // as main.go:205
+	g.posts = append(g.posts, postCall{Path: path, BodyHex: hex.EncodeToString(b), ActorID: headers.Get("X-FleetRelay-Actor-ID"), ActorRole: headers.Get("X-FleetRelay-Actor-Role")})
+	return errPostSentinel
+}
+
+type inFrame struct {
+	op   websocket.MessageType
+	data []byte
+}
+
+type fakeConn struct {
+	frames []inFrame
+	i      int
+	closed bool
+}
+
+func (c *fakeConn) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	if c.i >= len(c.frames) {
+		return 0, nil, io.EOF
+	}
+	c.i++
+	return c.frames[c.i-1].op, c.frames[c.i-1].data, nil
+}
+
+func (c *fakeConn) Close(code websocket.StatusCode, reason string) error {
+	c.closed = true // the session format has no close column; runSession fails if this happens
+	return nil
+}
+
+// ===== BEGIN VERBATIM A main.go:295-350 =====
+type envelope struct {
+	SchemaVersion int             `json:"schema_version"`
+	MessageID     string          `json:"message_id"`
+	Type          string          `json:"type"`
+	DeviceID      string          `json:"device_id"`
+	Payload       json.RawMessage `json:"payload"`
+}
+
+func push(q *relay.Outbound, typ, device string, payload any) error {
+	b, _ := json.Marshal(map[string]any{"schema_version": 1, "type": typ, "device_id": device, "payload": payload})
+	return q.PushReliable(b)
+}
+func withDevice(payload json.RawMessage, device string) (json.RawMessage, error) {
+	var v map[string]any
+	if len(payload) == 0 {
+		v = map[string]any{}
+	} else if e := json.Unmarshal(payload, &v); e != nil {
+		return nil, e
+	}
+	v["device_id"] = device
+	return json.Marshal(v)
+}
+func terminalForUI(s control.CommandStatus) bool {
+	return s == control.StatusSucceeded || s == control.StatusFailed || s == control.StatusExpired || s == control.StatusCancelled || s == control.StatusAckTimeout || s == control.StatusRejected
+}
+func (g *gateway) watchCommand(ctx context.Context, q *relay.Outbound, token string, command control.Command) {
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(time.Until(command.ExpiresAt.Add(10 * time.Second)))
+	defer deadline.Stop()
+	last := command.Status
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+token)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+			var current control.Command
+			if g.get(ctx, "/v1/commands/"+command.ID, &current, h) != nil {
+				continue
+			}
+			if current.Status != last {
+				if push(q, "command.status", current.DeviceID, current) != nil {
+					return
+				}
+				last = current.Status
+			}
+			if terminalForUI(current.Status) {
+				return
+			}
+		}
+	}
+}
+
+// ===== END VERBATIM A =====
+
+func handle(g *gateway, c *fakeConn, q *relay.Outbound, ctx context.Context) {
+	// ===== BEGIN VERBATIM B main.go:369-458 =====
+	operator, authToken, role := "", "", control.Role("")
+	subscribed := false
+	for {
+		_, b, e := c.Read(ctx)
+		if e != nil {
+			return
+		}
+		var msg envelope
+		if json.Unmarshal(b, &msg) != nil || msg.SchemaVersion != 1 {
+			push(q, "error", "", map[string]string{"message": "invalid envelope"})
+			continue
+		}
+		switch msg.Type {
+		case "authenticate":
+			var a struct {
+				Token string `json:"token"`
+			}
+			json.Unmarshal(msg.Payload, &a)
+			switch a.Token {
+			case g.devToken:
+				operator, authToken, role = "dev-operator", a.Token, control.RoleOperator
+			case g.viewerToken:
+				operator, authToken, role = "dev-viewer", a.Token, control.RoleViewer
+			default:
+				push(q, "error", "", map[string]string{"message": "invalid development token"})
+				continue
+			}
+			push(q, "authenticated", "", map[string]any{"operator_id": operator, "role": role})
+		case "subscribe":
+			if operator == "" {
+				push(q, "error", "", map[string]string{"message": "authenticate first"})
+				continue
+			}
+			subscribed = true
+			var devices struct {
+				Devices []control.Device `json:"devices"`
+			}
+			h := http.Header{}
+			h.Set("Authorization", "Bearer "+authToken)
+			if e = g.get(ctx, "/v1/devices", &devices, h); e != nil {
+				push(q, "error", "", map[string]string{"message": e.Error()})
+				continue
+			}
+			push(q, "snapshot", "", devices)
+		case "resume":
+			if !subscribed {
+				push(q, "error", "", map[string]string{"message": "subscribe first"})
+				continue
+			}
+			push(q, "resume.complete", "", map[string]any{"replayed": 0, "durable_replay": false})
+		case "lease.acquire", "command.request":
+			if operator == "" {
+				push(q, "error", msg.DeviceID, map[string]string{"message": "authenticate first"})
+				continue
+			}
+			payload, mergeErr := withDevice(msg.Payload, msg.DeviceID)
+			if mergeErr != nil || msg.DeviceID == "" {
+				push(q, "error", msg.DeviceID, map[string]string{"message": "device_id is required"})
+				continue
+			}
+			h := http.Header{}
+			h.Set("X-FleetRelay-Actor-ID", operator)
+			h.Set("X-FleetRelay-Actor-Role", string(role))
+			if msg.Type == "lease.acquire" {
+				var lease control.Lease
+				e = g.post(ctx, "/v1/leases/acquire", payload, &lease, h)
+				if e == nil {
+					e = push(q, "lease.changed", msg.DeviceID, map[string]any{"lease": lease})
+				}
+			} else {
+				var command control.Command
+				e = g.post(ctx, "/v1/commands", payload, &command, h)
+				if e == nil {
+					e = push(q, "command.status", msg.DeviceID, command)
+					if e == nil && !terminalForUI(command.Status) {
+						go g.watchCommand(ctx, q, authToken, command)
+					}
+				}
+			}
+			if e != nil {
+				push(q, "error", msg.DeviceID, map[string]string{"message": e.Error()})
+			}
+		default:
+			push(q, "error", msg.DeviceID, map[string]string{"message": "unsupported message type"})
+		}
+		if errors.Is(e, relay.ErrSlowConsumer) {
+			c.Close(websocket.StatusTryAgainLater, "resume required")
+			return
+		}
+	}
+	// ===== END VERBATIM B =====
+}
+
+const (
+	devToken    = "dev-operator-token"
+	viewerToken = "dev-viewer-token"
+	authOp      = `{"schema_version":1,"type":"authenticate","payload":{"token":"dev-operator-token"}}`
+	authViewer  = `{"schema_version":1,"type":"authenticate","payload":{"token":"dev-viewer-token"}}`
+	authBad     = `{"schema_version":1,"type":"authenticate","payload":{"token":"nope"}}`
+	subscribe   = `{"schema_version":1,"type":"subscribe"}`
+	resume      = `{"schema_version":1,"type":"resume"}`
+)
+
+type decodeRow struct {
+	ID           string `json:"id"`
+	InputHex     string `json:"input_hex"`
+	TextOK       bool   `json:"text_ok"`
+	Err          bool   `json:"err"`
+	SV           int    `json:"sv"`
+	MessageIDHex string `json:"message_id_hex"`
+	TypeHex      string `json:"type_hex"`
+	DeviceIDHex  string `json:"device_id_hex"`
+	PayloadHex   string `json:"payload_hex"`
+	TokenHex     string `json:"token_hex"`
+	WithDevice   string `json:"with_device"`
+}
+
+type frameRec struct {
+	Op  string `json:"op"`
+	Hex string `json:"hex"`
+}
+
+type sessionRow struct {
+	ID         string     `json:"id"`
+	Frames     []frameRec `json:"frames"`
+	RepliesHex []string   `json:"replies_hex"`
+	Posts      []postCall `json:"posts"`
+	Gets       []getCall  `json:"gets"`
+}
+
+type tcase struct {
+	id string
+	b  []byte
+}
+
+var cases []tcase
+
+func add(id string, b []byte) { cases = append(cases, tcase{id, b}) }
+func s(x string) []byte       { return []byte(x) }
+func cat(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+func env(dev, payload string) []byte {
+	return []byte(`{"schema_version":1,"type":"command.request","device_id":"` + dev + `","payload":` + payload + `}`)
+}
+func auth(payload string) []byte {
+	return []byte(`{"schema_version":1,"type":"authenticate","payload":` + payload + `}`)
+}
+
+// decodeCases: the 140 inputs of build/diagnostics/v3-probes/go/decode plus the build-spec additions.
+func decodeCases() {
+	base := `{"schema_version":1,"type":"command.request","device_id":"dev-1","payload":{"a":1}}`
+	bad := []byte{0xF0, 0x90, 0x80, 0x41, 0xE2, 0x82, 0x42, 0xED, 0xA0, 0x80, 0xC0, 0xAF}
+	// a) invalid UTF-8
+	add("a1", cat(s(`{"schema_version":1,"type":"command.request","device_id":"`), bad, s(`","payload":{"a":1}}`)))
+	add("a2", cat(s(`{"schema_version":1,"type":"command.request","device_id":"d","payload":{"v":"`), bad, s(`","`), bad, s(`":1}}`)))
+	add("a3", cat(s(`{"schema_version":1,"type":"auth`), []byte{0xFF}, s(`enticate","payload":{"token":"dev-operator-token"}}`)))
+	add("a4", cat(s(`{"schema_version":1,"type":"command.req`), bad, s(`uest","device_id":"d","payload":{}}`)))
+	// b) BOM
+	add("b1", cat([]byte{0xEF, 0xBB, 0xBF}, s(base)))
+	add("b2", cat(s(`{"schema_version":1,"type":"command.request","device_id":"`), []byte{0xEF, 0xBB, 0xBF}, s(`dev","payload":{"k":"`+"\uFEFF"+`v"}}`)))
+	add("b3", s(`{"schema_version":1,`+"\uFEFF"+`"type":"x"}`))
+	// c) trailing / leading data
+	add("c1", s(base+` {}`))
+	add("c2", s(base+`x`))
+	add("c3", s(base+"\n"))
+	add("c4", s(base+" \t"))
+	add("c5", s(" \t\r\n"+base))
+	add("c6", cat(s(base), []byte{0x00}))
+	add("c7", s(base+"\u00a0"))
+	add("c8", s(""))
+	add("c9", s(base+"\f"))
+	// d) key folding
+	add("d1", s(`{"schema_version":2,"ſchema_version":1,"type":"command.request","device_id":"d","payload":{}}`))
+	add("d1r", s(`{"ſchema_version":1,"schema_version":2,"type":"command.request","device_id":"d","payload":{}}`))
+	add("d1b", s(`{"ſchema_version":1,"type":"command.request","device_id":"d","payload":{}}`))
+	add("d2", s(`{"schema_version":1,"TYPE":"authenticate","payload":{"token":"dev-operator-token"}}`))
+	add("d3", auth(`{"to`+"\u212A"+`en":"dev-operator-token"}`))
+	add("d4", s(`{"schema_version":1,"type":"command.request","dev`+"\u0130"+`ce_id":"d","payload":{}}`))
+	add("d5", s(`{"schema_version":1,"type":"command.request","dev`+"\u0131"+`ce_id":"d","payload":{}}`))
+	add("d6", s(`{"schema_version":1,"type":"subscribe","TYPE":"resume"}`))
+	add("d6r", s(`{"schema_version":1,"TYPE":"subscribe","type":"resume"}`))
+	add("d7", auth(`{"token":"dev-operator-token","TOKEN":"dev-viewer-token"}`))
+	add("d7r", auth(`{"TOKEN":"dev-operator-token","token":"dev-viewer-token"}`))
+	add("d8", s(`{"Schema_Version":1,"TyPe":"command.request","Device_ID":"d","PAYLOAD":{"x":1}}`))
+	add("d9", s(`{"ſchema_verſion":1,"type":"command.request","device_id":"d","payload":{}}`))
+	add("d10", s(`{"schema_version":1,"type":"command.request","device_id":"d","payload":{"a":1},"PAYLOAD":{"b":2}}`))
+	add("d11", s(`{"schema_version":1,"\u0074ype":"subscribe"}`))
+	add("d12", s(`{"schema_version":1,"type ":"subscribe"}`))
+	add("d13", auth(`{"TO`+"\u212A"+`EN":"dev-operator-token"}`))
+	add("d14", s(`{"schema_version":1,"type":"command.request","device_id":"d","payload":{"a":1},"payload":{"b":2}}`))
+	add("d15", s(`{"schema_version":1,"type":"command.request","device_id":"d1","DEVICE_ID":"d2","payload":{}}`))
+	add("d15r", s(`{"schema_version":1,"type":"command.request","DEVICE_ID":"d2","device_id":"d1","payload":{}}`))
+	// e) schema_version / message_id / scalar variants
+	for _, v := range []struct{ id, val string }{
+		{"e1", `"1"`}, {"e2", `1.0`}, {"e3", `1e0`}, {"e4", `1.5`}, {"e5", `-0`}, {"e6", `01`},
+		{"e7", `true`}, {"e8", `null`}, {"e9", `9223372036854775808`}, {"e9b", `9223372036854775807`},
+		{"e10", `-1`}, {"e11", `4294967297`}, {"e12", `1E0`}, {"e13", `[1]`}, {"e14", `{}`},
+	} {
+		add(v.id, s(`{"schema_version":`+v.val+`,"type":"subscribe"}`))
+	}
+	add("e15", s(`{"schema_version":"1","schema_version":1,"type":"subscribe"}`))
+	add("e16", s(`{"schema_version":1,"schema_version":null,"type":"subscribe"}`))
+	add("e17", s(`{"schema_version":null,"schema_version":1,"type":"subscribe"}`))
+	add("e18", s(`{"schema_version":1,"message_id":5,"message_id":"x","type":"subscribe"}`))
+	add("e19", s(`{"schema_version":1,"message_id":5,"type":"subscribe"}`))
+	add("e20", s(`{"schema_version":1,"type":"subscribe","type":null,"device_id":null}`))
+	add("e21", s(`{"schema_version":1,"type":"command.request","device_id":"d","payload":{"a":1},"payload":null}`))
+	add("e22", s(`{"schema_version":1,"schema_version":"1","type":"subscribe"}`))
+	add("e23", s(`[1]`))
+	add("e24", s(`null`))
+	add("e25", s(`"x"`))
+	add("e26", s(`{"schema_version":1,"message_id":"m-1","type":"subscribe","sent_at":"2026-11-27T10:00:00Z","extra":[1,{"a":null}]}`))
+	// n) null-then-value and value-then-null on the four scalars
+	add("n1", s(`{"schema_version":null,"schema_version":1,"type":"command.request","device_id":"d","payload":{}}`))
+	add("n2", s(`{"schema_version":1,"schema_version":null,"type":"command.request","device_id":"d","payload":{}}`))
+	add("n3", s(`{"schema_version":1,"type":null,"type":"command.request","device_id":"d","payload":{}}`))
+	add("n4", s(`{"schema_version":1,"type":"command.request","type":null,"device_id":"d","payload":{}}`))
+	add("n5", s(`{"schema_version":1,"type":"command.request","device_id":null,"device_id":"d","payload":{}}`))
+	add("n6", s(`{"schema_version":1,"type":"command.request","device_id":"d","device_id":null,"payload":{}}`))
+	add("n7", s(`{"schema_version":1,"message_id":null,"message_id":"m","type":"command.request","device_id":"d","payload":{}}`))
+	add("n8", s(`{"schema_version":1,"message_id":"m","message_id":null,"type":"command.request","device_id":"d","payload":{}}`))
+	add("n9", s(`{"schema_version":1,"type":"command.request","device_id":"d","payload":null,"payload":{"a":1}}`))
+	// f) nesting (total depth counts the envelope object)
+	{
+		mk := func(n int, open, close string) string { return strings.Repeat(open, n) + strings.Repeat(close, n) }
+		objs := func(n int) string { return strings.Repeat(`{"k":`, n-1) + "{}" + strings.Repeat("}", n-1) }
+		add("f1", env("d", mk(9999, "[", "]")))
+		add("f2", env("d", mk(10000, "[", "]")))
+		add("f3", env("d", objs(1000)))
+		add("f4", env("d", objs(9999)))
+		add("f5", env("d", objs(10000)))
+		add("f6", env("d", `{"k":`+mk(998, "[", "]")+`}`))
+		add("f7", auth(`{"token":"dev-operator-token","x":`+mk(9998, "[", "]")+`}`))
+		add("f8", s(`{"schema_version":1,"type":"subscribe","x":`+objs(9999)+`}`))
+		add("f9", s(`{"schema_version":1,"type":"subscribe","x":`+objs(10000)+`}`))
+	}
+	// g) numbers
+	add("g1", env("d", `{"n":0.`+strings.Repeat("1", 1500)+`}`))
+	add("g2", env("d", `{"n":1`+strings.Repeat("0", 400)+`}`))
+	add("g2b", env("d", `{"n":1`+strings.Repeat("0", 308)+`}`))
+	add("g2c", env("d", `{"n":1e309}`))
+	for _, v := range []struct{ id, val string }{
+		{"g3", "1e-400"}, {"g4", "-1e-400"}, {"g5", "1e21"}, {"g6", "1e20"}, {"g7", "1e-6"}, {"g8", "1e-7"},
+		{"g9", "30.0"}, {"g10", "-0"}, {"g11", "12345678901234567890"}, {"g12", "-0.0"}, {"g13", "999999999999999999999"},
+		{"g14", "0.000001234"}, {"g15", "123456789012345678901234"}, {"g16", "5e-324"}, {"g17", "2e-324"}, {"g18", "1.7976931348623157e308"},
+		{"g19", "1.7976931348623159e308"}, {"g20", "0.1e1"}, {"g21", "1E+2"}, {"g22", "100.00"}, {"g23", "0.12345678901234567890"},
+	} {
+		add(v.id, env("d", `{"n":`+v.val+`}`))
+	}
+	add("g24", env("d", `{"n":[1e400]}`))
+	add("g25", env("d", `{"n":1.`+strings.Repeat("0", 10000)+`}`))
+	add("g26", env("d", `{"`+strings.Repeat("k", 50001)+`":1}`))
+	add("g27", env("d", `{"a":0.12345678901234567890,"b":1.50,"c":100.00,"d":0.0001}`))
+	// h) strings
+	add("h1", env("d", `{"v":"\ud800"}`))
+	add("h2", env("d", `{"\ud800":1}`))
+	add("h3", env("d", `{"\ud800":1,"`+"\uFFFD"+`":2}`))
+	add("h3r", env("d", `{"`+"\uFFFD"+`":2,"\ud800":1}`))
+	add("h4", env("d", `{"v":"<&>"}`))
+	add("h5", env("d", `{"v":"a`+"\u2028"+`b"}`))
+	add("h6", env("d", `{"v":"a\u2029b"}`))
+	add("h7", env("d", `{"v":"\u007f"}`))
+	add("h8", env("d", `{"v":"\b"}`))
+	add("h9", env("d", `{"v":"\f"}`))
+	add("h10", env("d", `{"v":"\/"}`))
+	add("h11", env("d", `{"v":"\u0000\u0001\u001f\n\t\r"}`))
+	add("h12", env("d", `{"v":"\ud83d\ude00","w":"\ude00\ud83d"}`))
+	add("h13", env("d", `{"v":"\ud800\u0041"}`))
+	add("h14", env("d", `{"`+"\uFFFF"+`":1,"`+"\U00010000"+`":2,"b":3,"a":4,"device_id":"x"}`))
+	add("h15", env(`<\u2028\u0001`, `{}`))
+	add("h16", env("d", `{"v":"`+"\uFEFF\u00e9"+`"}`))
+	add("h17", cat(s(`{"schema_version":1,"type":"command.request","device_id":"d","payload":{"v":"`), []byte{0x01}, s(`"}}`)))
+	add("h18", cat(s(`{"schema_version":1,"type":"command.request","device_id":"d","payload":{"v":"`), []byte{0x7f}, s(`"}}`)))
+	add("h19", env("x", `{"device_id":"y","z":1}`))
+	add("h20", env("d", `{"v":"\x"}`))
+	add("h21", env("d", `{"v":"\U0041"}`))
+	add("h22", env("d", `{"v":"\u00e9\u00E9"}`))
+	add("h23", env("vac<&>"+"\u2028"+"\u00e9", `{"note":"a<b & c>`+"\u2028\u00e9\U0001F600"+`","k":"\u2029"}`))
+	// p) payload shapes for withDevice (F28)
+	add("p1", env("d", `null`))
+	add("p2", env("d", `[]`))
+	add("p3", s(`{"schema_version":1,"type":"command.request","device_id":"d"}`))
+	add("p4", env("d", `"x"`))
+	add("p5", env("d", `5`))
+	add("p6", env("", `{}`))
+	add("p7", env("d", `{"a":1,"a":2,"A":3}`))
+	add("p8", env("d", "{ \"a\" : 1 ,\n\"b\":[ 1 , 2 ] }"))
+	add("p9", s(`{"schema_version":1,"type":"lease.acquire","device_id":"vacuum-floor-2","payload":{"ttl_seconds":30.0}}`))
+	add("p10", s(`{"schema_version":1,"type":"lease.acquire","device_id":"d","payload":null}`))
+	add("p11", s(`{"schema_version":1,"type":"lease.acquire","payload":{"ttl_seconds":30}}`))
+	add("p12", s(`{"schema_version":1,"type":"command.request","payload":{"command_type":"x"}}`))
+	add("p13", s(`{"schema_version":1,"type":"command.request","device_id":"vacuum-floor-2","payload":{"command_type":"start","payload":{"zone":"kitchen","speed":1.50},"expires_at":"2031-01-01T00:00:00.123+02:00"}}`))
+	// i) authenticate token payloads
+	add("i1", auth(`{"token":5,"Token":"dev-operator-token"}`))
+	add("i2", auth(`{"token":"dev-operator-token","token":null}`))
+	add("i3", auth(`{"token":"dev-operator-token","token":5}`))
+	add("i4", auth(`[1]`))
+	add("i5", auth(`"x"`))
+	add("i6", auth(`null`))
+	add("i7", s(`{"schema_version":1,"type":"authenticate"}`))
+	add("i8", s(`{"schema_version":1,"type":"authenticate","payload":{"token":"dev-operator-token",}}`))
+	add("i9", auth(`{"token":{"a":1},"TOKEN":"dev-operator-token"}`))
+	add("i10", auth(`{"Token":"dev-operator-token"}`))
+	add("i11", auth(`{"token":"dev-operator-token","token":"bad"}`))
+	add("i12", auth(`{"x":[1,{"token":"bad"}],"token":"dev-operator-token"}`))
+	add("i13", auth(`{"token":["dev-operator-token"]}`))
+	add("i14", auth(`{"token":"dev-operator-token","token":true}`))
+	add("i15", auth(`{"token":"dev-operator-token\u0000"}`))
+	add("i16", auth(`{"token":"\u0064ev-operator-token"}`))
+	add("i17", auth(`1`))
+	add("i18", auth(`{"token":"dev-viewer-token"}`))
+	add("i19", auth(`["dev-operator-token"]`))
+	// m) malformed JSON and unknown types
+	add("m1", s(`not-json`))
+	add("m2", s(`{`))
+	add("m3", s(`{"schema_version":1,"type":"subscribe",}`))
+	add("m4", s(`{"schema_version":1,"type":"bogus","device_id":"vac<&>`+"\u2028"+`"}`))
+	add("m5", s(`{"schema_version":1,"type":"Authenticate","payload":{"token":"dev-operator-token"}}`))
+	add("m6", s(`{"schema_version":1}`))
+}
+
+// tokenOf is main.go:383-386 with the token returned.
+func tokenOf(payload json.RawMessage) string {
+	var a struct {
+		Token string `json:"token"`
+	}
+	json.Unmarshal(payload, &a)
+	return a.Token
+}
+
+func callWithDevice(p json.RawMessage, d string) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = "PANIC"
+		}
+	}()
+	b, e := withDevice(p, d)
+	if e != nil {
+		return "ERR"
+	}
+	return hex.EncodeToString(b)
+}
+
+func decode(id string, b []byte) (decodeRow, envelope) {
+	var msg envelope
+	e := json.Unmarshal(b, &msg)
+	return decodeRow{
+		ID:           id,
+		InputHex:     hex.EncodeToString(b),
+		TextOK:       utf8.Valid(b),
+		Err:          e != nil,
+		SV:           msg.SchemaVersion,
+		MessageIDHex: hex.EncodeToString([]byte(msg.MessageID)),
+		TypeHex:      hex.EncodeToString([]byte(msg.Type)),
+		DeviceIDHex:  hex.EncodeToString([]byte(msg.DeviceID)),
+		PayloadHex:   hex.EncodeToString(msg.Payload),
+		TokenHex:     hex.EncodeToString([]byte(tokenOf(msg.Payload))),
+		WithDevice:   callWithDevice(msg.Payload, msg.DeviceID),
+	}, msg
+}
+
+func txt(x string) inFrame { return inFrame{websocket.MessageText, []byte(x)} }
+func bin(x []byte) inFrame { return inFrame{websocket.MessageBinary, x} }
+func auto(x []byte) inFrame {
+	if utf8.Valid(x) {
+		return inFrame{websocket.MessageText, x}
+	}
+	return inFrame{websocket.MessageBinary, x}
+}
+
+// runSession runs the verbatim read loop over frames. ok is false when Go panics.
+func runSession(id string, frames []inFrame) (row sessionRow, ok bool) {
+	g := &gateway{devToken: devToken, viewerToken: viewerToken}
+	c := &fakeConn{frames: frames}
+	q := relay.NewOutbound(64)
+	ok = func() (ok bool) {
+		defer func() {
+			if r := recover(); r != nil {
+				ok = false
+			}
+		}()
+		handle(g, c, q, context.Background())
+		return true
+	}()
+	if c.closed {
+		fmt.Fprintf(os.Stderr, "session %s closed the connection; not representable\n", id)
+		os.Exit(4)
+	}
+	row = sessionRow{ID: id, Frames: []frameRec{}, RepliesHex: []string{}, Posts: []postCall{}, Gets: []getCall{}}
+	for _, f := range frames {
+		op := "text"
+		if f.op == websocket.MessageBinary {
+			op = "binary"
+		}
+		row.Frames = append(row.Frames, frameRec{Op: op, Hex: hex.EncodeToString(f.data)})
+	}
+drain:
+	for {
+		select {
+		case b := <-q.Reliable():
+			row.RepliesHex = append(row.RepliesHex, hex.EncodeToString(b))
+		default:
+			break drain
+		}
+	}
+	row.Posts = append(row.Posts, g.posts...)
+	row.Gets = append(row.Gets, g.gets...)
+	return row, ok
+}
+
+func scriptedSessions() []struct {
+	id     string
+	frames []inFrame
+} {
+	bad := []byte{0xF0, 0x90, 0x80, 0x41, 0xE2, 0x82, 0x42, 0xED, 0xA0, 0x80, 0xC0, 0xAF}
+	lease := `{"schema_version":1,"type":"lease.acquire","device_id":"vacuum-floor-2","payload":{"ttl_seconds":30.0}}`
+	command := `{"schema_version":1,"type":"command.request","device_id":"vacuum-floor-2","payload":{"command_type":"start","payload":{"a":0.12345678901234567890,"b":1.50,"c":100.00,"d":0.0001},"expires_at":"2031-01-01T00:00:00.123+02:00"}}`
+	return []struct {
+		id     string
+		frames []inFrame
+	}{
+		// A3: zero-length messages; each gives exactly one invalid envelope frame.
+		{"a3-empty-text", []inFrame{txt("")}},
+		{"a3-empty-binary", []inFrame{bin([]byte{})}},
+		{"s-empty-then-auth", []inFrame{txt(""), bin([]byte{}), txt(authOp)}},
+		{"s-malformed", []inFrame{txt(`not-json`), txt(`{"schema_version":1,"type":"subscribe",}`), txt(authOp)}},
+		{"s-schema-version-variants", []inFrame{txt(`{"schema_version":"1","type":"authenticate","payload":{"token":"dev-operator-token"}}`), txt(`{"schema_version":1.0,"type":"authenticate","payload":{"token":"dev-operator-token"}}`), txt(`{"schema_version":1e0,"type":"authenticate","payload":{"token":"dev-operator-token"}}`), txt(`{"schema_version":1.5,"type":"authenticate","payload":{"token":"dev-operator-token"}}`), txt(`{"SCHEMA_VERSION":1,"TYPE":"authenticate","PAYLOAD":{"TOKEN":"dev-operator-token"}}`)}},
+		{"s-unknown-type", []inFrame{txt(`{"schema_version":1,"type":"bogus","device_id":"vac<&>` + "\u2028" + `"}`)}},
+		{"s-unknown-type-auth", []inFrame{txt(authOp), txt(`{"schema_version":1,"type":"device.list","device_id":"d"}`)}},
+		{"s-subscribe-before-auth", []inFrame{txt(subscribe)}},
+		{"s-resume-before-auth", []inFrame{txt(resume)}},
+		{"s-resume-before-subscribe", []inFrame{txt(authOp), txt(resume)}},
+		{"s-resume-after-subscribe", []inFrame{txt(authOp), txt(subscribe), txt(resume)}},
+		{"s-subscribe-viewer", []inFrame{txt(authViewer), txt(subscribe), txt(resume)}},
+		{"s-lease-before-auth", []inFrame{txt(lease)}},
+		{"s-command-before-auth", []inFrame{txt(command)}},
+		{"s-lease-before-auth-null-payload", []inFrame{txt(`{"schema_version":1,"type":"lease.acquire","device_id":"d","payload":null}`)}},
+		{"s-lease-no-device", []inFrame{txt(authOp), txt(`{"schema_version":1,"type":"lease.acquire","payload":{"ttl_seconds":30}}`)}},
+		{"s-command-no-device", []inFrame{txt(authOp), txt(`{"schema_version":1,"type":"command.request","payload":{"command_type":"start"}}`)}},
+		{"s-lease-empty-device", []inFrame{txt(authOp), txt(`{"schema_version":1,"type":"lease.acquire","device_id":"","payload":{"ttl_seconds":30}}`)}},
+		{"s-lease-ttl-30.0", []inFrame{txt(authOp), txt(lease)}},
+		{"s-command-w1-numbers", []inFrame{txt(authOp), txt(command)}},
+		{"s-lease-non-object-payload", []inFrame{txt(authOp), txt(`{"schema_version":1,"type":"lease.acquire","device_id":"d<1>","payload":[30]}`), txt(`{"schema_version":1,"type":"lease.acquire","device_id":"d","payload":{"n":1e309}}`)}},
+		{"s-viewer-reauth", []inFrame{txt(authOp), txt(authViewer), txt(lease), txt(subscribe)}},
+		{"s-failed-reauth", []inFrame{txt(authOp), txt(authBad), txt(lease), txt(subscribe)}},
+		{"s-failed-reauth-viewer", []inFrame{txt(authViewer), txt(authBad), txt(command), txt(subscribe)}},
+		{"s-failed-first-auth", []inFrame{txt(authBad), txt(lease), txt(subscribe)}},
+		{"s-payload-escapes", []inFrame{txt(authOp), txt(`{"schema_version":1,"type":"command.request","device_id":"vac<&>` + "\u2028\u00e9" + `","payload":{"note":"a<b & c>` + "\u2028\u00e9\U0001F600" + `","z":{"y":2,"b":1}}}`)}},
+		{"s-binary-frames", []inFrame{bin([]byte(authOp)), bin([]byte(lease)), bin([]byte(subscribe))}},
+		{"s-binary-invalid-utf8", []inFrame{txt(authOp), bin(cat(s(`{"schema_version":1,"type":"command.request","device_id":"`), bad, s(`","payload":{"v":"`), bad, s(`"}}`)))}},
+		{"s-binary-invalid-utf8-type", []inFrame{bin(cat(s(`{"schema_version":1,"type":"bo`), bad, s(`gus","device_id":"`), bad, s(`"}`)))}},
+		{"s-mixed-case-auth", []inFrame{txt(`{"Schema_Version":1,"Type":"authenticate","Payload":{"Token":"dev-viewer-token"}}`), txt(`{"schema_version":1,"type":"lease.acquire","Device_Id":"d","payload":{}}`)}},
+	}
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		fmt.Fprintln(os.Stderr, "usage: envelopegen <outdir>")
+		os.Exit(2)
+	}
+	driftGuard()
+	_ = time.Second
+	decodeCases()
+	var decodeRows, sessionRows []any
+	for _, c := range cases {
+		row, msg := decode(c.id, c.b)
+		decodeRows = append(decodeRows, row)
+		var frames []inFrame
+		if !row.Err && msg.SchemaVersion == 1 {
+			switch msg.Type {
+			case "subscribe", "lease.acquire", "command.request":
+				frames = append(frames, txt(authOp))
+			case "resume":
+				frames = append(frames, txt(authOp), txt(subscribe))
+			}
+		}
+		frames = append(frames, auto(c.b))
+		if sess, ok := runSession(c.id, frames); ok {
+			sessionRows = append(sessionRows, sess)
+		} else {
+			fmt.Fprintf(os.Stderr, "session %s panics in Go (F28); omitted\n", c.id)
+		}
+	}
+	for _, sc := range scriptedSessions() {
+		sess, ok := runSession(sc.id, sc.frames)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "scripted session %s panics\n", sc.id)
+			os.Exit(4)
+		}
+		sessionRows = append(sessionRows, sess)
+	}
+	writeJSONL(os.Args[1], "envelope-decode.jsonl", decodeRows)
+	writeJSONL(os.Args[1], "envelope-session.jsonl", sessionRows)
+	fmt.Fprintf(os.Stderr, "envelopegen: %d decode rows, %d session rows\n", len(decodeRows), len(sessionRows))
+}
+
+// verbatimBlocks extracts every BEGIN VERBATIM ... END VERBATIM block from src.
+func verbatimBlocks(src string) (names []string, blocks []string) {
+	const begin, end = "// ===== BEGIN VERBATIM ", "// ===== END VERBATIM"
+	lines := strings.SplitAfter(src, "\n")
+	for i := 0; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(t, begin) {
+			continue
+		}
+		var sb strings.Builder
+		j := i + 1
+		for ; j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), end); j++ {
+			sb.WriteString(lines[j])
+		}
+		if j == len(lines) {
+			return nil, nil
+		}
+		// gofmt may put a blank line next to a marker; those lines are not part of the block.
+		blk := strings.TrimLeft(sb.String(), "\n")
+		for strings.HasSuffix(blk, "\n\n") {
+			blk = blk[:len(blk)-1]
+		}
+		names = append(names, strings.TrimSuffix(strings.TrimPrefix(t, begin), " ====="))
+		blocks = append(blocks, blk)
+		i = j
+	}
+	return names, blocks
+}
+
+func repoRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		b, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if err == nil && strings.HasPrefix(string(b), "module github.com/fleetrelay/fleetrelay\n") {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", errors.New("repository go.mod not found above " + dir)
+		}
+		dir = parent
+	}
+}
+
+// driftGuard exits 3 unless every verbatim block of this file occurs exactly once in
+// cmd/stream-gateway/main.go. It reports to stderr only; outputs carry no guard text.
+func driftGuard() {
+	fail := func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, "drift guard: "+format+"\n", a...)
+		os.Exit(3)
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fail("%v", err)
+	}
+	mainGo, err := os.ReadFile(filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+	if err != nil {
+		fail("%v", err)
+	}
+	names, blocks := verbatimBlocks(selfSource)
+	if len(blocks) != expectedBlocks {
+		fail("expected %d verbatim blocks in own source, found %d", expectedBlocks, len(blocks))
+	}
+	for i, blk := range blocks {
+		if blk == "" || bytes.Count(mainGo, []byte(blk)) != 1 {
+			fail("block %q (%d bytes) does not occur exactly once in %s", names[i], len(blk), filepath.Join(root, "cmd", "stream-gateway", "main.go"))
+		}
+		idx := bytes.Index(mainGo, []byte(blk))
+		first := bytes.Count(mainGo[:idx], []byte("\n")) + 1
+		last := first + strings.Count(blk, "\n") - 1
+		fmt.Fprintf(os.Stderr, "drift guard OK: block %s = %d bytes at main.go:%d-%d\n", names[i], len(blk), first, last)
+	}
+}
+
+// writeJSONL writes one encoding/json object per line.
+func writeJSONL(dir, name string, rows []any) {
+	var buf bytes.Buffer
+	for _, r := range rows {
+		b, err := json.Marshal(r)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
+			os.Exit(2)
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+}
