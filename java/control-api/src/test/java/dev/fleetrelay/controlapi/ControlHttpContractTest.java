@@ -644,10 +644,10 @@ abstract class ControlHttpContractTest {
     }
 
     /**
-     * D-21 (AM13 c): frozen GoJson accepts names of up to 50 000 UTF-16 code units and numbers of up to 10 000
-     * digits, and no more. The value is bound from its decoded text (R2-DEC-1), so a name is counted in chars, not
-     * UTF-8 bytes (V13): 50 000 two-byte characters and 25 000 four-byte characters (50 000 code units) are accepted,
-     * as Go accepts them (build/diagnostics/round-2/verify/a2/d21.out); Go accepts every case here within the 1 MiB body.
+     * D-21 (AM13 c): Go accepts every case here within the 1 MiB body (build/diagnostics/round-2/verify/a2/d21.out).
+     * Names match Go: since P2-11, GoJson's REST and Unmarshal mappers allow names up to 32 MiB, so names of
+     * 50 001 ASCII, 50 001 two-byte and 25 001 four-byte characters are accepted as Go accepts them. Numbers are
+     * still limited to 10 000 digits (StreamReadConstraints.maxNumberLength), so 10 001 digits get 400 (D-21).
      */
     @Test
     void jsonNameAndNumberLimits() throws IOException {
@@ -655,11 +655,11 @@ abstract class ControlHttpContractTest {
         register(port, "dlim");
         String leaseId = RawHttp.json("lease_id", lease(port, "dlim"));
         String[][] payloads = {
-            {"{\"" + "k".repeat(50_000) + "\":1}", "201"}, {"{\"" + "k".repeat(50_001) + "\":1}", "400"},
+            {"{\"" + "k".repeat(50_000) + "\":1}", "201"}, {"{\"" + "k".repeat(50_001) + "\":1}", "201"},
             {"{\"n\":" + "1".repeat(10_000) + "}", "201"}, {"{\"n\":" + "1".repeat(10_001) + "}", "400"},
-            {"{\"" + "\u00e9".repeat(50_000) + "\":1}", "201"}, {"{\"" + "\u00e9".repeat(50_001) + "\":1}", "400"},
+            {"{\"" + "\u00e9".repeat(50_000) + "\":1}", "201"}, {"{\"" + "\u00e9".repeat(50_001) + "\":1}", "201"},
             {"{\"" + "\ud83d\ude00".repeat(25_000) + "\":1}", "201"},
-            {"{\"" + "\ud83d\ude00".repeat(25_001) + "\":1}", "400"},
+            {"{\"" + "\ud83d\ude00".repeat(25_001) + "\":1}", "201"},
         };
         int i = 0;
         for (String[] p : payloads) {
