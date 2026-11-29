@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Go's control-api writes only slog JSON lines to stdout (inventory §12); library output goes to stderr.
+  Logback reads this file at the first logger use, before Spring starts, so Hikari, Lettuce, Tomcat and
+  Spring's failure report never reach stdout. Spring Boot finds the same file and keeps it.
+-->
+<configuration>
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.err</target>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+  <root level="WARN">
+    <appender-ref ref="STDERR"/>
+  </root>
+</configuration>

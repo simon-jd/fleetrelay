@@ -1,0 +1,64 @@
+// Generator for the control-api payload goldens (contract P2-3 A4, AM12). check-go-goldens copies this file to
+// build/_payloadgen/main.go (a directory Go's ./... walk skips) and runs: go run . <out-dir>
+// The committed files next to this one must match its output byte for byte.
+//
+// For each payload it writes:
+//   <name>-request.txt  the exact request payload bytes the tests send;
+//   <name>-memory.txt   json.Marshal(json.RawMessage(request)): what Go's memory store echoes in the 201 and GET;
+//   <name>-jsonb.txt    PostgreSQL 17 jsonb::text of the request (key order, spacing, numbers), what pgx stores;
+//   <name>-durable.txt  json.Marshal(json.RawMessage(jsonb)): what Go's PostgreSQL store returns on GET.
+// ControlHttpPostgresIT checks that payload::text equals both SELECT $1::jsonb::text and <name>-jsonb.txt.
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type payload struct {
+	name    string
+	request string
+	jsonb   string
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Stderr.WriteString("usage: payloadgen <out-dir>\n")
+		os.Exit(2)
+	}
+	out := os.Args[1]
+	payloads := []payload{
+		{
+			name:    "payload-numbers",
+			request: `{"speed":1,"note":"a <b> & c","n":[0.12345678901234567890,1.50,100.00,0.0001,1e400]}`,
+			jsonb:   `{"n": [0.12345678901234567890, 1.50, 100.00, 0.0001, 1` + strings.Repeat("0", 400) + `], "note": "a <b> & c", "speed": 1}`,
+		},
+		{
+			name:    "payload-escape",
+			request: "{\"html\":\"<b>&\",\"ls\":\"a b\",\"sl\":\"a\\/b\",\"dup\":1,\"dup\":2,\"nz\":-0,\"tiny\":1e-400,\"mid\":12345678.5}",
+			jsonb:   "{\"ls\": \"a b\", \"nz\": 0, \"sl\": \"a/b\", \"dup\": 2, \"mid\": 12345678.5, \"html\": \"<b>&\", \"tiny\": 0." + strings.Repeat("0", 399) + "1}",
+		},
+	}
+	for _, p := range payloads {
+		write(out, p.name+"-request.txt", []byte(p.request))
+		write(out, p.name+"-memory.txt", marshal(p.request))
+		write(out, p.name+"-jsonb.txt", []byte(p.jsonb))
+		write(out, p.name+"-durable.txt", marshal(p.jsonb))
+	}
+}
+
+func marshal(raw string) []byte {
+	b, err := json.Marshal(json.RawMessage(raw))
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func write(dir, name string, data []byte) {
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+		panic(err)
+	}
+}

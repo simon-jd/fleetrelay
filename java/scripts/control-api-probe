@@ -1,0 +1,1676 @@
+#!/usr/bin/env python3
+"""Go-vs-Java differential probe for control-api.
+
+Usage:
+  java/scripts/control-api-probe URL [operator-token viewer-token internal-token]
+      Run the memory step list against one control-api and print its normalized transcript (exit 0).
+  java/scripts/control-api-probe --mode memory|durable --label L [--go-bin P] [--java-bin P] [--strict]
+      Start Go (default build/go-bin/control-api) and Java (default build/java-bin/control-api) side by side with
+      TZ=UTC, send the same raw requests to both, compare, and write build/control-api-probe/<L>/{go,java}.txt,
+      diff.txt, tolerated.txt and summary.txt. Durable mode adds PostgreSQL (frstack) and a probe-owned Redis.
+
+Comparison (contract P2-3 AM5, AM6, AM9):
+  * Status lines: Go must be exactly "HTTP/1.1 <code> <Go StatusText>", Java exactly "HTTP/1.1 <code> " (AM5).
+    --strict compares both lines byte for byte with no tolerance (the Go-vs-Go control, AM10).
+  * Field lines are stable-sorted by name and compared byte for byte. Content-Length prints as "=body" when it
+    equals the received body length (on HEAD: the body length of the same request sent as GET right after it).
+  * Bodies are compared as bytes. Only run-time values are normalized: lowercase UUIDs become <uuid-N> numbered by
+    first appearance, and a timestamp whose instant lies within 24 h of the probe start becomes <ts.f> or <ts> plus
+    its original offset. Every timestamp the probe sends is a constant years away, so request-derived values are
+    compared byte for byte.
+  * After a response the client keeps its write side open and watches for 1 s: EOF or reset is "closed", any byte
+    is "trailing-bytes" (never tolerated). Each side's "closed" must equal "has Connection: close".
+  * The only tolerance: on 400, 500 and 503, when Go has neither the field nor "closed", Java's single
+    "Connection: close" line and its "closed" are removed and logged to tolerated.txt.
+  * Markers (marker_list) must hold on each side's raw transcript, for example AM13 b: every unpaired surrogate
+    escape in a request string ("surrogate ..." and "surrogate fields ..." steps) is echoed as EF BF BD, and in
+    memory mode "order devices" lists the shared-prefix ids by UTF-8 bytes.
+
+Exit codes: 0 equal transcripts and every marker holds; 1 a divergence, a missing marker, a one-sided capture
+failure, or Java not reaching /healthz; 2 a build, Go start, Docker or harness failure, a bad label, or a guard.
+"""
+import argparse
+import copy
+import datetime
+import difflib
+import json
+import os
+import pathlib
+import re
+import select
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+
+OP = "dev-operator-token"
+VIEW = "dev-viewer-token"
+INTERNAL = "dev-internal-only"
+ZERO = "00000000-0000-0000-0000-000000000000"
+FUT = "2030-01-01T12:00:00.5+02:00"
+FUT_Z = "2030-06-01T00:00:00.123456789Z"
+PAST = "2001-01-01T00:00:00Z"
+MAX_BODY = 1 << 20
+
+# Go net/http StatusText, copied from status.go (Python's http module says "Unprocessable Content" for 422).
+GO_STATUS = {
+    100: "Continue", 200: "OK", 201: "Created", 307: "Temporary Redirect", 400: "Bad Request",
+    403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict",
+    413: "Request Entity Too Large", 422: "Unprocessable Entity", 500: "Internal Server Error",
+    503: "Service Unavailable",
+}
+TOLERATED_CLOSE = (400, 500, 503)
+
+UUID_RE = re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+TS_RE = re.compile(rb"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})")
+IMF_RE = re.compile(r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+                    r"\d{4} \d{2}:\d{2}:\d{2} GMT$")
+ESC_PAYLOAD = '{"html":"<b>&","ls":"a b","sl":"a\\/b","dup":1,"dup":2,"nz":-0,"tiny":1e-400,"mid":12345678.5}'
+# AM12: Go's bytes, ASCII only (each escape is six characters).
+ESC_MEMORY = b'{"html":"\\u003cb\\u003e\\u0026","ls":"a\\u2028b","sl":"a\\/b","dup":1,"dup":2,"nz":-0,' \
+             b'"tiny":1e-400,"mid":12345678.5}'
+ESC_DURABLE = b'{"ls":"a\\u2028b","nz":0,"sl":"a/b","dup":2,"mid":12345678.5,"html":"\\u003cb\\u003e\\u0026",' \
+              b'"tiny":0.' + b"0" * 399 + b"1}"
+NUMBERS_PAYLOAD = '{"speed":1,"note":"a <b> & c","n":[0.12345678901234567890,1.50,100.00,0.0001,1e400]}'
+NUMBERS = [b"0.12345678901234567890", b"1.50", b"100.00", b"0.0001", b"1e400"]
+
+
+class GuardError(Exception):
+    """A probe precondition failed (exit 2)."""
+
+
+# ---------------------------------------------------------------- requests and responses
+
+class Req:
+    def __init__(self, method, path, body=None, headers=(), chunked=False, expect=False, count=1):
+        self.method = method
+        self.path = path
+        self.body = body.encode("utf-8") if isinstance(body, str) else body
+        self.headers = list(headers)
+        self.chunked = chunked
+        self.expect = expect
+        self.count = count
+
+    def as_get(self):
+        r = copy.copy(self)
+        r.method = "GET"
+        r.count = 1
+        return r
+
+    def head_bytes(self, host):
+        lines = ["%s %s HTTP/1.1" % (self.method, self.path), "Host: %s" % host]
+        for k, v in self.headers:
+            lines.append("%s: %s" % (k, v))
+        if self.expect:
+            lines.append("Expect: 100-continue")
+        if self.body is not None:
+            if self.chunked:
+                lines.append("Transfer-Encoding: chunked")
+            else:
+                lines.append("Content-Length: %d" % len(self.body))
+        return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+
+    def body_bytes(self):
+        if self.body is None:
+            return b""
+        if not self.chunked:
+            return self.body
+        out = []
+        for i in range(0, len(self.body), 16384):
+            part = self.body[i:i + 16384]
+            out.append(b"%x\r\n" % len(part) + part + b"\r\n")
+        out.append(b"0\r\n\r\n")
+        return b"".join(out)
+
+
+class Resp:
+    def __init__(self, status_line="", headers=None, body=b"", framing="none", interim=None, error=None):
+        self.status_line = status_line
+        self.headers = headers or []  # (name, raw value after the colon) in wire order
+        self.body = body
+        self.framing = framing
+        self.interim = interim or []  # status lines of 1xx responses
+        self.interim_headers = []  # field lines of those 1xx responses
+        self.trailers = []  # chunked trailer lines
+        self.error = error
+        self.closed = None
+        self.trailing = b""
+        self.elapsed_ms = 0.0
+
+    @property
+    def code(self):
+        parts = self.status_line.split(" ")
+        return int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+
+    def header(self, name):
+        for k, v in self.headers:
+            if k.lower() == name.lower():
+                return v.strip()
+        return None
+
+    def has_close(self):
+        return any(k.lower() == "connection" and v.strip().lower() == "close" for k, v in self.headers)
+
+    def json(self):
+        try:
+            return json.loads(self.body)
+        except ValueError:
+            return None
+
+
+def parse_response(raw, closed=None, trailing=b"", method="GET"):
+    """Parses one complete raw HTTP/1.1 response (interim responses included). Used by the unit tests."""
+    conn = _Reader(None, raw)
+    resp = conn.read_response(method)
+    resp.closed = closed
+    resp.trailing = trailing + conn.buf
+    return resp
+
+
+class _Reader:
+    def __init__(self, sock, initial=b""):
+        self.sock = sock
+        self.buf = initial
+
+    def _fill(self):
+        if self.sock is None:
+            raise EOFError("end of data")
+        data = self.sock.recv(65536)
+        if not data:
+            raise EOFError("connection closed")
+        self.buf += data
+
+    def line(self):
+        while b"\r\n" not in self.buf:
+            self._fill()
+        out, self.buf = self.buf.split(b"\r\n", 1)
+        return out.decode("latin-1")
+
+    def exact(self, n):
+        while len(self.buf) < n:
+            self._fill()
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def head(self):
+        status = self.line()
+        headers = []
+        while True:
+            line = self.line()
+            if line == "":
+                return status, headers
+            name, _, value = line.partition(":")
+            headers.append((name, value))
+
+    def read_response(self, method, interim=None, interim_headers=None):
+        interim = list(interim or [])
+        interim_headers = list(interim_headers or [])
+        while True:
+            status, headers = self.head()
+            parts = status.split(" ")
+            code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+            if 100 <= code < 200:
+                interim.append(status)
+                interim_headers += headers
+                continue
+            resp = self.finish(status, headers, method, interim)
+            resp.interim_headers = interim_headers
+            return resp
+
+    def finish(self, status, headers, method, interim):
+        resp = Resp(status, headers, interim=interim)
+        te = resp.header("Transfer-Encoding")
+        cl = resp.header("Content-Length")
+        resp.framing = "chunked" if te else "length" if cl is not None else "none"
+        if method == "HEAD" or resp.code in (204, 304):
+            return resp
+        if te and "chunked" in te.lower():
+            body = []
+            while True:
+                size = int(self.line().split(";")[0].strip() or "0", 16)
+                if size == 0:
+                    while True:
+                        trailer = self.line()
+                        if trailer == "":
+                            break
+                        resp.trailers.append(trailer)
+                    break
+                body.append(self.exact(size))
+                self.exact(2)
+            resp.body = b"".join(body)
+        elif cl is not None:
+            resp.body = self.exact(int(cl))
+        else:
+            try:
+                while True:
+                    self._fill()
+            except EOFError:
+                pass
+            resp.body, self.buf = self.buf, b""
+        return resp
+
+
+class HttpTransport:
+    """One raw socket per request; a background watcher records closed/trailing for 1 s after each response."""
+
+    def __init__(self, host, port):
+        self.host = host
+        self.port = port
+        self.watchers = []
+
+    def _send_quiet(self, sock, data):
+        try:
+            sock.sendall(data)
+        except OSError:
+            pass
+
+    def exchange(self, req):
+        started = time.monotonic()
+        try:
+            sock = socket.create_connection((self.host, self.port), timeout=20)
+        except OSError as e:
+            return [Resp(error="connect failed: %s" % type(e).__name__)]
+        hostname = "%s:%d" % (self.host, self.port)
+        reader = _Reader(sock)
+        out = []
+        try:
+            if req.expect:
+                sock.sendall(req.head_bytes(hostname))
+                ready, _, _ = select.select([sock], [], [], 1.0)
+                if ready:
+                    status, headers = reader.head()
+                    code = int(status.split(" ")[1])
+                    if 100 <= code < 200:
+                        self._send_quiet(sock, req.body_bytes())
+                        resp = reader.read_response(req.method, [status], headers)
+                    else:
+                        resp = reader.finish(status, headers, req.method, [])
+                        self._send_quiet(sock, req.body_bytes())  # AM9: the client may keep sending
+                else:
+                    self._send_quiet(sock, req.body_bytes())
+                    resp = reader.read_response(req.method)
+                out.append(resp)
+            else:
+                for i in range(req.count):
+                    data = req.head_bytes(hostname) + req.body_bytes()
+                    writer = threading.Thread(target=self._send_quiet, args=(sock, data), daemon=True)
+                    writer.start()
+                    out.append(reader.read_response(req.method))
+                    writer.join(10)
+        except (EOFError, OSError) as e:
+            out.append(Resp(error="no complete response: %s" % type(e).__name__))
+            sock.close()
+            for r in out:
+                r.closed = True
+            return out
+        elapsed = (time.monotonic() - started) * 1000
+        for r in out:
+            r.elapsed_ms = elapsed
+            r.closed = False
+        last = out[-1]
+        last.closed = None
+        leftover = reader.buf
+        t = threading.Thread(target=self._watch, args=(sock, last, leftover), daemon=True)
+        t.start()
+        self.watchers.append(t)
+        return out
+
+    @staticmethod
+    def _watch(sock, resp, leftover):
+        trailing = leftover
+        closed = False
+        try:
+            sock.settimeout(1.0)
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                data = sock.recv(65536)
+                if not data:
+                    closed = True
+                    break
+                trailing += data
+        except socket.timeout:
+            pass
+        except OSError:
+            closed = True
+        finally:
+            sock.close()
+        resp.trailing = trailing
+        resp.closed = closed
+
+    def join(self):
+        for t in self.watchers:
+            t.join(5)
+        self.watchers = []
+
+
+# ---------------------------------------------------------------- steps
+
+class Step:
+    """kind: 'http' (per side), 'action' (per side, e.g. seeding), 'global' (once, e.g. docker stop)."""
+
+    def __init__(self, name, build=None, kind="http", capture=None, fn=None, poll=None, prepare=None, group=None):
+        self.name = name
+        self.build = build
+        self.kind = kind
+        self.capture = capture or {}
+        self.fn = fn
+        self.poll = poll
+        self.prepare = prepare
+        self.group = group
+
+
+class SideCtx:
+    def __init__(self, side):
+        self.side = side
+        self.state = {}
+        self.missing = []
+
+    def captured(self, key):
+        if key not in self.state:
+            print("missing capture %s (%s)" % (key, self.side))
+            self.missing.append(key)
+            return "missing-%s" % key
+        return self.state[key]
+
+
+class StepResult:
+    def __init__(self, name, request_line="", responses=None, get_lens=None, note=None):
+        self.name = name
+        self.request_line = request_line
+        self.responses = responses or []
+        self.get_lens = get_lens or []
+        self.note = note
+
+    @property
+    def resp(self):
+        return self.responses[0] if self.responses else Resp(error="no response")
+
+
+def _v(value, ctx):
+    return value(ctx) if callable(value) else value
+
+
+def http(name, method, path, body=None, headers=(), capture=None, **kw):
+    def build(ctx):
+        return Req(method, _v(path, ctx), _v(body, ctx), _v(headers, ctx), **kw)
+    return Step(name, build, capture=capture)
+
+
+def bearer(tok):
+    return [("Authorization", "Bearer " + tok)]
+
+
+INT = [("X-FleetRelay-Internal-Token", INTERNAL)]
+RC = [("Connection", "keep-alive"), ("Accept", "*/*"), ("Accept-Encoding", "gzip, deflate"),
+      ("User-Agent", "python-requests/2.32.3")]
+PATTERNS = ["GET /healthz", "GET /readyz", "GET /metrics", "GET /v1/devices", "POST /v1/sessions",
+            "POST /v1/leases/acquire", "POST /v1/commands", "GET /v1/commands/{id}",
+            "POST /v1/commands/{id}/dispatched", "POST /v1/commands/{id}/ack"]
+METHODS = ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE"]
+
+BODY_STEPS = {
+    # name: (status, close, interim)
+    "cap-over": (400, True, []), "trail-big": (201, True, []), "trail-small": (201, False, []),
+    "reject-big": (403, True, []), "reject-small": (403, False, []), "chunk-big": (201, True, []),
+    "chunk-small": (201, False, []), "chunk-reject-big": (403, True, []), "nope-big": (404, True, []),
+    "nope-small": (404, False, []), "put-big": (405, True, []), "put-small": (405, False, []),
+    "dbl-big": (307, True, []), "dbl-small": (307, False, []), "expect-healthz": (200, True, []),
+    "expect-nope": (404, True, []), "expect-lease-exact": (201, False, [100]),
+    "expect-lease-trail": (201, True, [100]), "expect-session-trail": (201, False, [100]),
+    "cap-value-over": (400, True, []), "cap-exact": (404, False, []),
+    "expect-lease-chunked": (201, False, [100]), "big-unread": (200, True, []),
+    "big-unread HEAD": (200, True, []), "expect-big": (200, True, []),
+}
+
+
+CAPABILITY_CASES = [
+    # device, JSON members, Go 1.26.8 result (escalation 1 evidence)
+    ("dg1", '"device":{"device_id":"dg1","capabilities":["a","b"],"capabilities":[null]}', '["a"]'),
+    ("dg2", '"device":{"device_id":"dg2","capabilities":["a","b","c"]},"device":{"capabilities":["x"]},'
+            '"device":{"capabilities":[null,null,null]}', '["x","b","c"]'),
+    ("dg3", '"device":{"device_id":"dg3","capabilities":["a","b","c"],"capabilities":["x"],'
+            '"capabilities":[null,null,null]}', '["x","b","c"]'),
+    ("dg4", '"device":{"device_id":"dg4","capabilities":["a","b"],"capabilities":[],"capabilities":[null,null]}',
+     '["",""]'),
+    ("dg5", '"device":{"device_id":"dg5","capabilities":["a","b"],"capabilities":null,"capabilities":[null,null]}',
+     '["",""]'),
+    ("dg6", '"device":{"device_id":"dg6","capabilities":["a"],"capabilities":[null,null,null,null,null]}',
+     '["a","","","",""]'),
+    ("dg7", '"device":{"device_id":"dg7","capabilities":[null]}', '[""]'),
+]
+
+SURROGATE_CASES = [
+    # JSON string text (escapes kept as text); Go replaces each unpaired surrogate with U+FFFD
+    ("high", "s\\ud800x"), ("high then pair", "t\\ud800\U00010000"), ("lone low", "l\\udc00"),
+    ("trailing high", "e\\ud800"), ("valid pair", "p\\ud83d\\ude00"),
+]
+
+# AM13 b for every other decoded request string ("surrogate fields" steps). The device is sent as the escape text
+# u\ud800 (Go stores u + U+FFFD) and later addressed as u\udfff, which only finds it after both became U+FFFD.
+SUR_DEVICE, SUR_DEVICE_ALT = "u\\ud800", "u\\udfff"
+SUR_SESSION = ('{"device":{"device_id":"u\\ud800","display_name":"n\\ud800\\u0041\\ud800\\ud800\\udc00",'
+               '"adapter_type":"a\\udfff\\ud800","capabilities":["PAUSE_TASK","C\\ud800"],"state":"s\\ud800\\u0041"},'
+               '"gateway_id":"gw-\\ud800"}')
+SUR_DEVICE_JSON = ('"device_id":"u\ufffd","display_name":"n\ufffdA\ufffd\U00010000","adapter_type":"a\ufffd\ufffd",'
+                   '"capabilities":["PAUSE_TASK","C\ufffd"],').encode()
+SUR_DETAIL = "r\\ud800 <\\udfff>\\ud800\\u0041\\ud800\\ud800\\udc00"
+SUR_DETAIL_JSON = ('"result_detail":"r\ufffd \\u003c\ufffd\\u003e\ufffdA\ufffd\U00010000"').encode()
+# R2-ORD-1: ids sharing a prefix, sent in this order as (step label, JSON string text, stored id)
+ORDER_CASES = [
+    ("U+1F600 raw", "ord-\U0001F600", "ord-\U0001F600"), ("ud800 escaped", "ord-\\ud800", "ord-\ufffd"),
+    ("U+10000 raw", "ord-\U00010000", "ord-\U00010000"), ("U+E000 raw", "ord-\ue000", "ord-\ue000"),
+    ("ascii", "ord-z", "ord-z"), ("udbff udfff escaped pair", "ord-\\udbff\\udfff", "ord-\U0010FFFF"),
+]
+ORDER_BY_BYTES = sorted((stored for _, _, stored in ORDER_CASES), key=lambda d: d.encode())
+
+
+def session_body(device, gateway="g"):
+    return '{"device":{"device_id":"%s"},"gateway_id":"%s"}' % (device, gateway)
+
+
+def sized_lease(total):
+    """One JSON value of exactly ``total`` bytes: a lease request for a device that does not exist (no state)."""
+    prefix = '{"device_id":"'
+    suffix = '"}'
+    return prefix + "n" * (total - len(prefix) - len(suffix)) + suffix
+
+
+def cmd_body(ctx, **kw):
+    base = {"device_id": "d1", "lease_id": ctx.captured("lease"), "idempotency_key": "k1",
+            "command_type": "PAUSE_TASK", "payload": {"speed": 1, "note": "a <b> & c"},
+            "delivery_policy": "REQUIRE_ONLINE", "expires_at": FUT}
+    base.update(kw)
+    return json.dumps({k: v for k, v in base.items() if v is not Ellipsis})
+
+
+def raw_cmd(ctx, device, key, payload, expires=FUT, lease_key="lease", policy=None):
+    extra = '"delivery_policy":"%s",' % policy if policy else ""
+    return ('{"device_id":"%s","lease_id":"%s","idempotency_key":"%s","command_type":"PAUSE_TASK",%s'
+            '"payload":%s,"expires_at":"%s"}' % (device, ctx.captured(lease_key), key, extra, payload, expires))
+
+
+def boundary_steps():
+    """Device-list responses just under and just over Go's 2048-byte chunking threshold, sized live from Go."""
+    shared = {}
+
+    def measure(go_transport):
+        resp = go_transport.exchange(Req("GET", "/v1/devices", None, bearer(VIEW)))[0]
+        width_free, stamps = width_free_length(resp.body)
+        shared["pad"] = 100 + (2048 - width_free - 10 * stamps)
+        if shared["pad"] < 1:
+            raise GuardError("device list already too long for the 2048-byte boundary step")
+
+    def reg(device, length_key=None, fixed=None):
+        def body(ctx):
+            n = shared.get(length_key, 0) if length_key else fixed
+            return '{"device":{"device_id":"%s","display_name":"%s"},"gateway_id":"g"}' % (device, "x" * n)
+        return body
+
+    return [
+        http("boundary register pad1", "POST", "/v1/sessions", reg("pad1", fixed=100), INT),
+        Step("boundary measure", kind="global", fn=None, prepare=measure),
+        http("boundary register pad1 sized", "POST", "/v1/sessions", reg("pad1", "pad"), INT),
+        http("boundary devices small GET", "GET", "/v1/devices", None, bearer(VIEW)),
+        http("boundary devices small HEAD", "HEAD", "/v1/devices", None, bearer(VIEW)),
+        http("boundary register pad2", "POST", "/v1/sessions", reg("pad2", fixed=200), INT),
+        http("boundary devices large GET", "GET", "/v1/devices", None, bearer(VIEW)),
+        http("boundary devices large HEAD", "HEAD", "/v1/devices", None, bearer(VIEW)),
+    ]
+
+
+def surrogate_field_steps(durable):
+    """AM13 b: unpaired surrogate escapes in command, lease, dispatched, ack and session strings (R2-2)."""
+    def cmd(key, ctype="PAUSE_TASK", policy="QUEUE_UNTIL", lease=None):
+        def body(c):
+            lid = lease(c) if lease else c.captured("lease_sur")
+            return ('{"device_id":"%s","lease_id":"%s","idempotency_key":"%s","command_type":"%s","payload":{},'
+                    '"delivery_policy":"%s","expires_at":"%s"}' % (SUR_DEVICE, lid, key, ctype, policy, FUT))
+        return body
+
+    def receipt(gateway):
+        return lambda c: ('{"device_id":"%s","gateway_id":"%s","session_generation":%s}'
+                          % (SUR_DEVICE_ALT, gateway, c.captured("gen_sur")))
+
+    def ack(gateway, result="SUCCEEDED", detail=SUR_DETAIL):
+        return lambda c: ('{"device_id":"%s","gateway_id":"%s","session_generation":%s,"lease_epoch":%s,'
+                          '"device_sequence":%s,"result":"%s","detail":"%s"}'
+                          % (SUR_DEVICE_ALT, gateway, c.captured("gen_sur"), c.captured("epoch_sur"),
+                             c.captured("seq_sur"), result, detail))
+    disp = lambda c: "/v1/commands/%s/dispatched" % c.captured("cmd_skey")
+    ackp = lambda c: "/v1/commands/%s/ack" % c.captured("cmd_skey")
+    name = lambda n: "surrogate fields " + n
+    s = [
+        http(name("session"), "POST", "/v1/sessions", SUR_SESSION, INT, capture={"gen_sur": ["session_generation"]}),
+        http(name("lease missing device"), "POST", "/v1/leases/acquire", '{"device_id":"m\\ud800"}', bearer(OP)),
+        http(name("lease device"), "POST", "/v1/leases/acquire", '{"device_id":"%s"}' % SUR_DEVICE_ALT, bearer(OP),
+             capture={"lease_sur": ["lease_id"], "epoch_sur": ["lease_epoch"]}),
+        http(name("key create"), "POST", "/v1/commands", cmd("k\\ud800"), bearer(OP),
+             capture={"cmd_skey": ["command_id"], "seq_sur": ["device_sequence"]}),
+        http(name("key replay"), "POST", "/v1/commands", cmd("k\\ud800"), bearer(OP)),
+        http(name("key literal U+FFFD"), "POST", "/v1/commands", cmd("k�"), bearer(OP)),
+        http(name("key escaped U+FFFD"), "POST", "/v1/commands", cmd("k\\ufffd"), bearer(OP)),
+        http(name("key lone low"), "POST", "/v1/commands", cmd("k\\udfff"), bearer(OP)),
+        http(name("type"), "POST", "/v1/commands", cmd("kt1", ctype="C\\udfff"), bearer(OP),
+             capture={"cmd_sty": ["command_id"]}),
+        http(name("type unsupported"), "POST", "/v1/commands", cmd("kt2", ctype="X\\ud800\\u0041"), bearer(OP)),
+        http(name("policy"), "POST", "/v1/commands", cmd("kp1", policy="QUEUE_UNTIL\\ud800"), bearer(OP)),
+        http(name("policy only"), "POST", "/v1/commands", cmd("kp2", policy="\\ud800"), bearer(OP)),
+        http(name("lease id"), "POST", "/v1/commands",
+             cmd("kl1", lease=lambda c: c.captured("lease_sur") + "\\ud800"), bearer(OP)),
+        http(name("lease id only"), "POST", "/v1/commands", cmd("kl2", lease=lambda c: "\\udfff"), bearer(OP)),
+        http(name("type get"), "GET", lambda c: "/v1/commands/" + c.captured("cmd_sty"), None, bearer(VIEW)),
+    ]
+    if durable:
+        s.append(Step(name("seed attempt"), kind="action",
+                      fn=lambda c, seeder: seeder.attempt(c.side, c.captured("cmd_skey"), c.captured("gen_sur"),
+                                                          "gw-�")))
+    s += [
+        http(name("dispatched gateway mismatch"), "POST", disp, receipt("gw-\\udfffx"), INT),
+        http(name("dispatched"), "POST", disp, receipt("gw-\\udfff"), INT),
+        http(name("ack result"), "POST", ackp, ack("gw-\\udfff", result="SUCCEEDED\\ud800"), INT),
+        http(name("ack result only"), "POST", ackp, ack("gw-\\udfff", result="\\udfff"), INT),
+        http(name("ack gateway mismatch"), "POST", ackp, ack("gw-\\ud800\\u0041"), INT),
+        http(name("ack detail"), "POST", ackp, ack("gw-\\udfff"), INT),
+        http(name("ack detail again"), "POST", ackp, ack("gw-\\ud800"), INT),
+        http(name("get after ack"), "GET", lambda c: "/v1/commands/" + c.captured("cmd_skey"), None, bearer(VIEW)),
+        http(name("devices"), "GET", "/v1/devices", None, bearer(VIEW)),
+    ]
+    # --- R2-ORD-1: Go memory sorts by UTF-8 bytes, PostgreSQL by ORDER BY device_id
+    for label, text, _ in ORDER_CASES:
+        s.append(http("order register " + label, "POST", "/v1/sessions", session_body(text, "gw-o"), INT))
+    s.append(http("order devices", "GET", "/v1/devices", None, bearer(VIEW)))
+    return s
+
+
+def build_steps(mode):
+    durable = mode == "durable"
+    s = []
+    # --- infrastructure endpoints and mux behaviour (start probe)
+    s += [
+        http("healthz", "GET", "/healthz"),
+        http("healthz HEAD", "HEAD", "/healthz"),
+        http("healthz query", "GET", "/healthz?x=1"),
+        http("healthz trailing slash", "GET", "/healthz/"),
+        http("healthz POST", "POST", "/healthz", ""),
+        http("healthz OPTIONS", "OPTIONS", "/healthz"),
+        http("healthz upper", "GET", "/HEALTHZ"),
+        http("healthz double slash", "GET", "//healthz"),
+        http("healthz dot segment", "GET", "/v1/../healthz"),
+        http("healthz double slash query", "GET", "//healthz?a=b&c=%20"),
+        http("healthz percent-encoded", "GET", "/heal%74hz"),
+        http("unknown double slash", "GET", "//nope"),
+        http("sessions double slash POST", "POST", "//v1/sessions", "{}", INT),
+        http("unknown HEAD", "HEAD", "/nope"),
+        http("healthz trailing dot", "GET", "/healthz/."),
+        http("readyz", "GET", "/readyz"),
+        http("readyz HEAD", "HEAD", "/readyz"),
+        http("metrics", "GET", "/metrics"),
+        http("metrics HEAD", "HEAD", "/metrics"),
+        http("root", "GET", "/"),
+        http("unknown", "GET", "/nope"),
+        http("devices PUT", "PUT", "/v1/devices", "{}"),
+        http("command DELETE", "DELETE", "/v1/commands/x"),
+        http("ack GET", "GET", "/v1/commands/x/ack"),
+        http("commands collection GET", "GET", "/v1/commands"),
+        http("commands empty id", "GET", "/v1/commands/", None, bearer(VIEW)),
+        http("commands extra segment", "GET", "/v1/commands/a/b", None, bearer(VIEW)),
+        http("sessions trailing slash", "POST", "/v1/sessions/", "{}", INT),
+    ]
+    # --- every route with every wrong method
+    for pattern in PATTERNS:
+        own, path = pattern.split(" ", 1)
+        path = path.replace("{id}", ZERO)
+        for m in METHODS:
+            if m == own or (own == "GET" and m == "HEAD"):
+                continue
+            s.append(http("method %s %s" % (m, path), m, path))
+    # --- auth (start probe), then the generated matrix; nothing is written yet
+    s += [
+        http("devices no auth", "GET", "/v1/devices"),
+        http("devices empty list viewer", "GET", "/v1/devices", None, bearer(VIEW)),
+        http("devices lowercase bearer", "GET", "/v1/devices", None, [("Authorization", "bearer " + VIEW)]),
+        http("devices bearer two spaces", "GET", "/v1/devices", None, [("Authorization", "Bearer  " + VIEW)]),
+        http("devices internal token only", "GET", "/v1/devices", None, INT),
+        http("devices operator", "GET", "/v1/devices", None, bearer(OP)),
+        http("devices HEAD viewer", "HEAD", "/v1/devices", None, bearer(VIEW)),
+    ]
+    cells = [
+        ("none", []), ("wrong bearer", bearer("nope")), ("viewer", bearer(VIEW)), ("operator", bearer(OP)),
+        ("internal", INT), ("wrong internal", [("X-FleetRelay-Internal-Token", INTERNAL + "x")]),
+    ]
+    for role in ("operator", "admin", "Operator", "viewer"):
+        cells.append(("internal actor " + role,
+                      INT + [("X-FleetRelay-Actor-ID", "bob"), ("X-FleetRelay-Actor-Role", role)]))
+    cells += [
+        ("internal operator empty id", INT + [("X-FleetRelay-Actor-ID", ""), ("X-FleetRelay-Actor-Role", "operator")]),
+        ("lowercase bearer empty", [("Authorization", "bearer ")]),
+        ("bearer two spaces empty", [("Authorization", "Bearer  ")]),
+    ]
+    protected = [("GET", "/v1/devices"), ("GET", "/v1/commands/" + ZERO), ("POST", "/v1/sessions"),
+                 ("POST", "/v1/leases/acquire"), ("POST", "/v1/commands"),
+                 ("POST", "/v1/commands/%s/dispatched" % ZERO), ("POST", "/v1/commands/%s/ack" % ZERO)]
+    for method, path in protected:
+        for cell, headers in cells:
+            s.append(http("auth %s %s %s" % (method, path, cell), method, path,
+                          "{" if method == "POST" else None, headers))
+    s.append(http("command get not-a-uuid", "GET", "/v1/commands/not-a-uuid", None, bearer(VIEW)))
+    # --- 2048-byte boundary, while the device list is still short
+    s += boundary_steps()
+    # --- body size, unread data and Connection: close (D4, E6)
+    big, small = 300 * 1024, 100 * 1024
+    s += [
+        http("cap-over", "POST", "/v1/sessions", '"' + "a" * (MAX_BODY - 1) + '"', INT),
+        http("trail-big", "POST", "/v1/sessions", session_body("dcap1") + " " * (MAX_BODY + 1), INT),
+        http("trail-small", "POST", "/v1/sessions", session_body("dcap2") + " " * small, INT),
+        http("reject-big", "POST", "/v1/sessions", "x" * big),
+        http("reject-small", "POST", "/v1/sessions", "x" * small),
+        http("chunk-big", "POST", "/v1/sessions", session_body("dcap3") + " " * big, INT, chunked=True),
+        http("chunk-small", "POST", "/v1/sessions", session_body("dcap4") + " " * small, INT, chunked=True),
+        http("chunk-reject-big", "POST", "/v1/sessions", "x" * big, chunked=True),
+        http("nope-big", "POST", "/nope", "x" * big),
+        http("nope-small", "POST", "/nope", "x" * small),
+        http("put-big", "PUT", "/v1/devices", "x" * big),
+        http("put-small", "PUT", "/v1/devices", "x" * small),
+        http("dbl-big", "POST", "//healthz", "x" * big),
+        http("dbl-small", "POST", "//healthz", "x" * small),
+        http("expect-healthz", "GET", "/healthz", "x" * 10, expect=True),
+        http("expect-nope", "POST", "/nope", "x" * 10240, expect=True),
+        http("sessions register dexp", "POST", "/v1/sessions", session_body("dexp"), INT),
+        http("expect-lease-exact", "POST", "/v1/leases/acquire", '{"device_id":"dexp"}', bearer(OP), expect=True),
+        http("expect-lease-trail", "POST", "/v1/leases/acquire", '{"device_id":"dexp"}' + " " * small,
+             bearer(OP), expect=True),
+        http("expect-session-trail", "POST", "/v1/sessions", session_body("dexs") + " " * small, INT,
+             expect=True),
+        http("expect-lease-chunked", "POST", "/v1/leases/acquire", '{"device_id":"dexp"}', bearer(OP),
+             chunked=True, expect=True),
+        # the first JSON value crosses the 1 MiB cap (Go: 400 plus close); exactly 1 MiB is fine (201)
+        http("cap-value-over", "POST", "/v1/leases/acquire", sized_lease(MAX_BODY + 10), bearer(OP)),
+        http("cap-exact", "POST", "/v1/leases/acquire", sized_lease(MAX_BODY), bearer(OP)),
+        # a reply over 2048 bytes that Go closes stays chunked (the device list is long by now)
+        http("big-unread", "GET", "/v1/devices", "x" * big, bearer(VIEW)),
+        http("big-unread HEAD", "HEAD", "/v1/devices", "x" * big, bearer(VIEW)),
+        http("expect-big", "GET", "/v1/devices", "x" * 10, bearer(VIEW), expect=True),
+    ]
+    # --- request-target characters Go accepts raw (Tomcat relaxed chars, encoded slashes, backslash)
+    for name, target in [("braces", "/healthz?a={b}"), ("brackets", "/v1/devices?ids[]=1"),
+                         ("pipe", "/v1/devices?x=|"), ("quote", '/healthz?a="b"'), ("lt-gt", "/healthz?a=<b>"),
+                         ("caret-backtick", "/healthz?a=^`"), ("backslash", "/healthz?a=\\b")]:
+        s.append(http("target query " + name, "GET", target, None, bearer(VIEW)))
+    for name, target in [("braces", "/v1/commands/{abc}"), ("pipe", "/nope|x"), ("backslash", "/nope\\x"),
+                         ("quote", '/nope"x'), ("caret", "/nope^x"), ("pct2F", "/v1/commands/a%2Fb"),
+                         ("pct5C", "/v1/commands/a%5Cb")]:
+        s.append(http("target path " + name, "GET", target, None, bearer(VIEW)))
+    s.append(http("headers 150", "GET", "/healthz", None, [("X-H%d" % i, "v") for i in range(150)]))
+    # --- real-client header set and container defaults (AM7, AM11)
+    s += [
+        http("rc-200", "GET", "/healthz", None, RC),
+        http("rc-201", "POST", "/v1/sessions", session_body("dkr1"), RC + INT),
+        http("rc-400", "POST", "/v1/sessions", "{", RC + INT),
+        http("rc-403", "POST", "/v1/sessions", "{}", RC),
+        http("rc-404", "GET", "/nope", None, RC),
+        http("rc-405", "PUT", "/v1/devices", None, RC),
+        http("seq-101", "GET", "/healthz", None, RC, count=101),
+        http("hdr-16k", "GET", "/healthz", None, [("X-Pad", "a" * 16384)]),
+        http("ct-multipart", "POST", "/v1/sessions", session_body("dmp1"),
+             INT + [("Content-Type", "multipart/form-data")]),
+        http("ct-multipart-boundary", "POST", "/v1/sessions", session_body("dmp2"),
+             INT + [("Content-Type", "multipart/form-data; boundary=x")]),
+        http("ct-form", "POST", "/v1/sessions", session_body("dmp3"),
+             INT + [("Content-Type", "application/x-www-form-urlencoded")]),
+    ]
+    # --- sessions (start probe)
+    s += [
+        http("sessions no token", "POST", "/v1/sessions", "{}"),
+        http("sessions wrong token", "POST", "/v1/sessions", "{}", [("X-FleetRelay-Internal-Token", INTERNAL + "x")]),
+        http("sessions bearer operator", "POST", "/v1/sessions", "{}", bearer(OP)),
+        http("sessions empty body", "POST", "/v1/sessions", "", INT),
+        http("sessions whitespace body", "POST", "/v1/sessions", "  \n", INT),
+        http("sessions null body", "POST", "/v1/sessions", "null", INT),
+        http("sessions empty object", "POST", "/v1/sessions", "{}", INT),
+        http("sessions array", "POST", "/v1/sessions", "[]", INT),
+        http("sessions string", "POST", "/v1/sessions", '"x"', INT),
+        http("sessions bad json", "POST", "/v1/sessions", '{"gateway_id":', INT),
+        http("sessions unknown field", "POST", "/v1/sessions", '{"gateway_id":"g","extra":1}', INT),
+        http("sessions nested unknown", "POST", "/v1/sessions", '{"device":{"device_id":"d","x":1},"gateway_id":"g"}', INT),
+        http("sessions wrong type", "POST", "/v1/sessions", '{"device":{"device_id":5},"gateway_id":"g"}', INT),
+        http("sessions device string", "POST", "/v1/sessions", '{"device":"d","gateway_id":"g"}', INT),
+        http("sessions bad time", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d","last_seen_at":"yesterday"},"gateway_id":"g"}', INT),
+        http("sessions number time", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d","last_seen_at":5},"gateway_id":"g"}', INT),
+        http("sessions caps not array", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d","capabilities":"PAUSE_TASK"},"gateway_id":"g"}', INT),
+        http("sessions missing gateway", "POST", "/v1/sessions", '{"device":{"device_id":"d"}}', INT),
+        http("sessions null gateway", "POST", "/v1/sessions", '{"device":{"device_id":"d"},"gateway_id":null}', INT),
+        http("sessions register d1", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d1","display_name":"Vac <1> & co","adapter_type":"sim","capabilities":'
+             '["PAUSE_TASK","RESUME_TASK"],"last_seen_at":"2020-01-01T00:00:00Z","state":"ONLINE"},'
+             '"gateway_id":"gw-a"} trailing garbage', INT, capture={"gen1": ["session_generation"]}),
+        http("sessions register d1 again (case-insensitive keys)", "POST", "/v1/sessions",
+             '{"Device":{"DEVICE_ID":"d1","Capabilities":["PAUSE_TASK","RESUME_TASK"]},"Gateway_Id":"gw-a"}', INT,
+             capture={"gen2": ["session_generation"]}),
+        http("sessions register d2 null caps", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d2","capabilities":null},"gateway_id":"gw-b"}', INT),
+        http("sessions register d3 null element", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d3","capabilities":["A",null]},"gateway_id":"gw-b"}', INT),
+        http("sessions duplicate keys", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d4"},"device":{"display_name":"merged"},"gateway_id":"x","gateway_id":"gw-c"}', INT),
+        http("sessions long-s key top level", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d5"},"gateway_id":"gw-c","ſtate":1}', INT),
+        http("sessions long-s key folds to state", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d5","ſTATE":"X","DISPLAY_NAME":"Five"},"gateway_id":"gw-c"}', INT),
+        http("sessions dotted capital I key", "POST", "/v1/sessions",
+             '{"device":{"dev\u0130ce_id":"dfi1","device_id":"dfi1"},"gateway_id":"gw-c"}', INT),
+        http("sessions dotless i key", "POST", "/v1/sessions",
+             '{"device":{"dev\u0131ce_id":"dfi2","device_id":"dfi2"},"gateway_id":"gw-c"}', INT),
+        http("lease dotless i key", "POST", "/v1/leases/acquire", '{"dev\u0131ce_id":"d1"}', bearer(OP)),
+        http("sessions repeated device capabilities", "POST", "/v1/sessions",
+             '{"device":{"device_id":"dcr","capabilities":["a","b"]},"device":{"capabilities":[null,"c"]},'
+             '"gateway_id":"gw-c"}', INT),
+        http("sessions null device", "POST", "/v1/sessions", '{"device":null,"gateway_id":"gw-c"}', INT),
+    ]
+    # --- capabilities decode into Go's backing array (AM13 a); results are read back by "devices capabilities"
+    for device, body, _ in CAPABILITY_CASES:
+        s.append(http("capabilities " + device, "POST", "/v1/sessions",
+                      '{%s,"gateway_id":"gw-c"}' % body, INT))
+    s.append(http("devices capabilities", "GET", "/v1/devices", None, bearer(VIEW)))
+    # --- unpaired surrogates become U+FFFD in decoded strings; valid pairs stay (AM13 b)
+    for name, text in SURROGATE_CASES:
+        s.append(http("surrogate " + name, "POST", "/v1/sessions",
+                      '{"device":{"device_id":"%s","capabilities":["%s"]},"gateway_id":"%s"}' % (text, text, text), INT))
+    s += [
+        http("sessions literal null then garbage", "POST", "/v1/sessions", "nullx", INT),
+        http("sessions literal null then space garbage", "POST", "/v1/sessions", "null x", INT),
+        http("sessions capabilities number", "POST", "/v1/sessions",
+             '{"device":{"device_id":"d8","capabilities":[1]},"gateway_id":"g"}', INT),
+        http("sessions escaped key", "POST", "/v1/sessions", '{"device":{"device_\\u0069d":"d6"},"gateway_id":"gw-c"}', INT),
+        http("sessions register d7", "POST", "/v1/sessions", '{"device":{"device_id":"d7"},"gateway_id":"gw-c"}', INT),
+        http("devices list", "GET", "/v1/devices", None, bearer(VIEW)),
+    ]
+    if durable:
+        s.append(Step("seed presence", kind="action", fn=lambda ctx, seeder: seeder.presence(["d1"])))
+    # --- leases (start probe plus the ttl range)
+    lease = '{"device_id":"d1"}'
+    s += [
+        http("lease viewer", "POST", "/v1/leases/acquire", lease, bearer(VIEW)),
+        http("lease no auth", "POST", "/v1/leases/acquire", lease),
+        http("lease internal no actor", "POST", "/v1/leases/acquire", lease, INT),
+        http("lease internal viewer role", "POST", "/v1/leases/acquire", lease,
+             INT + [("X-FleetRelay-Actor-ID", "bob"), ("X-FleetRelay-Actor-Role", "viewer")]),
+        http("lease bad bearer falls back to internal", "POST", "/v1/leases/acquire", '{"device_id":"d9"}',
+             INT + [("Authorization", "Bearer nope"), ("X-FleetRelay-Actor-ID", "bob"),
+                    ("X-FleetRelay-Actor-Role", "admin")]),
+        http("lease ttl 0", "POST", "/v1/leases/acquire", '{"device_id":"d1","ttl_seconds":0}', bearer(OP)),
+        http("lease ttl 301", "POST", "/v1/leases/acquire", '{"device_id":"d1","ttl_seconds":301}', bearer(OP)),
+        http("lease ttl float", "POST", "/v1/leases/acquire", '{"device_id":"d1","ttl_seconds":30.5}', bearer(OP)),
+        http("lease ttl 1e1", "POST", "/v1/leases/acquire", '{"device_id":"d1","ttl_seconds":1e1}', bearer(OP)),
+        http("lease ttl string", "POST", "/v1/leases/acquire", '{"device_id":"d1","ttl_seconds":"30"}', bearer(OP)),
+        http("lease ttl huge", "POST", "/v1/leases/acquire",
+             '{"device_id":"d1","ttl_seconds":99999999999999999999}', bearer(OP)),
+        http("lease empty device", "POST", "/v1/leases/acquire", '{"ttl_seconds":null}', bearer(OP)),
+        http("lease missing device", "POST", "/v1/leases/acquire", '{"device_id":"nope"}', bearer(OP)),
+        http("lease acquire d1", "POST", "/v1/leases/acquire", '{"device_id":"d1","ttl_seconds":300}', bearer(OP),
+             capture={"lease": ["lease_id"], "epoch": ["lease_epoch"]}),
+        http("lease reacquire d1 same operator", "POST", "/v1/leases/acquire", lease, bearer(OP)),
+        http("lease d1 other operator", "POST", "/v1/leases/acquire", lease,
+             INT + [("X-FleetRelay-Actor-ID", "bob"), ("X-FleetRelay-Actor-Role", "operator")]),
+        http("lease acquire d3", "POST", "/v1/leases/acquire", '{"device_id":"d3"}', bearer(OP),
+             capture={"lease3": ["lease_id"]}),
+    ]
+    # --- commands (start probe, fixed timestamps, plus the A1 numbers and the escape payload)
+    s += [
+        http("command viewer", "POST", "/v1/commands", lambda c: cmd_body(c), bearer(VIEW)),
+        http("command missing key", "POST", "/v1/commands", lambda c: cmd_body(c, idempotency_key=""), bearer(OP)),
+        http("command expired", "POST", "/v1/commands", lambda c: cmd_body(c, expires_at=PAST), bearer(OP)),
+        http("command no expiry", "POST", "/v1/commands", lambda c: cmd_body(c, expires_at=...), bearer(OP)),
+        http("command bad expiry", "POST", "/v1/commands", lambda c: cmd_body(c, expires_at="tomorrow"), bearer(OP)),
+        http("command bad policy", "POST", "/v1/commands", lambda c: cmd_body(c, delivery_policy="SOMETIMES"), bearer(OP)),
+        http("command stale lease", "POST", "/v1/commands", lambda c: cmd_body(c, lease_id="not-a-lease"), bearer(OP)),
+        http("command other operator", "POST", "/v1/commands", lambda c: cmd_body(c),
+             INT + [("X-FleetRelay-Actor-ID", "bob"), ("X-FleetRelay-Actor-Role", "admin")]),
+        http("command capability missing", "POST", "/v1/commands",
+             lambda c: cmd_body(c, command_type="SELF_DESTRUCT"), bearer(OP)),
+        http("command unknown field", "POST", "/v1/commands", lambda c: cmd_body(c)[:-1] + ',"priority":1}', bearer(OP)),
+        http("command create", "POST", "/v1/commands", lambda c: raw_cmd(c, "d1", "k1", NUMBERS_PAYLOAD),
+             bearer(OP), capture={"cmd": ["command_id"]}),
+        http("command replay", "POST", "/v1/commands", lambda c: cmd_body(c, command_type="RESUME_TASK"), bearer(OP)),
+        http("command payload null", "POST", "/v1/commands",
+             lambda c: cmd_body(c, idempotency_key="k2", payload=None, expires_at=FUT_Z), bearer(OP),
+             capture={"cmd2": ["command_id"]}),
+        http("command payload absent queue", "POST", "/v1/commands",
+             lambda c: cmd_body(c, idempotency_key="k3", payload=..., delivery_policy="QUEUE_UNTIL"), bearer(OP),
+             capture={"cmd3": ["command_id"]}),
+        http("command payload whitespace", "POST", "/v1/commands",
+             lambda c: '{"device_id":"d1","lease_id":"%s","idempotency_key":"k4","command_type":"PAUSE_TASK",'
+                       '"payload": { "a" : [ 1 , 2 ] , "u":"\\u00e9\\u2028" } ,"expires_at":"%s"}'
+                       % (c.captured("lease"), FUT), bearer(OP)),
+        http("command kelvin key", "POST", "/v1/commands",
+             lambda c: '{"device_id":"d1","lease_id":"%s","idempotency_Key":"k5","command_type":"PAUSE_TASK",'
+                       '"expires_at":"%s"}' % (c.captured("lease"), FUT), bearer(OP)),
+        http("command escape", "POST", "/v1/commands", lambda c: raw_cmd(c, "d1", "k-esc", ESC_PAYLOAD),
+             bearer(OP), capture={"cmd_esc": ["command_id"]}),
+        http("command escape get", "GET", lambda c: "/v1/commands/" + c.captured("cmd_esc"), None, bearer(VIEW)),
+        http("command surrogate payload", "POST", "/v1/commands",
+             lambda c: raw_cmd(c, "d1", "k-sur", '{"s":"\\ud800"}'), bearer(OP), capture={"cmd_sur": ["command_id"]}),
+        http("command get", "GET", lambda c: "/v1/commands/" + c.captured("cmd"), None, bearer(VIEW)),
+        http("command HEAD", "HEAD", lambda c: "/v1/commands/" + c.captured("cmd"), None, bearer(VIEW)),
+        http("command get percent-encoded id", "GET", "/v1/commands/%41", None, bearer(VIEW)),
+        http("command get %FF", "GET", "/v1/commands/%FF", None, bearer(VIEW)),
+        http("command get operator", "GET", lambda c: "/v1/commands/" + c.captured("cmd2"), None, bearer(OP)),
+        http("command get missing", "GET", "/v1/commands/" + ZERO, None, bearer(VIEW)),
+        http("command HEAD missing", "HEAD", "/v1/commands/" + ZERO, None, bearer(VIEW)),
+        http("command get no auth", "GET", lambda c: "/v1/commands/" + c.captured("cmd")),
+        http("command get internal", "GET", lambda c: "/v1/commands/" + c.captured("cmd"), None, INT),
+    ]
+    if durable:
+        s += [
+            http("sessions register doff", "POST", "/v1/sessions", session_body("doff", "gw-a"), INT),
+            http("lease acquire doff", "POST", "/v1/leases/acquire", '{"device_id":"doff"}', bearer(OP),
+                 capture={"lease_off": ["lease_id"]}),
+            http("command offline 1", "POST", "/v1/commands",
+                 lambda c: raw_cmd(c, "doff", "k-off", "{}", lease_key="lease_off"), bearer(OP)),
+            http("command offline 2", "POST", "/v1/commands",
+                 lambda c: raw_cmd(c, "doff", "k-off", "{}", lease_key="lease_off"), bearer(OP)),
+        ]
+    s.append(Step("lease guard end", kind="global", fn=lambda seeder: "lease guard"))
+    # --- dispatched
+    def receipt(c, **kw):
+        d = {"device_id": "d1", "gateway_id": "gw-a", "session_generation": c.captured("gen2")}
+        d.update(kw)
+        return json.dumps(d)
+    disp = lambda c: "/v1/commands/%s/dispatched" % c.captured("cmd")
+    ackp = lambda c: "/v1/commands/%s/ack" % c.captured("cmd")
+    if durable:
+        s.append(http("dispatched before attempt", "POST", disp, receipt, INT))
+        s.append(Step("seed attempt", kind="action",
+                      fn=lambda c, seeder: seeder.attempt(c.side, c.captured("cmd"), c.captured("gen2"))))
+    s += [
+        http("dispatched no token", "POST", disp, receipt),
+        http("dispatched zero gen", "POST", disp, lambda c: receipt(c, session_generation=0), INT),
+        http("dispatched negative gen", "POST", disp, lambda c: receipt(c, session_generation=-1), INT),
+        http("dispatched missing", "POST", "/v1/commands/nope/dispatched", receipt, INT),
+        http("dispatched stale gen", "POST", disp, lambda c: receipt(c, session_generation=c.captured("gen1")), INT),
+        http("dispatched wrong device", "POST", disp, lambda c: receipt(c, device_id="d3"), INT),
+        http("dispatched ok", "POST", disp, receipt, INT),
+        http("dispatched duplicate", "POST", disp, receipt, INT),
+    ]
+    # --- ack
+    def ack(c, **kw):
+        a = {"device_id": "d1", "gateway_id": "gw-a", "session_generation": c.captured("gen2"),
+             "lease_epoch": c.captured("epoch"), "device_sequence": 1, "result": "SUCCEEDED", "detail": "done <ok>"}
+        a.update(kw)
+        return json.dumps(a)
+    s += [
+        http("ack no token", "POST", ackp, ack),
+        http("ack bad result", "POST", ackp, lambda c: ack(c, result="DISPATCHED"), INT),
+        http("ack zero seq", "POST", ackp, lambda c: ack(c, device_sequence=0), INT),
+        http("ack float seq", "POST", ackp, lambda c: ack(c, device_sequence=1.0), INT),
+        http("ack wrong seq", "POST", ackp, lambda c: ack(c, device_sequence=7), INT),
+        http("ack wrong epoch", "POST", ackp, lambda c: ack(c, lease_epoch=99), INT),
+        http("ack missing", "POST", "/v1/commands/nope/ack", ack, INT),
+        http("ack ok", "POST", ackp, ack, INT),
+        http("ack duplicate", "POST", ackp, ack, INT),
+        http("ack conflict", "POST", ackp, lambda c: ack(c, result="FAILED"), INT),
+        http("dispatched after ack", "POST", disp, receipt, INT),
+        http("command get after ack", "GET", lambda c: "/v1/commands/" + c.captured("cmd"), None, bearer(VIEW)),
+        http("fast ack on pending", "POST", lambda c: "/v1/commands/%s/ack" % c.captured("cmd2"),
+             lambda c: ack(c, device_sequence=2, result="FAILED", detail=""), INT),
+        http("devices final", "GET", "/v1/devices", None, bearer(VIEW)),
+    ]
+    # --- AM13 b for every request type (own device and lease), then the R2-ORD-1 device order
+    s += surrogate_field_steps(durable)
+    if durable:
+        ready = lambda name: http(name, "GET", "/readyz")
+        s += [
+            ready("readyz baseline"),
+            Step("redis stop", kind="global", fn=lambda seeder: seeder.stop_redis()),
+            ready("readyz redis down 1"),
+            Step("pause 1", kind="global", fn=lambda seeder: (time.sleep(1.0), "slept 1 s")[1]),
+            ready("readyz redis down 2"),
+            http("devices redis down", "GET", "/v1/devices", None, bearer(VIEW)),
+            Step("redis start", kind="global", fn=lambda seeder: seeder.start_redis()),
+            Step("readyz redis up", http("x", "GET", "/readyz").build, poll=lambda r: r.code == 200),
+            Step("postgres stop", kind="global", fn=lambda seeder: seeder.stop_postgres()),
+            ready("readyz postgres down 1"),
+            Step("pause 2", kind="global", fn=lambda seeder: (time.sleep(1.0), "slept 1 s")[1]),
+            ready("readyz postgres down 2"),
+        ]
+    return s
+
+
+# ---------------------------------------------------------------- normalization and comparison
+
+class Normalizer:
+    def __init__(self, start):
+        self.start = start
+        self.uuids = {}
+
+    def _uuid(self, m):
+        key = m.group(0)
+        if key not in self.uuids:
+            self.uuids[key] = len(self.uuids) + 1
+        return b"<uuid-%d>" % self.uuids[key]
+
+    def _ts(self, m):
+        instant = parse_ts(m)
+        if instant is None or abs((instant - self.start).total_seconds()) > 86400:
+            return m.group(0)
+        return (b"<ts.f>" if m.group(7) else b"<ts>") + m.group(8)
+
+    def text(self, data):
+        data = UUID_RE.sub(self._uuid, data)
+        return TS_RE.sub(self._ts, data)
+
+
+def parse_ts(m):
+    try:
+        y, mo, d, h, mi, s = (int(m.group(i)) for i in range(1, 7))
+        off = m.group(8)
+        if off == b"Z":
+            tz = datetime.timezone.utc
+        else:
+            sign = 1 if off[:1] == b"+" else -1
+            tz = datetime.timezone(sign * datetime.timedelta(hours=int(off[1:3]), minutes=int(off[4:6])))
+        return datetime.datetime(y, mo, d, h, mi, s, tzinfo=tz)
+    except (ValueError, OverflowError):
+        return None
+
+
+def in_window_stamps(body, start):
+    return [m for m in TS_RE.finditer(body) if (lambda t: t is not None and
+            abs((t - start).total_seconds()) <= 86400)(parse_ts(m))]
+
+
+def width_free_length(body, start=None):
+    start = start or datetime.datetime.now(datetime.timezone.utc)
+    stamps = in_window_stamps(body, start)
+    return len(body) - sum(len(m.group(7) or b"") for m in stamps), len(stamps)
+
+
+def tolerate(go, java, strict):
+    """AM5: Java's forced Connection: close on 400/500/503, removed with its 'closed' when Go has neither."""
+    if strict or go.error or java.error or go.code != java.code or go.code not in TOLERATED_CLOSE:
+        return java, None
+    if any(k.lower() == "connection" for k, _ in go.headers) or go.closed:
+        return java, None
+    conn = [(k, v) for k, v in java.headers if k.lower() == "connection"]
+    if conn != [("Connection", " close")] or java.closed is not True:
+        return java, None
+    out = copy.copy(java)
+    out.headers = [(k, v) for k, v in java.headers if k.lower() != "connection"]
+    out.closed = False
+    return out, "connection-close"
+
+
+def status_view(raw, side, strict, problems):
+    if strict:
+        return "status: " + raw
+    parts = raw.split(" ", 2)
+    code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+    if side == "go":
+        expected = "HTTP/1.1 %d %s" % (code, GO_STATUS[code]) if code in GO_STATUS else None
+    else:
+        expected = "HTTP/1.1 %d " % code if code is not None else None
+    if expected is None or raw != expected:
+        problems.append("%s status line %r" % (side, raw))
+        return "status-raw: " + raw
+    return "status: HTTP/1.1 %d" % code
+
+
+def view(resp, side, strict, norm, get_len=None, method="GET"):
+    """Normalized lines for one response, and the per-side problems (each one is a divergence)."""
+    problems = []
+    if resp.error:
+        return ["error: " + resp.error], problems
+    lines = []
+    if not resp.status_line:
+        problems.append("%s has no status line" % side)
+    for line in resp.interim:
+        lines.append("interim " + status_view(line, side, strict, problems))
+    for name, value in resp.interim_headers:
+        lines.append("interim field: %s:%s" % (name, value))
+    lines.append(status_view(resp.status_line, side, strict, problems))
+    fields = []
+    for name, value in resp.headers:
+        # value is the raw text after the colon; only the single space both servers write is a separator
+        bare = value[1:] if value.startswith(" ") else value
+        if name.lower() == "date" and IMF_RE.match(bare):
+            value = " <http-date>"
+        elif name.lower() == "content-length" and value == " " + bare and bare.isdigit():
+            if method != "HEAD" and int(bare) == len(resp.body):
+                value = " =body"
+            elif method == "HEAD" and get_len is not None and int(bare) == get_len:
+                value = " =get-body"
+        else:
+            value = norm.text(value.encode("latin-1")).decode("latin-1")
+        fields.append((name, value))
+    fields.sort(key=lambda f: f[0])
+    for name, value in fields:
+        lines.append("field: %s:%s" % (name, value))
+    lines.append("body: " + repr(norm.text(resp.body)))
+    for trailer in resp.trailers:
+        lines.append("trailer: " + trailer)
+    if resp.closed is not None:
+        lines.append("closed: " + ("yes" if resp.closed else "no"))
+        if resp.closed != resp.has_close():
+            problems.append("%s closed-mismatch (closed=%s, Connection: close=%s)" % (side, resp.closed,
+                                                                                       resp.has_close()))
+    if resp.trailing:
+        lines.append("trailing-bytes: " + repr(resp.trailing[:200]))
+        problems.append("%s trailing-bytes %r" % (side, resp.trailing[:80]))
+    return lines, problems
+
+
+def compare(go_steps, java_steps, strict, start):
+    """Returns (divergences, tolerated, go_text, java_text)."""
+    divergences, tolerated = [], []
+    gnorm, jnorm = Normalizer(start), Normalizer(start)
+    gout, jout = [], []
+    if len(go_steps) != len(java_steps):
+        divergences.append("step count go=%d java=%d" % (len(go_steps), len(java_steps)))
+    for g, j in zip(go_steps, java_steps):
+        gl = ["### " + g.name, "> " + gnorm.text(g.request_line.encode("latin-1")).decode("latin-1")]
+        jl = ["### " + j.name, "> " + jnorm.text(j.request_line.encode("latin-1")).decode("latin-1")]
+        problems = []
+        if g.name != j.name:
+            problems.append("step name go=%r java=%r" % (g.name, j.name))
+        if g.note is not None or j.note is not None:
+            gl.append("note: %s" % g.note)
+            jl.append("note: %s" % j.note)
+        if len(g.responses) != len(j.responses):
+            problems.append("response count go=%d java=%d" % (len(g.responses), len(j.responses)))
+        if g.request_line or j.request_line:
+            for side, st in (("go", g), ("java", j)):
+                if not st.responses or any(r.error or not r.status_line for r in st.responses):
+                    problems.append("%s: no status line" % side)
+        method = g.request_line.split(" ")[0] if g.request_line else "GET"
+        for i, (gr, jr) in enumerate(zip(g.responses, j.responses)):
+            jr, tol = tolerate(gr, jr, strict)
+            if tol:
+                tolerated.append("%s\t%s" % (g.name, tol))
+            glen = g.get_lens[i] if i < len(g.get_lens) else None
+            jlen = j.get_lens[i] if i < len(j.get_lens) else None
+            gv, gp = view(gr, "go", strict, gnorm, glen, method)
+            jv, jp = view(jr, "java", strict, jnorm, jlen, method)
+            problems += gp + jp
+            if not strict and not gp and not jp and not gr.error and not jr.error and gr.code == jr.code:
+                tolerated.append("%s\treason-phrase" % g.name)
+            gl += gv
+            jl += jv
+        if gl[2:] != jl[2:] or gl[1] != jl[1]:
+            problems.append("transcript differs")
+        for p in problems:
+            divergences.append("%s: %s" % (g.name, p))
+        gout += gl
+        jout += jl
+    return divergences, tolerated, "\n".join(gout) + "\n", "\n".join(jout) + "\n"
+
+
+# ---------------------------------------------------------------- markers
+
+def _by_name(steps):
+    return {s.name: s for s in steps}
+
+
+def _r(steps, name):
+    st = steps.get(name)
+    return st.resp if st and st.responses else Resp(error="missing step")
+
+
+def _contains(steps, name, needle):
+    return needle in _r(steps, name).body
+
+
+def _code(steps, name, code):
+    return _r(steps, name).code == code
+
+
+def _json(steps, name):
+    return _r(steps, name).json() or {}
+
+
+def _payload_member(body):
+    key = b'"payload":'
+    i = body.find(key)
+    if i < 0:
+        return None
+    i += len(key)
+    depth, j, in_str, esc = 0, i, False, False
+    while j < len(body):
+        c = body[j:j + 1]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == b"\\":
+                esc = True
+            elif c == b'"':
+                in_str = False
+        elif c == b'"':
+            in_str = True
+        elif c in b"{[":
+            depth += 1
+        elif c in b"}]":
+            depth -= 1
+            if depth == 0:
+                return body[i:j + 1]
+        j += 1
+    return None
+
+
+def _http_date(value):
+    try:
+        return datetime.datetime.strptime(value, "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _rfc3339(text):
+    m = TS_RE.fullmatch(text.encode() if isinstance(text, str) else text)
+    if not m:
+        return None, None
+    base = parse_ts(m)
+    frac = (m.group(7) or b".")[1:].decode()
+    micros = int((frac + "000000")[:6]) if frac else 0
+    return base, micros
+
+
+def marker_list(mode, steps, start):
+    """(name, ok) for one side's raw transcript."""
+    durable = mode == "durable"
+    out = []
+    add = lambda name, ok: out.append((name, bool(ok)))
+    create = _json(steps, "command create")
+    add("expires_at-echo exact", _contains(steps, "command create", b'"expires_at":"' + FUT.encode() + b'"'))
+    add("create created_at == updated_at", create.get("created_at") and create.get("created_at") == create.get("updated_at"))
+    add("FUT_Z echo", _contains(steps, "command payload null", FUT_Z.encode()))
+    lease = _r(steps, "lease acquire d1")
+    exp, _ = _rfc3339(_json(steps, "lease acquire d1").get("expires_at", ""))
+    date = _http_date(lease.header("Date"))
+    add("lease ttl 30 s", exp and date and 29 <= (exp - date).total_seconds() <= 31)
+    first, again = _json(steps, "lease acquire d1"), _json(steps, "lease reacquire d1 same operator")
+    add("lease-id-unchanged", first.get("lease_id") and first.get("lease_id") == again.get("lease_id"))
+    if durable:
+        a, am = _rfc3339(first.get("expires_at", ""))
+        b, bm = _rfc3339(again.get("expires_at", ""))
+        add("lease-expiry-unchanged", a is not None and (a, am) == (b, bm))
+    else:
+        add("lease-expiry-unchanged", first.get("expires_at") and first.get("expires_at") == again.get("expires_at"))
+    replay = _json(steps, "command replay")
+    add("replay 201 then 200", _code(steps, "command create", 201) and _code(steps, "command replay", 200))
+    add("replay-id-equal", create.get("command_id") and create.get("command_id") == replay.get("command_id"))
+    add("get returns created id", create.get("command_id") and
+        _json(steps, "command get").get("command_id") == create.get("command_id"))
+    for name in ("lease ttl 0", "lease ttl 301", "lease ttl float", "lease ttl 1e1"):
+        add(name + " is 400", _code(steps, name, 400))
+    for name, (code, close, interim) in BODY_STEPS.items():
+        r = _r(steps, name)
+        add(name + " outcome", r.code == code and r.has_close() == close and
+            [int(x.split(" ")[1]) for x in r.interim] == interim)
+    for name in ("rc-200", "rc-201", "rc-400", "rc-403", "rc-404", "rc-405"):
+        add(name + " no Keep-Alive", _r(steps, name).header("Keep-Alive") is None and not _r(steps, name).error)
+    seq = steps.get("seq-101")
+    add("seq-101 all 200, no close", seq and len(seq.responses) == 101 and
+        all(r.code == 200 and not r.has_close() and r.header("Keep-Alive") is None for r in seq.responses))
+    add("hdr-16k 200", _code(steps, "hdr-16k", 200))
+    for name in ("ct-multipart", "ct-multipart-boundary", "ct-form", "rc-201"):
+        add(name + " 201", _code(steps, name, 201))
+    small_get, small_head = _r(steps, "boundary devices small GET"), _r(steps, "boundary devices small HEAD")
+    large_get, large_head = _r(steps, "boundary devices large GET"), _r(steps, "boundary devices large HEAD")
+    add("boundary small framing", small_get.framing == "length" and small_head.framing == "length")
+    add("boundary large framing", large_get.framing == "chunked" and large_head.framing == "none")
+    fractions = []
+    for st in steps.values():
+        for r in st.responses:
+            fractions += [m.group(7) for m in in_window_stamps(r.body, start)]
+    add("run-time fractions present", any(f for f in fractions))
+    add("run-time fractions finer than 1 ms", any(f and len(f) - 1 > 6 for f in fractions))
+    for name in ("sessions dotted capital I key", "sessions dotless i key", "lease dotless i key"):
+        add(name + " is 400", _code(steps, name, 400) and _contains(steps, name, b'{"error":"invalid request"}'))
+    add("long s key folds", _code(steps, "sessions long-s key folds to state", 201))
+    add("repeated device reuses capabilities", b'"device_id":"dcr","display_name":"","adapter_type":"",'
+        b'"capabilities":["a","c"]' in _r(steps, "devices final").body)
+    add("big-unread chunked", _r(steps, "big-unread").framing == "chunked")
+    caps = _r(steps, "devices capabilities").body
+    for device, _, result in CAPABILITY_CASES:
+        add("capabilities " + device, ('"device_id":"%s","display_name":"","adapter_type":"","capabilities":%s,'
+                                       % (device, result)).encode() in caps)
+    fffd = "\ufffd".encode()
+    add("surrogate high replaced", b'"device_id":"s' + fffd + b'x"' in _r(steps, "surrogate high").body)
+    add("surrogate before pair replaced", b'"device_id":"t' + fffd + "\U00010000".encode() + b'"'
+        in _r(steps, "surrogate high then pair").body)
+    add("surrogate lone low replaced", b'"device_id":"l' + fffd + b'"' in _r(steps, "surrogate lone low").body)
+    add("surrogate trailing replaced", b'"device_id":"e' + fffd + b'"' in _r(steps, "surrogate trailing high").body)
+    add("valid pair kept", b'"device_id":"p' + "\U0001F600".encode() + b'"' in _r(steps, "surrogate valid pair").body)
+    # --- AM13 b for every request string (R2-2): echoed values carry EF BF BD where Go has U+FFFD
+    sf = lambda n: "surrogate fields " + n
+    add("surrogate session ids echoed", _code(steps, sf("session"), 201) and _contains(
+        steps, sf("session"), b'"device_id":"u' + fffd + b'","gateway_id":"gw-' + fffd + b'"'))
+    add("surrogate device fields replaced", SUR_DEVICE_JSON in _r(steps, sf("devices")).body)
+    add("surrogate lease missing device 404", _code(steps, sf("lease missing device"), 404))
+    add("surrogate lease device echoed", _code(steps, sf("lease device"), 201) and
+        _contains(steps, sf("lease device"), b'"device_id":"u' + fffd + b'"'))
+    skey = _json(steps, sf("key create")).get("command_id")
+    key_echo = b'"idempotency_key":"k' + fffd + b'"'
+    add("surrogate key echoed", _code(steps, sf("key create"), 201) and _contains(steps, sf("key create"), key_echo))
+    for name in ("key replay", "key literal U+FFFD", "key escaped U+FFFD", "key lone low"):
+        add("surrogate %s replays" % name, skey and _code(steps, sf(name), 200) and
+            _json(steps, sf(name)).get("command_id") == skey and _contains(steps, sf(name), key_echo))
+    type_echo = b'"command_type":"C' + fffd + b'"'
+    add("surrogate type matches replaced capability", _code(steps, sf("type"), 201) and
+        _contains(steps, sf("type"), type_echo) and _contains(steps, sf("type get"), type_echo))
+    for name in ("policy", "policy only", "ack result", "ack result only"):
+        add("surrogate %s 400" % name, _code(steps, sf(name), 400) and
+            _r(steps, sf(name)).body == b'{"error":"invalid request"}\n')
+    for name in ("lease id", "lease id only"):
+        add("surrogate %s 409" % name, _code(steps, sf(name), 409) and
+            _r(steps, sf(name)).body == b'{"error":"stale control lease"}\n')
+    order = _r(steps, "order devices").body
+    positions = [order.find(b'"device_id":"' + d.encode() + b'"') for d in ORDER_BY_BYTES]
+    add("order devices all present", all(p >= 0 for p in positions))
+    routed = (200, 404, 500) if durable else (200, 404)  # durable: a non-UUID command id is 500 (AM1)
+    for name in [n for n in steps if n.startswith("target ")]:
+        add(name + " routed", _r(steps, name).code in routed)
+    add("headers 150 is 200", _code(steps, "headers 150", 200))
+    add("no run-time fraction ends in 0", all(not f or not f.endswith(b"0") for f in fractions))
+    for n in NUMBERS:
+        add("payload number %s verbatim" % n.decode(), n in _r(steps, "command create").body)
+    add("escape 201 payload", _payload_member(_r(steps, "command escape").body) == ESC_MEMORY)
+    if durable:
+        add("first devices null", _r(steps, "devices empty list viewer").body == b'{"devices":null}\n')
+        add("stale control lease 409", _code(steps, "command stale lease", 409) and
+            _contains(steps, "command stale lease", b"stale control lease"))
+        add("not-a-uuid 500", _code(steps, "command get not-a-uuid", 500))
+        for name in ("command offline 1", "command offline 2"):
+            add(name + " 422", _code(steps, name, 422) and _contains(steps, name, b"device is offline"))
+        add("dispatched before attempt 409", _code(steps, "dispatched before attempt", 409))
+        for name, dup in (("dispatched ok", False), ("dispatched duplicate", True), ("ack ok", False),
+                          ("ack duplicate", True)):
+            j = _json(steps, name)
+            add(name + " duplicate=%s" % dup, _code(steps, name, 200) and j.get("duplicate") is dup and
+                (j.get("command") or {}).get("command_id") == create.get("command_id"))
+        d = (_json(steps, "dispatched ok").get("command") or {})
+        cu, cum = _rfc3339(d.get("created_at", ""))
+        uu, uum = _rfc3339(d.get("updated_at", ""))
+        add("dispatched updated_at > created_at", cu is not None and uu is not None and (uu, uum) > (cu, cum))
+        for name in ("command get", "command replay", "dispatched ok", "ack ok"):
+            add(name + " UTC expires_at", _contains(steps, name, b'"expires_at":"2030-01-01T10:00:00.5Z"'))
+        add("FUT_Z get truncated to us", _contains(steps, "command get operator", b"2030-06-01T00:00:00.123456Z"))
+        add("escape get payload (jsonb)", _payload_member(_r(steps, "command escape get").body) == ESC_DURABLE)
+        add("readyz baseline 200", _code(steps, "readyz baseline", 200))
+        for name in ("readyz redis down 1", "readyz redis down 2", "readyz postgres down 1", "readyz postgres down 2"):
+            add(name + " 503", _code(steps, name, 503) and _r(steps, name).body == b'{"status":"unavailable"}\n')
+        add("devices redis down 503", _code(steps, "devices redis down", 503))
+        add("readyz redis up 200", _code(steps, "readyz redis up", 200))
+        add("surrogate type unsupported 400", _r(steps, sf("type unsupported")).body == b'{"error":"invalid request"}\n'
+            and _code(steps, sf("type unsupported"), 400))
+        for name in ("dispatched gateway mismatch", "ack gateway mismatch"):
+            add("surrogate %s 409" % name, _code(steps, sf(name), 409) and
+                _r(steps, sf(name)).body == b'{"error":"stale device session"}\n')
+        for name, dup in (("dispatched", False), ("ack detail", False), ("ack detail again", True)):
+            j = _json(steps, sf(name))
+            add("surrogate %s 200 duplicate=%s" % (name, dup), skey and _code(steps, sf(name), 200) and
+                j.get("duplicate") is dup and (j.get("command") or {}).get("command_id") == skey)
+        for name in ("ack detail", "ack detail again", "get after ack"):
+            add("surrogate %s echoes detail" % name, _contains(steps, sf(name), SUR_DETAIL_JSON))
+    else:
+        add("surrogate type error echo", _code(steps, sf("type unsupported"), 400) and _r(
+            steps, sf("type unsupported")).body == b'{"error":"invalid request: unsupported capability X' + fffd + b'A"}\n')
+        for name in ("dispatched gateway mismatch", "dispatched", "ack gateway mismatch", "ack detail",
+                     "ack detail again"):
+            add("surrogate %s reaches the store" % name, _code(steps, sf(name), 409) and
+                _r(steps, sf(name)).body == b'{"error":"invalid command state transition"}\n')
+        add("order devices by UTF-8 bytes", all(p >= 0 for p in positions) and positions == sorted(positions))
+        add("command get %FF 404", _code(steps, "command get %FF", 404) and
+            _r(steps, "command get %FF").body == b'{"error":"not found"}\n')
+        add("first devices []", _r(steps, "devices empty list viewer").body == b'{"devices":[]}\n')
+        add("not-a-uuid 404", _code(steps, "command get not-a-uuid", 404))
+        for name in ("command get", "command replay"):
+            add(name + " +02:00 echo", _contains(steps, name, b'"expires_at":"' + FUT.encode() + b'"'))
+        add("FUT_Z get exact", _contains(steps, "command get operator", FUT_Z.encode()))
+        add("escape get payload", _payload_member(_r(steps, "command escape get").body) == ESC_MEMORY)
+        add("surrogate payload verbatim", _payload_member(_r(steps, "command surrogate payload").body)
+            == b'{"s":"\\ud800"}')
+    return out
+
+
+def check_markers(mode, go_steps, java_steps, start):
+    missing = []
+    for side, steps in (("go", go_steps), ("java", java_steps)):
+        for name, ok in marker_list(mode, _by_name(steps), start):
+            if not ok:
+                missing.append("%s: %s" % (side, name))
+    return missing
+
+
+# ---------------------------------------------------------------- runner
+
+def boundary_guard(steps, start):
+    """A response whose framing depends on timestamp widths would compare unstably."""
+    for st in steps:
+        for r in st.responses:
+            if not r.body or st.name.startswith("boundary devices"):
+                continue
+            width_free, stamps = width_free_length(r.body, start)
+            if stamps and 2048 - 10 * stamps < width_free <= 2048:
+                raise GuardError("step %r is %d bytes with %d run-time timestamps: too close to 2048"
+                                 % (st.name, width_free, stamps))
+
+
+def run(mode, steps, transports, out_dir, strict=False, seeder=None, start=None, guards=True):
+    start = start or datetime.datetime.now(datetime.timezone.utc)
+    ctx = {"go": SideCtx("go"), "java": SideCtx("java")}
+    results = {"go": [], "java": []}
+    lease_started = None
+    timings = []
+    for step in steps:
+        if step.kind == "global":
+            if step.prepare:
+                step.prepare(transports["go"])
+                note = "prepared"
+            elif step.name == "lease guard end":
+                note = "lease guard"
+                if guards and lease_started is not None and time.monotonic() - lease_started > 20:
+                    raise GuardError("lease-dependent steps took more than 20 s")
+            else:
+                note = step.fn(seeder)
+            for side in ("go", "java"):
+                results[side].append(StepResult(step.name, note=note))
+            continue
+        for side in ("go", "java"):
+            c = ctx[side]
+            if step.kind == "action":
+                results[side].append(StepResult(step.name, note=step.fn(c, seeder)))
+                continue
+            req = step.build(c)
+            resps = transports[side].exchange(req)
+            if step.poll:
+                deadline = time.monotonic() + 5.0
+                while not step.poll(resps[0]) and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    resps = transports[side].exchange(req)
+            get_lens = []
+            if req.method == "HEAD":
+                get_lens = [len(transports[side].exchange(req.as_get())[0].body)]
+            first = resps[0]
+            if step.capture and not first.error and first.code < 300:
+                doc = first.json() or {}
+                for key, path in step.capture.items():
+                    v = doc
+                    for p in path:
+                        v = v.get(p) if isinstance(v, dict) else None
+                    if v is not None:
+                        c.state[key] = v
+            if step.name == "lease acquire d1" and side == "go":
+                lease_started = time.monotonic()
+            if "/readyz" in req.path:
+                timings.append("%s\t%s\t%.1f ms" % (step.name, side, first.elapsed_ms))
+            results[side].append(StepResult(step.name, "%s %s" % (req.method, req.path), resps, get_lens))
+    for t in transports.values():
+        if hasattr(t, "join"):
+            t.join()
+    if guards:
+        boundary_guard(results["go"], start)
+    divergences, tolerated, gtext, jtext = compare(results["go"], results["java"], strict, start)
+    slow = [t for t in timings if float(t.split("\t")[2].split()[0]) >= 6000]
+    divergences += ["readyz too slow: " + t for t in slow]
+    missing = check_markers(mode, results["go"], results["java"], start) if mode else []
+    for side in ("go", "java"):
+        for key in ctx[side].missing:
+            divergences.append("%s: missing capture %s" % (side, key))
+    if out_dir is not None:
+        out = pathlib.Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "go.txt").write_text(gtext)
+        (out / "java.txt").write_text(jtext)
+        diff = "".join(difflib.unified_diff(gtext.splitlines(True), jtext.splitlines(True), "go.txt", "java.txt"))
+        (out / "diff.txt").write_text("\n".join(divergences + missing) + "\n\n" + diff)
+        (out / "tolerated.txt").write_text("\n".join(tolerated) + "\n")
+        counts = {}
+        for row in tolerated:
+            kind = row.split("\t")[1]
+            counts[kind] = counts.get(kind, 0) + 1
+        summary = ["mode: %s" % mode, "strict: %s" % strict, "steps: %d" % len(results["go"]),
+                   "divergences: %d" % len(divergences), "missing markers: %d" % len(missing),
+                   "tolerated: %s" % json.dumps(counts, sort_keys=True), "readyz timings:"] + timings
+        (out / "summary.txt").write_text("\n".join(summary) + "\n")
+    for line in divergences[:40] + missing[:40]:
+        print("DIVERGENCE " + line if line in divergences else "MISSING " + line)
+    print("steps=%d divergences=%d missing_markers=%d tolerated=%d" %
+          (len(results["go"]), len(divergences), len(missing), len(tolerated)))
+    return 0 if not divergences and not missing else 1
+
+
+# ---------------------------------------------------------------- processes and datastores
+
+def sql_text(value):
+    """A PostgreSQL string literal written in printable ASCII (U&'' escapes for anything else)."""
+    if all(32 <= ord(ch) < 127 for ch in value):
+        return "'" + value.replace("'", "''") + "'"
+    out = []
+    for ch in value:
+        o = ord(ch)
+        if ch in "\\'":
+            out.append(ch * 2)
+        elif 32 <= o < 127:
+            out.append(ch)
+        else:
+            out.append("\\%04X" % o if o <= 0xFFFF else "\\+%06X" % o)
+    return "U&'" + "".join(out) + "'"
+
+
+class Seeder:
+    def __init__(self, harness, label):
+        self.harness = harness
+        self.label = label
+        self.pg = "frj-%s-pg" % label
+        self.redis = "frj-%s-presence" % label
+        self.redis_port = None
+        self.dbs = {"go": "frj_go", "java": "frj_java"}
+
+    def start(self):
+        dsn, _ = frstack_module().start_datastores(self.label, REPO)
+        for db in self.dbs.values():
+            proc = self.harness.docker("exec", self.pg, "psql", "-U", "fleetrelay", "-d", "postgres", "-XAtc",
+                                       "CREATE DATABASE %s WITH TEMPLATE fleetrelay_test" % db)
+            if proc.returncode != 0:
+                raise GuardError("create database %s: %s" % (db, proc.stderr.strip()))
+        for _ in range(10):
+            port = self.harness.free_port()
+            proc = self.harness.docker("run", "-d", "--name", self.redis, "-p", "127.0.0.1:%d:6379" % port,
+                                       self.harness.redis_image(REPO), "redis-server", "--save", "",
+                                       "--appendonly", "no")
+            if proc.returncode == 0:
+                self.redis_port = port
+                break
+            self.harness.docker("rm", "-f", self.redis)
+            if "port is already allocated" not in proc.stderr:
+                raise GuardError("redis did not start: " + proc.stderr.strip())
+        if self.redis_port is None or not self.harness.wait_exec(self.redis, ["redis-cli", "ping"]):
+            raise GuardError("probe redis did not answer PING")
+        return {side: dsn.replace("/fleetrelay_test?", "/%s?" % db) for side, db in self.dbs.items()}
+
+    def presence(self, devices):
+        for d in devices:
+            owner = '{"gateway_id":"gw-a","gateway_instance":"gw-a:1","session_id":"s","generation":1}'
+            self.harness.docker("exec", self.redis, "redis-cli", "SET", "relay:presence:" + d, owner, "EX", "3600")
+        self.harness.docker("exec", self.redis, "redis-cli", "SET", "relay:gateway:gw-a:alive", "gw-a:1",
+                            "EX", "3600")
+        return "presence seeded"
+
+    def attempt(self, side, cmd, gen, gateway="gw-a"):
+        if not UUID_RE.fullmatch(str(cmd).encode()) or not str(gen).isdigit():
+            print("seed skipped (%s): cmd=%s gen=%s" % (side, cmd, gen))
+            return "seed skipped"
+        sql = ("INSERT INTO command_attempts (command_id, attempt, target_gateway_id, target_session_generation, "
+               "routed_at, attempt_deadline) VALUES ('%s', 1, %s, %s, now(), now() + interval '1 hour')"
+               % (cmd, sql_text(gateway), gen))
+        proc = self.harness.docker("exec", self.pg, "psql", "-U", "fleetrelay", "-d", self.dbs[side], "-XAtc", sql)
+        return "attempt inserted" if proc.returncode == 0 else "insert failed"
+
+    def stop_redis(self):
+        self.harness.docker("stop", self.redis)
+        return "redis stopped"
+
+    def start_redis(self):
+        self.harness.docker("start", self.redis)
+        if self.harness.published_port(self.redis, 6379) != str(self.redis_port):
+            raise GuardError("redis came back on another port")
+        self.harness.wait_exec(self.redis, ["redis-cli", "ping"])
+        return "redis started"
+
+    def stop_postgres(self):
+        self.harness.docker("stop", self.pg)
+        return "postgres stopped"
+
+
+_FRSTACK = None
+
+
+def frstack_module():
+    global _FRSTACK
+    if _FRSTACK is None:
+        import harness
+        _FRSTACK = harness.load_script("frstack")
+    return _FRSTACK
+
+
+def wait_healthz(port, proc, timeout=60.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            r = HttpTransport("127.0.0.1", port).exchange(Req("GET", "/healthz"))[0]
+            if r.code == 200:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.2)
+    return False
+
+
+def build_binaries(args, harness):
+    if args.go_bin is None:
+        go = REPO / "build" / "go-bin" / "control-api"
+        if not go.exists():
+            proc = subprocess.run([sys.executable, str(HERE / "go-bin")], cwd=REPO)
+            if proc.returncode != 0:
+                raise GuardError("go-bin exited %d" % proc.returncode)
+    if args.java_bin is None:
+        proc = subprocess.run([sys.executable, str(HERE / "java-bin")], cwd=REPO)
+        if proc.returncode != 0:
+            raise GuardError("java-bin exited %d" % proc.returncode)
+    go_bin = pathlib.Path(args.go_bin or REPO / "build" / "go-bin" / "control-api")
+    java_bin = pathlib.Path(args.java_bin or REPO / "build" / "java-bin" / "control-api")
+    return go_bin.resolve(), java_bin.resolve()
+
+
+def driver(args):
+    import harness
+    if not harness.LABEL_RE.match(args.label):
+        print("control-api-probe: label must match %s" % harness.LABEL_RE.pattern, file=sys.stderr)
+        return 2
+    harness.terminate_on_signals()
+    out_dir = REPO / "build" / "control-api-probe" / args.label
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("go.txt", "java.txt", "diff.txt", "tolerated.txt", "summary.txt"):
+        (out_dir / name).unlink(missing_ok=True)
+    procs = []
+    harness.cleanup(args.label)
+    try:
+        go_bin, java_bin = build_binaries(args, harness)
+        seeder = None
+        dsns = {}
+        if args.mode == "durable":
+            seeder = Seeder(harness, args.label)
+            dsns = seeder.start()
+        start = datetime.datetime.now(datetime.timezone.utc)
+        ports = {}
+        for side, binary in (("go", go_bin), ("java", java_bin)):
+            env = harness.go_env_without_defaults()
+            for key in ("DATABASE_URL", "REDIS_ADDR", "HTTP_ADDR"):
+                env.pop(key, None)
+            port = harness.free_port()
+            env.update(TZ="UTC", HTTP_ADDR="127.0.0.1:%d" % port)
+            if seeder:
+                env.update(DATABASE_URL=dsns[side], REDIS_ADDR="127.0.0.1:%d" % seeder.redis_port)
+            log = open(out_dir / ("%s.log" % side), "wb")
+            proc = subprocess.Popen([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+            procs.append(proc)
+            ports[side] = port
+            if not wait_healthz(port, proc):
+                print("control-api-probe: %s did not answer /healthz (see %s.log)" % (side, side), file=sys.stderr)
+                return 2 if side == "go" else 1
+        transports = {side: HttpTransport("127.0.0.1", port) for side, port in ports.items()}
+        return run(args.mode, build_steps(args.mode), transports, out_dir, args.strict, seeder, start)
+    except GuardError as e:
+        print("control-api-probe: %s" % e, file=sys.stderr)
+        return 2
+    except Exception as e:  # frstack SetupError, Docker failures, probe bugs
+        kind = "setup failed" if type(e).__name__ == "SetupError" else "unexpected %s" % type(e).__name__
+        print("control-api-probe: %s: %s" % (kind, e), file=sys.stderr)
+        return 2
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(5)
+        harness.cleanup(args.label)
+
+
+def single_url(argv):
+    from urllib.parse import urlparse
+    u = urlparse(argv[0])
+    global OP, VIEW, INTERNAL
+    if len(argv) >= 4:
+        OP, VIEW, INTERNAL = argv[1], argv[2], argv[3]
+    t = HttpTransport(u.hostname, u.port)
+    norm = Normalizer(datetime.datetime.now(datetime.timezone.utc))
+    ctx = SideCtx("url")
+    for step in build_steps("memory"):
+        if step.kind != "http":
+            continue
+        req = step.build(ctx)
+        resps = t.exchange(req)
+        t.join()
+        first = resps[0]
+        if step.capture and first.code < 300:
+            doc = first.json() or {}
+            for key, path in step.capture.items():
+                v = doc
+                for p in path:
+                    v = v.get(p) if isinstance(v, dict) else None
+                if v is not None:
+                    ctx.state[key] = v
+        print("### " + step.name)
+        print("> %s %s" % (req.method, norm.text(req.path.encode("latin-1")).decode("latin-1")))
+        for r in resps[:1]:
+            print("\n".join(view(r, "url", True, norm, None, req.method)[0]))
+    return 0
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and not argv[0].startswith("-"):
+        return single_url(argv)
+    p = argparse.ArgumentParser(description="Go-vs-Java control-api differential probe")
+    p.add_argument("--mode", choices=["memory", "durable"], required=True)
+    p.add_argument("--label", required=True)
+    p.add_argument("--go-bin")
+    p.add_argument("--java-bin")
+    p.add_argument("--strict", action="store_true")
+    return driver(p.parse_args(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
