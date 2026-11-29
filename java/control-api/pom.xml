@@ -11,6 +11,82 @@
 
   <artifactId>control-api</artifactId>
   <name>control-api</name>
-  <!-- Placeholder from phase 0.3; filled in phase 2. -->
-  <description>Spring MVC control API on virtual threads.</description>
+  <description>Spring MVC control API on virtual threads. Port of cmd/control-api and internal/controlhttp.</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-store</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-config</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-runtime</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-contract</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-webmvc</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.lettuce</groupId>
+      <artifactId>lettuce-core</artifactId>
+    </dependency>
+    <!-- Netty's native epoll transport for Lettuce; the image loads its .so from /app/native (A7 epoll check). -->
+    <dependency>
+      <groupId>io.netty</groupId>
+      <artifactId>netty-transport-native-epoll</artifactId>
+      <classifier>linux-x86_64</classifier>
+      <scope>runtime</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-test-support</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <!-- spring-boot-starter-parent binds the single repackage execution; output target/control-api.jar. -->
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+        <configuration>
+          <mainClass>dev.fleetrelay.controlapi.ControlApiMain</mainClass>
+        </configuration>
+      </plugin>
+      <!-- Goals and fleetrelay.migrations.dir come from the parent pluginManagement. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
 </project>
