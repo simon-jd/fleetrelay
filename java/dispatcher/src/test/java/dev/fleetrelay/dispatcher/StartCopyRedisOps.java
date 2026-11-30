@@ -27,8 +27,16 @@ final class StartCopyRedisOps implements RedisOps {
     private final RedisClient client;
     private StatefulRedisConnection<String, String> connection;
     private boolean closed;
+    private final java.util.function.Consumer<String> event;
+    private final io.lettuce.core.RedisConnectionStateListener listener;
+    private volatile StatefulRedisConnection<String, String> first;
+    private volatile StatefulRedisConnection<String, String> replacement;
+    volatile boolean firstDisconnected;
+    Runnable beforeReplacement = () -> {};
 
-    StartCopyRedisOps(String address) {
+
+    StartCopyRedisOps(String address, java.util.function.Consumer<String> event) {
+        this.event = event;
         LettuceRedisOps.HostPort hp = LettuceRedisOps.HostPort.parse(address);
         resources = DefaultClientResources.builder().ioThreadPoolSize(2).computationThreadPoolSize(2).build();
         RedisURI uri = RedisURI.Builder.redis(hp.host(), hp.port()).withTimeout(TIMEOUT).build();
@@ -39,6 +47,16 @@ final class StartCopyRedisOps implements RedisOps {
                 .socketOptions(SocketOptions.builder().connectTimeout(TIMEOUT).build())
                 .timeoutOptions(TimeoutOptions.enabled(TIMEOUT))
                 .build());
+        listener = new io.lettuce.core.RedisConnectionStateListener() {
+            @Override
+            public void onRedisDisconnected(io.lettuce.core.RedisChannelHandler<?, ?> handle) {
+                if (handle == first) {
+                    firstDisconnected = true;
+                    event.accept("first-disconnected " + System.identityHashCode(handle));
+                }
+            }
+        };
+        client.addListener(listener);
     }
 
     private synchronized RedisCommands<String, String> sync() {
@@ -46,9 +64,29 @@ final class StartCopyRedisOps implements RedisOps {
             throw new IllegalStateException("redis: client is closed");
         }
         if (connection == null || !connection.isOpen()) {
+            if (connection != null) {
+                beforeReplacement.run();
+            }
             connection = client.connect();
+            if (first == null) {
+                first = connection;
+                event.accept("first-handle " + System.identityHashCode(first));
+            } else {
+                replacement = connection;
+                event.accept("replacement-handle " + System.identityHashCode(replacement));
+            }
         }
         return connection.sync();
+    }
+
+    /** Query through the two handles already obtained by the dispatcher. */
+    java.util.List<Long> idsIfConnected() {
+        var old = first;
+        var next = replacement;
+        if (old == null || next == null || !old.isOpen() || !next.isOpen()) {
+            return java.util.List.of();
+        }
+        return java.util.List.of(old.sync().clientId(), next.sync().clientId());
     }
 
     @Override
@@ -77,6 +115,7 @@ final class StartCopyRedisOps implements RedisOps {
             open = connection;
             connection = null;
         }
+        client.removeListener(listener);
         if (open != null) {
             open.close();
         }

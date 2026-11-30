@@ -5,6 +5,7 @@ import io.lettuce.core.Range;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.StreamMessage;
+import io.lettuce.core.SocketOptions;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.sync.RedisCommands;
 import io.lettuce.core.codec.StringCodec;
@@ -13,6 +14,9 @@ import io.lettuce.core.protocol.CommandType;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.Map;
 
 /**
@@ -23,18 +27,33 @@ final class Probe implements AutoCloseable {
 
     static final String NAME = "p24-probe";
 
-    private final String address;
-    private RedisClient client;
+    private final RedisClient client;
     private StatefulRedisConnection<String, String> connection;
 
     Probe(String address) {
-        this.address = address;
-        connect();
+        RedisURI uri = RedisURI.create("redis://" + address);
+        uri.setTimeout(Duration.ofSeconds(2));
+        uri.setClientName(NAME);
+        client = RedisClient.create(uri);
+        try {
+            client.setOptions(ClientOptions.builder()
+                    .autoReconnect(false)
+                    .socketOptions(SocketOptions.builder().connectTimeout(Duration.ofSeconds(1)).build())
+                    .disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS)
+                    .build());
+            reconnect();
+        } catch (RuntimeException | Error e) {
+            close();
+            throw e;
+        }
     }
 
     void reconnect() {
-        closeClient();
-        connect();
+        if (connection != null) {
+            connection.close();
+            connection = null;
+        }
+        connection = client.connect();
     }
 
     void set(String key, String value) {
@@ -83,27 +102,48 @@ final class Probe implements AutoCloseable {
         return seconds * 1000 + micros / 1000;
     }
 
-    /** Dispatcher connections: CLIENT LIST rows whose name is not this probe. */
+    record Clients(String raw, Set<Long> dispatcherIds) {
+        static Clients parse(String raw) {
+            Set<Long> all = new HashSet<>();
+            Set<Long> dispatcher = new HashSet<>();
+            boolean named = false;
+            for (String line : raw.lines().toList()) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                Long id = null;
+                String name = null;
+                for (String field : line.split(" ")) {
+                    if (field.startsWith("id=") && id == null) {
+                        id = Long.valueOf(field.substring(3));
+                    } else if (field.startsWith("name=") && name == null) {
+                        name = field.substring(5);
+                    } else if (field.startsWith("id=") || field.startsWith("name=")) {
+                        throw new IllegalArgumentException("duplicate CLIENT LIST field");
+                    }
+                }
+                if (id == null || id <= 0 || name == null || !all.add(id)) {
+                    throw new IllegalArgumentException("invalid CLIENT LIST row");
+                }
+                if (NAME.equals(name)) {
+                    named = true;
+                } else {
+                    dispatcher.add(id);
+                }
+            }
+            if (!named) {
+                throw new IllegalArgumentException("CLIENT LIST omitted named probe");
+            }
+            return new Clients(raw, Set.copyOf(dispatcher));
+        }
+    }
+
+    Clients clients() {
+        return Clients.parse(commands().clientList());
+    }
+
     int dispatcherConnections() {
-        String list;
-        try {
-            list = commands().clientList();
-        } catch (RuntimeException e) {
-            try {
-                reconnect();
-            } catch (RuntimeException ignored) {
-                // Redis is down. A count of 0 is the reading until the next dial.
-            }
-            return 0;
-        }
-        int count = 0;
-        for (String line : list.split("\n")) {
-            if (line.isBlank() || line.contains("name=" + NAME)) {
-                continue;
-            }
-            count++;
-        }
-        return count;
+        return clients().dispatcherIds().size();
     }
 
     static long streamMillis(String id) {
@@ -118,31 +158,15 @@ final class Probe implements AutoCloseable {
         return connection.sync();
     }
 
-    private void connect() {
-        RedisURI uri = RedisURI.create("redis://" + address);
-        uri.setTimeout(Duration.ofSeconds(2));
-        client = RedisClient.create(uri);
-        client.setOptions(ClientOptions.builder()
-                .autoReconnect(false)
-                .disconnectedBehavior(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS)
-                .build());
-        connection = client.connect();
-        connection.sync().clientSetname(NAME);
-    }
-
-    private void closeClient() {
-        if (connection != null) {
-            connection.close();
-            connection = null;
-        }
-        if (client != null) {
-            client.shutdown();
-            client = null;
-        }
-    }
-
     @Override
     public void close() {
-        closeClient();
+        try {
+            if (connection != null) {
+                connection.close();
+            }
+        } finally {
+            connection = null;
+            client.shutdown(0, 2, TimeUnit.SECONDS);
+        }
     }
 }

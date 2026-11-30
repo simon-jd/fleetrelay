@@ -753,21 +753,523 @@ class ControlApiProcessIT {
         }
     }
 
-    /** GET with a client timeout, as stream-gateway gives up after 3 s; the status, or -1 on a timeout or error. */
-    static int timedGet(int port, String path, String header, int timeoutMs) {
-        try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
-            RawHttp.Conn conn = new RawHttp.Conn(socket);
-            socket.setSoTimeout(timeoutMs); // after Conn, whose constructor sets 15 s (R7-2)
-            socket.getOutputStream().write(header == null ? RawHttp.request("GET", path, (byte[]) null)
-                    : RawHttp.request("GET", path, (byte[]) null, header));
-            return conn.read("GET").status();
-        } catch (IOException | RuntimeException e) {
-            return -1;
+    /** A synchronous, one-request-at-a-time HTTP/1.1 session owned by a single loader. */
+    static final class LoadSession implements AutoCloseable {
+        static final long LIMIT = Duration.ofSeconds(3).toNanos();
+        static final long RETRY = Duration.ofMillis(100).toNanos();
+
+        final java.util.concurrent.ScheduledThreadPoolExecutor timer;
+        final LoadTrace trace;
+        private final java.net.InetSocketAddress endpoint;
+        private final byte[] request;
+        private RawHttp.Conn connection;
+        private Socket socket;
+        private Exchange active;
+        private boolean stopped;
+        private long nextDial;
+        // Only loopback lifecycle tests replace these observers.
+        java.util.function.LongConsumer timerDue = token -> {};
+        java.util.function.IntConsumer bodyProgress = count -> {};
+        java.util.function.Consumer<Runnable> observeArm;
+        int lastReason;
+        private long ordinal;
+
+        private static final class Exchange {
+            final long number, deadline;
+            boolean expired;
+            java.util.concurrent.ScheduledFuture<?> alarm;
+            Exchange(long number, long deadline) {
+                this.number = number;
+                this.deadline = deadline;
+            }
+        }
+
+        LoadSession(int port, String header, LoadTrace trace, java.util.concurrent.ScheduledThreadPoolExecutor timer) {
+            endpoint = new java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), port);
+            request = RawHttp.request("GET", "/v1/devices", (byte[]) null, header);
+            this.timer = timer;
+            this.trace = trace;
+        }
+
+        int get() throws InterruptedException {
+            long pause = nextDial - System.nanoTime();
+            if (pause > 0) {
+                java.util.concurrent.TimeUnit.NANOSECONDS.sleep(pause);
+            }
+            long begin = System.nanoTime();
+            Exchange exchange;
+            Socket current;
+            boolean fresh;
+            synchronized (this) {
+                if (stopped) {
+                    throw new InterruptedException("load group closed");
+                }
+                fresh = socket == null;
+                if (fresh) {
+                    socket = new Socket();
+                }
+                current = socket;
+                exchange = new Exchange(++ordinal, begin + LIMIT);
+                active = exchange;
+                if (observeArm != null) {
+                    observeArm.accept(() -> expire(exchange));
+                }
+                exchange.alarm = timer.schedule(() -> expire(exchange), exchange.deadline - System.nanoTime(),
+                        java.util.concurrent.TimeUnit.NANOSECONDS);
+            }
+            int status = -1;
+            int reason;
+            try {
+                if (fresh) {
+                    trace.dial = System.nanoTime();
+                    current.connect(endpoint, remainingMs(exchange));
+                    trace.connected = System.nanoTime();
+                    connection = new RawHttp.Conn(current);
+                }
+                current.setSoTimeout(remainingMs(exchange));
+                trace.write = System.nanoTime();
+                connection.send(request);
+                trace.written = System.nanoTime();
+                RawHttp.Response response = connection.readLoadResponse(bodyProgress);
+                trace.parsed = System.nanoTime();
+                trace.wireStatus = response.status();
+                status = trace.wireStatus;
+                reason = response.persistent() ? LoadTrace.OK : LoadTrace.PEER_CLOSE;
+            } catch (IOException e) {
+                reason = e instanceof java.net.SocketTimeoutException ? LoadTrace.IDLE_TIMEOUT : LoadTrace.IO_ERROR;
+            }
+            synchronized (this) {
+                long now = System.nanoTime();
+                if (stopped) {
+                    reason = LoadTrace.STOPPED;
+                } else if (exchange.expired || now >= exchange.deadline) {
+                    reason = LoadTrace.DEADLINE;
+                }
+                lastReason = reason;
+                exchange.alarm.cancel(false);
+                active = null;
+                if (reason != LoadTrace.OK) {
+                    retireSocket();
+                    connection = null;
+                }
+                if (reason >= LoadTrace.IO_ERROR) {
+                    status = -1;
+                    nextDial = begin + RETRY;
+                }
+                // On shutdown before a first write there is no attempted exchange on a reused socket.
+                if (trace.write != 0 || trace.dial != 0) {
+                    trace.finish(now, status, reason);
+                }
+            }
+            return status;
+        }
+
+        private static int remainingMs(Exchange exchange) throws java.net.SocketTimeoutException {
+            long left = exchange.deadline - System.nanoTime();
+            if (left <= 0) {
+                throw new java.net.SocketTimeoutException("load deadline");
+            }
+            return (int) Math.ceilDiv(left, 1_000_000L);
+        }
+
+        private void expire(Exchange exchange) {
+            timerDue.accept(exchange.number);
+            synchronized (this) {
+                if (active == exchange) {
+                    exchange.expired = true;
+                    retireSocket();
+                }
+            }
+        }
+
+        private void retireSocket() {
+            if (socket != null) {
+                try {
+                    socket.close();
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+                socket = null;
+            }
+        }
+
+        @Override
+        public synchronized void close() {
+            stopped = true;
+            if (active != null) {
+                active.alarm.cancel(false);
+            }
+            retireSocket();
+        }
+    }
+
+    /** Owns sessions before worker startup, and releases their sockets before joining any worker. */
+    static final class LoadGroup implements AutoCloseable {
+        final java.util.concurrent.ScheduledThreadPoolExecutor timer = new java.util.concurrent.ScheduledThreadPoolExecutor(1,
+                Thread.ofPlatform().daemon().name("load-deadline").factory());
+        final List<LoadSession> sessions = new ArrayList<>();
+        final List<Thread> workers = new ArrayList<>();
+        final java.util.concurrent.ConcurrentLinkedQueue<Throwable> failures = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        final List<Integer> duringHole = new java.util.concurrent.CopyOnWriteArrayList<>();
+        volatile boolean inHole;
+        volatile boolean stopped;
+
+        LoadGroup() {
+            timer.setRemoveOnCancelPolicy(true);
+        }
+
+        void start(int port, String header, LoadTrace[] traces, java.util.function.IntConsumer launch) {
+            for (int i = 0; i < traces.length; i++) {
+                var session = new LoadSession(port, header, traces[i], timer);
+                sessions.add(session);
+                Thread worker = Thread.ofVirtual().name("http-load-" + i).unstarted(() -> {
+                    try (session) {
+                        while (!stopped) {
+                            boolean during = inHole;
+                            int status = session.get();
+                            if (during && inHole) {
+                                duringHole.add(status);
+                            }
+                        }
+                    } catch (InterruptedException e) {
+                        if (!stopped) {
+                            failures.add(e);
+                        }
+                        Thread.currentThread().interrupt();
+                    } catch (Throwable t) {
+                        failures.add(t);
+                    }
+                });
+                workers.add(worker);
+                launch.accept(i);
+                worker.start();
+            }
+        }
+
+        @Override
+        public void close() {
+            if (stopped) {
+                return;
+            }
+            stopped = true;
+            long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            try {
+                sessions.forEach(LoadSession::close);
+            } finally {
+                workers.forEach(Thread::interrupt);
+                timer.shutdownNow();
+                joinOwned(workers, until);
+                boolean interrupted = Thread.interrupted();
+                try {
+                    while (!timer.isTerminated() && System.nanoTime() < until) {
+                        try {
+                            timer.awaitTermination(Math.max(0, until - System.nanoTime()),
+                                    java.util.concurrent.TimeUnit.NANOSECONDS);
+                        } catch (InterruptedException e) {
+                            interrupted = true;
+                        }
+                    }
+                    assertThat(timer.isTerminated()).as("deadline executor stopped").isTrue();
+                } finally {
+                    if (interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+            if (!failures.isEmpty()) {
+                AssertionError e = new AssertionError("HTTP load worker failed", failures.remove());
+                failures.forEach(e::addSuppressed);
+                throw e;
+            }
+        }
+    }
+
+    private static void joinOwned(List<Thread> threads, long until) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (Thread thread : threads) {
+                while (thread.isAlive() && System.nanoTime() < until) {
+                    try {
+                        thread.join(Duration.ofNanos(Math.max(0, until - System.nanoTime())));
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+            }
+            assertThat(threads.stream().filter(Thread::isAlive).map(Thread::getName).toList())
+                    .as("threads alive after fixture cleanup").isEmpty();
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static ServerSocket loopback() throws IOException {
+        return new ServerSocket(0, 8, InetAddress.getLoopbackAddress());
+    }
+
+    private static void requestHead(Socket socket) throws IOException {
+        socket.setSoTimeout(10_000);
+        var in = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(),
+                StandardCharsets.ISO_8859_1));
+        String first = in.readLine();
+        assertThat(first).isEqualTo("GET /v1/devices HTTP/1.1");
+        for (String header = in.readLine(); !"".equals(header); header = in.readLine()) {
+            if (header == null) {
+                throw new IOException("request ended before header terminator");
+            }
+        }
+    }
+
+    private static void sendText(Socket socket, String text) throws IOException {
+        socket.getOutputStream().write(text.getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().flush();
+    }
+
+    private static void await(java.util.concurrent.CountDownLatch latch) {
+        try {
+            assertThat(latch.await(9, java.util.concurrent.TimeUnit.SECONDS)).as("loopback event").isTrue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted waiting for loopback peer", e);
+        }
+    }
+
+    private static final String LENGTH_OK = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+    @Test
+    void loaderReusesCompleteResponsesAndRetiresEveryCloseToken() throws Exception {
+        try (var server = loopback(); var group = new LoadGroup();
+                var session = new LoadSession(server.getLocalPort(), "X-Test: reuse", new LoadTrace(), group.timer);
+                var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            server.setSoTimeout(6000);
+            var peer = executor.submit(() -> {
+                try (Socket first = server.accept()) {
+                    requestHead(first);
+                    sendText(first, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-End: 1\r\n\r\n");
+                    requestHead(first);
+                    sendText(first, "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nConnection: other, Close\r\n"
+                            + "Content-Length: 1\r\n\r\ny");
+                    assertThat(first.getInputStream().read()).as("peer close honored").isEqualTo(-1);
+                }
+                try (Socket second = server.accept()) {
+                    requestHead(second);
+                    sendText(second, LENGTH_OK);
+                }
+                return null;
+            });
+            assertThat(session.get()).isEqualTo(200);
+            assertThat(session.get()).isEqualTo(200);
+            assertThat(session.get()).isEqualTo(200);
+            peer.get(7, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void previousDeadlineCannotCloseTheNextExchange() throws Exception {
+        try (var server = loopback(); var group = new LoadGroup();
+                var session = new LoadSession(server.getLocalPort(), "X-Test: stale", new LoadTrace(), group.timer);
+                var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            server.setSoTimeout(6000);
+            var old = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+            session.observeArm = action -> old.compareAndSet(null, action);
+            var peer = executor.submit(() -> {
+                try (Socket shared = server.accept()) {
+                    requestHead(shared);
+                    sendText(shared, LENGTH_OK);
+                    requestHead(shared);
+                    old.get().run();
+                    sendText(shared, LENGTH_OK);
+                }
+                return null;
+            });
+            assertThat(session.get()).isEqualTo(200);
+            assertThat(session.get()).as("next request survived the first timer").isEqualTo(200);
+            peer.get(6, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void loadDeadlineClosesAProgressingResponseAndRedials() throws Exception {
+        deadlineCase(false);
+    }
+
+    @Test
+    void completionRetiresAnExpiredExchangeWhileItsTimerIsHeld() throws Exception {
+        deadlineCase(true);
+    }
+
+    private static void deadlineCase(boolean holdCallback) throws Exception {
+        var latchDue = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var closed = new java.util.concurrent.CountDownLatch(1);
+        var completed = new java.util.concurrent.CountDownLatch(1);
+        var bytes = new java.util.concurrent.atomic.AtomicInteger();
+        var dueAt = new java.util.concurrent.atomic.AtomicLong();
+        var lastByte = new java.util.concurrent.atomic.AtomicLong();
+        var sent = new java.util.concurrent.CopyOnWriteArrayList<Long>();
+        var firstEof = new java.util.concurrent.atomic.AtomicLong();
+        try (var server = loopback(); var group = new LoadGroup();
+                var session = new LoadSession(server.getLocalPort(), "X-Test: deadline", new LoadTrace(), group.timer);
+                var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            server.setSoTimeout(9000);
+            session.bodyProgress = bytes::addAndGet;
+            if (holdCallback) {
+                session.timerDue = n -> {
+                    if (n == 1) {
+                        dueAt.set(System.nanoTime());
+                        latchDue.countDown();
+                        await(release);
+                        completed.countDown();
+                    }
+                };
+            }
+            var peer = executor.submit(() -> {
+                try (Socket first = server.accept()) {
+                    requestHead(first);
+                    var closure = executor.submit(() -> {
+                        try {
+                            assertThat(first.getInputStream().read()).isEqualTo(-1);
+                        } catch (java.net.SocketException reset) {
+                            // The client may reset after a concurrent write.
+                        }
+                        firstEof.set(System.nanoTime());
+                        closed.countDown();
+                        return null;
+                    });
+                    int length = holdCallback ? 7 : 12;
+                    sendText(first, "HTTP/1.1 200 OK\r\nContent-Length: " + length + "\r\n\r\n");
+                    for (int i = 0; i < length; i++) {
+                        if (closed.getCount() == 0) {
+                            break;
+                        }
+                        if (holdCallback && i == length - 1) {
+                            await(latchDue);
+                        }
+                        try {
+                            sendText(first, "a");
+                            sent.add(System.nanoTime());
+                            if (i == length-1) {
+                                lastByte.set(sent.getLast());
+                            }
+                        } catch (java.net.SocketException reset) {
+                            break;
+                        }
+                        if (i < length-1) {
+                            Thread.sleep(500);
+                        }
+                    }
+                    closure.get(8, java.util.concurrent.TimeUnit.SECONDS);
+                }
+                try (Socket second = server.accept()) {
+                    requestHead(second);
+                    sendText(second, LENGTH_OK);
+                }
+                return null;
+            });
+            try {
+                long begin = System.nanoTime();
+                int result = session.get();
+                long end = System.nanoTime();
+                int received = bytes.get();
+                System.out.printf("load deadline held=%b begin=%d due=%d finalWrite=%d decision=%d status=%d received=%d sends=%s%n",
+                        holdCallback, begin, dueAt.get(), lastByte.get(), end, result, received, sent);
+                assertThat(result).as("absolute deadline status").isEqualTo(-1);
+                assertThat(session.lastReason).as("deadline outcome").isEqualTo(LoadTrace.DEADLINE);
+                assertThat(end - begin).isBetween(LoadSession.LIMIT, Duration.ofSeconds(4).toNanos());
+                assertThat(received).isGreaterThanOrEqualTo(4);
+                for (int i = 1; i < sent.size(); i++) {
+                    assertThat(sent.get(i) - sent.get(i-1)).isLessThan(LoadSession.LIMIT);
+                }
+                await(closed);
+                if (holdCallback) {
+                    assertThat(received).as("complete late body").isEqualTo(7);
+                    assertThat(dueAt.get()).isGreaterThanOrEqualTo(begin+LoadSession.LIMIT);
+                    assertThat(lastByte.get()).isGreaterThanOrEqualTo(dueAt.get());
+                } else {
+                    assertThat(received).isLessThan(12);
+                }
+                System.out.println("load peer closed at " + firstEof.get());
+                release.countDown();
+                if (holdCallback) {
+                    await(completed);
+                }
+                assertThat(session.get()).as("fresh connection").isEqualTo(200);
+                peer.get(9, java.util.concurrent.TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+                session.close();
+                server.close();
+            }
+        }
+    }
+
+    @Test
+    void rapidFailedRedialsArePaced() throws Exception {
+        try (var listener = loopback(); var group = new LoadGroup();
+                var session = new LoadSession(listener.getLocalPort(), "X-Test: pace", new LoadTrace(), group.timer)) {
+            listener.close();
+            long begin = System.nanoTime();
+            for (int i = 0; i < 4; i++) {
+                assertThat(session.get()).isEqualTo(-1);
+            }
+            assertThat(System.nanoTime()-begin).isGreaterThanOrEqualTo(3 * LoadSession.RETRY);
+        }
+    }
+
+    @Test
+    void interruptedOrFailingOwnerReapsAWorkerWaitingForAReply() throws Exception {
+        for (boolean interrupt : List.of(false, true)) {
+            try (var server = loopback(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                server.setSoTimeout(6000);
+                var request = new java.util.concurrent.CountDownLatch(1);
+                var parked = new java.util.concurrent.CountDownLatch(1);
+                var owner = new java.util.concurrent.atomic.AtomicReference<Thread>();
+                var peer = executor.submit(() -> {
+                    try (Socket socket = server.accept()) {
+                        requestHead(socket);
+                        request.countDown();
+                        assertThat(socket.getInputStream().read()).as("socket released by load owner").isEqualTo(-1);
+                    }
+                    return null;
+                });
+                var group = new LoadGroup();
+                var result = executor.submit(() -> {
+                    owner.set(Thread.currentThread());
+                    try (group) {
+                        group.start(server.getLocalPort(), "X-Test: cleanup", new LoadTrace[] {new LoadTrace()}, i -> {});
+                        await(request);
+                        if (interrupt) {
+                            parked.countDown();
+                            Thread.sleep(7000);
+                        }
+                        throw new IOException("injected owner failure");
+                    }
+                });
+                if (interrupt) {
+                    await(parked);
+                    owner.get().interrupt();
+                }
+                try {
+                    result.get(6, java.util.concurrent.TimeUnit.SECONDS);
+                    throw new AssertionError("owner returned normally");
+                } catch (java.util.concurrent.ExecutionException e) {
+                    if (interrupt) {
+                        assertThat(e.getCause()).isInstanceOf(InterruptedException.class);
+                    } else {
+                        assertThat(e.getCause()).isInstanceOf(IOException.class).hasMessage("injected owner failure");
+                    }
+                }
+                peer.get(6, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(group.workers).noneMatch(Thread::isAlive);
+                assertThat(group.timer.isTerminated()).isTrue();
+            }
         }
     }
 
     /** One side of a half-open run. */
-    record HalfOpenSide(String side, List<Integer> duringHole, int beforeHeal, int readyzDuringHole, long recoveredMs,
+    record HalfOpenSide(String side, List<Integer> duringHole, DirectProbe beforeHeal, int readyzDuringHole, long recoveredMs,
             boolean loadEnded) {}
 
     /**
@@ -787,18 +1289,25 @@ class ControlApiProcessIT {
             java.net.InetSocketAddress upstream = new java.net.InetSocketAddress(m.group(1), Integer.parseInt(m.group(2)));
             List<Thread> sides = new ArrayList<>();
             List<Throwable> failures = new java.util.concurrent.CopyOnWriteArrayList<>();
-            for (Path binary : both()) {
-                sides.add(Thread.ofVirtual().start(() -> {
-                    try {
-                        out.put(side(binary), halfOpenSide(binary, db.dsn, m, upstream, redis.address, boundMs, loaders,
-                                holeMs, readyzDuringHole, windowMs));
-                    } catch (Throwable t) {
-                        failures.add(t);
-                    }
-                }));
-            }
-            for (Thread t : sides) {
-                t.join();
+            try {
+                for (Path binary : both()) {
+                    Thread sideThread = Thread.ofVirtual().unstarted(() -> {
+                        try {
+                            out.put(side(binary), halfOpenSide(binary, db.dsn, m, upstream, redis.address, boundMs, loaders,
+                                    holeMs, readyzDuringHole, windowMs));
+                        } catch (Throwable t) {
+                            failures.add(t);
+                        }
+                    });
+                    sides.add(sideThread);
+                    sideThread.start();
+                }
+                for (Thread t : sides) {
+                    t.join();
+                }
+            } finally {
+                sides.forEach(Thread::interrupt);
+                joinOwned(sides, System.nanoTime() + Duration.ofSeconds(15).toNanos());
             }
             assertThat(failures).isEmpty();
         }
@@ -806,7 +1315,7 @@ class ControlApiProcessIT {
             evidence(h.side() + " half-open " + name + " (store bound " + boundMs + " ms, " + loaders + " loaders, hole "
                     + holeMs + " ms" + (readyzDuringHole ? ", /readyz during the hole " + h.readyzDuringHole() : "")
                     + "): during the hole " + h.duringHole().size() + " load replies, " + h.duringHole().stream()
-                    .filter(st -> st != 200).count() + " not 200; just before the heal " + h.beforeHeal()
+                    .filter(st -> st != 200).count() + " not 200; just before the heal " + h.beforeHeal().status
                     + "; devices 200 and readyz 200 " + (h.recoveredMs() < 0 ? "never" : h.recoveredMs() + " ms after heal"));
         }
         return out;
@@ -815,6 +1324,8 @@ class ControlApiProcessIT {
     private static HalfOpenSide halfOpenSide(Path binary, String baseDsn, java.util.regex.Matcher m,
             java.net.InetSocketAddress upstream, String redisAddress, long boundMs, int loaders, long holeMs,
             boolean readyzDuringHole, long windowMs) throws Exception {
+        LoadRun run;
+        HalfOpenSide result;
         try (HalfOpenProxy proxy = new HalfOpenProxy(upstream)) {
             String dsn = baseDsn.substring(0, m.start()) + "@127.0.0.1:" + proxy.port() + "/" + baseDsn.substring(m.end());
             dsn += (dsn.contains("?") ? "&" : "?") + "pool_max_conns=4";
@@ -825,57 +1336,65 @@ class ControlApiProcessIT {
             try (ManagedProcess p = ManagedProcess.start(binary, env)) {
                 int port = listeningPort(p.pid());
                 String view = "Authorization: Bearer dev-viewer-token";
-                assertThat(timedGet(port, "/v1/devices", view, 10_000)).as(side(binary) + " baseline").isEqualTo(200);
-                java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
-                java.util.concurrent.atomic.AtomicBoolean inHole = new java.util.concurrent.atomic.AtomicBoolean();
-                List<Integer> duringHole = new java.util.concurrent.CopyOnWriteArrayList<>();
-                List<Thread> load = new ArrayList<>();
-                for (int i = 0; i < loaders; i++) {
-                    load.add(Thread.ofVirtual().start(() -> {
-                        while (!stop.get()) {
-                            boolean hole = inHole.get();
-                            int st = timedGet(port, "/v1/devices", view, 3000);
-                            if (hole && inHole.get()) {
-                                duringHole.add(st);
-                            }
+                run = new LoadRun(side(binary), holeMs, loaders, boundMs, windowMs, port, p);
+                try (run;
+                        LoadGroup load = new LoadGroup()) {
+                    assertThat(run.probe("baseline", port, "/v1/devices", view, 10_000).status)
+                            .as(side(binary) + " baseline").isEqualTo(200);
+                    load.start(port, view, run.workers, i -> run.mark("launch-" + i));
+                    run.mark("warm");
+                    Thread.sleep(2000);
+                    run.mark("blackhole");
+                    proxy.blackhole();
+                    long holeStart = run.mark("hole");
+                    load.inHole = true;
+                    int[] readyz = {0};
+                    Thread probe = null;
+                    DirectProbe beforeHeal;
+                    long healed;
+                    try {
+                        if (readyzDuringHole) {
+                            probe = Thread.ofVirtual().name("half-open-readyz").start(
+                                    () -> readyz[0] = run.probe("in-hole", port, "/readyz", null, 10_000).status);
                         }
-                    }));
-                }
-                Thread.sleep(2000);
-                proxy.blackhole();
-                long holeStart = System.nanoTime();
-                inHole.set(true);
-                int[] readyz = {0};
-                Thread probe = readyzDuringHole ? Thread.ofVirtual().start(() -> readyz[0] = timedGet(port, "/readyz", null, 10_000))
-                        : null;
-                sleepUntil(holeStart, holeMs - 3200);
-                int beforeHeal = timedGet(port, "/v1/devices", view, 3000);
-                sleepUntil(holeStart, holeMs);
-                inHole.set(false);
-                proxy.heal();
-                long healed = System.nanoTime();
-                stop.set(true);
-                boolean ended = true;
-                for (Thread t : load) {
-                    t.join(5000);
-                    ended &= !t.isAlive();
-                }
-                if (probe != null) {
-                    probe.join(15_000);
-                }
-                long first = -1;
-                while (Duration.ofNanos(System.nanoTime() - healed).toMillis() < windowMs) {
-                    int devices = timedGet(port, "/v1/devices", view, 40_000);
-                    int ready = timedGet(port, "/readyz", null, 10_000);
-                    if (devices == 200 && ready == 200) {
-                        first = Duration.ofNanos(System.nanoTime() - healed).toMillis();
-                        break;
+                        sleepUntil(holeStart, holeMs - 3200);
+                        beforeHeal = run.probe("before-heal", port, "/v1/devices", view, 3000);
+                        sleepUntil(holeStart, holeMs);
+                        load.inHole = false;
+                        run.mark("heal-call");
+                        proxy.heal();
+                        healed = run.mark("healed");
+                        load.close();
+                        run.mark("joined");
+                        if (probe != null) {
+                            assertThat(probe.join(Duration.ofSeconds(15))).as("readiness probe completed").isTrue();
+                        }
+                    } finally {
+                        if (probe != null) {
+                            probe.interrupt();
+                            joinOwned(List.of(probe), System.nanoTime() + Duration.ofSeconds(5).toNanos());
+                        }
                     }
-                    Thread.sleep(500);
+                    int polls = 0;
+                    long first = -1;
+                    while (Duration.ofNanos(System.nanoTime() - healed).toMillis() < windowMs) {
+                        String poll = "recovery-" + ++polls;
+                        run.mark(poll);
+                        int devices = run.probe(poll, port, "/v1/devices", view, 40_000).status;
+                        int ready = run.probe(poll, port, "/readyz", null, 10_000).status;
+                        if (devices == 200 && ready == 200) {
+                            first = Duration.ofNanos(System.nanoTime() - healed).toMillis();
+                            break;
+                        }
+                        Thread.sleep(500);
+                    }
+                    run.mark("polls-end-" + polls);
+                    result = new HalfOpenSide(side(binary), List.copyOf(load.duringHole), beforeHeal, readyz[0], first, true);
                 }
-                return new HalfOpenSide(side(binary), List.copyOf(duringHole), beforeHeal, readyz[0], first, ended);
             }
         }
+        run.recordCleanup();
+        return result;
     }
 
     static void sleepUntil(long startNanos, long offsetMs) throws InterruptedException {
@@ -896,7 +1415,11 @@ class ControlApiProcessIT {
             assertThat(h.duringHole()).as(h.side() + " load replies during the hole").isNotEmpty();
             assertThat(h.duringHole()).as(h.side() + " requests failed or timed out during the hole")
                     .anyMatch(st -> st != 200);
-            assertThat(h.beforeHeal()).as(h.side() + " GET /v1/devices just before the heal").isNotEqualTo(200);
+            DirectProbe fault = h.beforeHeal();
+            assertThat(fault.witnessedStoreFault())
+                    .as("%s pre-heal devices probe: %s, timeout %d ms, %s, status %d",
+                            h.side(), fault.request, fault.readTimeout, fault.outcome, fault.status)
+                    .isTrue();
             assertThat(h.loadEnded()).as(h.side() + " load threads ended").isTrue();
         }
     }
@@ -953,5 +1476,215 @@ class ControlApiProcessIT {
                 .isBetween(0L, boundMs + 10_000L + 15_000L);
         // Go only: pgxpool's 2 min background-connect bound leaves room for its slow mode (about 10 s measured).
         assertThat(sides.get("go").recoveredMs()).as("go recovered after heal (ms)").isBetween(0L, 150_000L);
+    }
+}
+
+/** Direct one-shot GET. All transport clocks are taken on the thread issuing this request. */
+final class DirectProbe {
+    private static final byte[] VIEWER_QUERY = RawHttp.request("GET", "/v1/devices", (byte[]) null,
+            "Authorization: Bearer " + new String(RawHttp.DEV_TOKENS.viewer(), StandardCharsets.UTF_8));
+    private static final byte[] READINESS = RawHttp.request("GET", "/readyz", (byte[]) null);
+    private static final String STORE_ERROR = digest("{\"error\":\"internal error\"}\n".getBytes(StandardCharsets.UTF_8));
+
+    long dial, connected, write, written, read, completed;
+    int peerPort, readTimeout, sentBytes, status = -1;
+    final RawHttp.ProbeRead response = new RawHttp.ProbeRead();
+    String request = "other", outcome = "io-error", bodyDigest = "-";
+
+    void get(int port, String path, String header, int timeoutMs) {
+        var endpoint = new java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), port);
+        byte[] bytes = header == null ? RawHttp.request("GET", path, (byte[]) null)
+                : RawHttp.request("GET", path, (byte[]) null, header);
+        try (var channel = java.nio.channels.SocketChannel.open()) {
+            Socket socket = channel.socket();
+            dial = System.nanoTime();
+            socket.connect(endpoint);
+            connected = System.nanoTime();
+            peerPort = socket.getPort();
+            RawHttp.Conn conn = new RawHttp.Conn(socket);
+            socket.setSoTimeout(timeoutMs); // Conn installed its default; read back the effective value below.
+            send(channel, java.nio.ByteBuffer.wrap(bytes));
+            readTimeout = socket.getSoTimeout();
+            read = System.nanoTime();
+            RawHttp.Response reply;
+            try {
+                reply = conn.readProbe(response);
+            } catch (java.net.SocketTimeoutException e) {
+                completed = System.nanoTime();
+                outcome = response.phase.equals("waiting") ? "read-timeout" : "incomplete-timeout";
+                return;
+            }
+            completed = System.nanoTime();
+            status = reply.status();
+            bodyDigest = digest(reply.body());
+            outcome = "response";
+        } catch (IOException | RuntimeException e) {
+            completed = System.nanoTime();
+            status = -1;
+            outcome = "io-error";
+            bodyDigest = "-";
+        }
+    }
+
+    private void send(java.nio.channels.SocketChannel channel, java.nio.ByteBuffer data) throws IOException {
+        // SocketChannel advances this buffer by the number of bytes actually written.
+        var sent = data.asReadOnlyBuffer();
+        write = System.nanoTime();
+        while (data.hasRemaining()) {
+            int position = data.position();
+            int n = channel.write(data);
+            if (n <= 0 || data.position() - position != n) {
+                throw new IOException("incomplete probe write");
+            }
+            sentBytes += n;
+        }
+        written = System.nanoTime();
+        sent.limit(sent.position() + sentBytes);
+        if (sent.equals(java.nio.ByteBuffer.wrap(VIEWER_QUERY))) {
+            request = "viewer-devices";
+        } else if (sent.equals(java.nio.ByteBuffer.wrap(READINESS))) {
+            request = "readyz";
+        }
+    }
+
+    private static String digest(byte[] body) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(body));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    boolean witnessedStoreFault() {
+        return request.equals("viewer-devices") && sentBytes == VIEWER_QUERY.length
+                && readTimeout == 3000 && written > 0 && read >= written
+                && ((outcome.equals("read-timeout") && response.phase.equals("waiting") && response.finalStatus == -1
+                        && completed - read >= Duration.ofMillis(2999).toNanos())
+                || (status == 500 && response.finalStatus == 500 && response.phase.equals("complete")
+                        && outcome.equals("response") && bodyDigest.equals(STORE_ERROR)));
+    }
+
+    String fields() {
+        return dial + "\t" + connected + "\t" + peerPort + "\t" + write + "\t" + written + "\t" + request + "\t"
+                + readTimeout + "\t" + read + "\t" + completed + "\t" + outcome + "\t" + bodyDigest
+                + "\t" + sentBytes + "\t" + response.phase + "\t" + response.finalStatus;
+    }
+}
+
+/** Each worker records on its own thread. Disk I/O starts after all workers have joined. */
+final class LoadTrace {
+    static final int OK = 0, PEER_CLOSE = 1, IO_ERROR = 2, DEADLINE = 3, STOPPED = 4, IDLE_TIMEOUT = 5;
+    private static final int WIDTH = 9, ROWS = 1024;
+    private final List<long[]> chunks = new ArrayList<>();
+    long dial, connected, write, written, parsed;
+    int wireStatus;
+    private int size;
+
+    void finish(long end, int result, int reason) {
+        int row = size % ROWS;
+        if (row == 0) {
+            chunks.add(new long[WIDTH * ROWS]);
+        }
+        long[] chunk = chunks.getLast();
+        int offset = row * WIDTH;
+        chunk[offset] = dial;
+        chunk[offset + 1] = connected;
+        chunk[offset + 2] = write;
+        chunk[offset + 3] = written;
+        chunk[offset + 4] = parsed;
+        chunk[offset + 5] = end;
+        chunk[offset + 6] = wireStatus;
+        chunk[offset + 7] = result;
+        chunk[offset + 8] = reason;
+        size++;
+        dial = connected = write = written = parsed = wireStatus = 0;
+    }
+
+    void save(java.io.BufferedWriter out, int worker) throws IOException {
+        for (int i = 0; i < size; i++) {
+            out.write(worker + "\t" + i);
+            long[] chunk = chunks.get(i / ROWS);
+            int offset = (i % ROWS) * WIDTH;
+            for (int j = 0; j < WIDTH; j++) {
+                out.write("\t" + chunk[offset + j]);
+            }
+            out.newLine();
+        }
+    }
+}
+
+/** The service, direct probes and load workers use the Linux monotonic clock also sampled by ss. */
+final class LoadRun implements AutoCloseable {
+    final Path directory;
+    final LoadTrace[] workers;
+    final List<String> markers = new ArrayList<>();
+    final List<String> probes = new ArrayList<>();
+    private final ManagedProcess process;
+
+    LoadRun(String side, long holeMs, int count, long boundMs, long windowMs, int port, ManagedProcess process)
+            throws IOException {
+        this.process = process;
+        directory = Path.of(System.getenv().getOrDefault("FLEETRELAY_LOAD_TRACE", "target/half-open"))
+                .resolve(side + "-" + count + "-" + holeMs);
+        Files.createDirectories(directory);
+        workers = new LoadTrace[count];
+        for (int i = 0; i < count; i++) {
+            workers[i] = new LoadTrace();
+        }
+        Files.writeString(directory.resolve("endpoint.tmp"), "side\tpid\tport\tworkers\tholeMs\tboundMs\twindowMs\topened\n"
+                + side + "\t" + process.pid() + "\t" + port + "\t" + count + "\t" + holeMs + "\t" + boundMs
+                + "\t" + windowMs + "\t" + System.nanoTime() + "\n");
+        Files.move(directory.resolve("endpoint.tmp"), directory.resolve("endpoint.tsv"),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Called only after the service has been reaped and the proxy has closed successfully. */
+    void recordCleanup() throws IOException, java.security.NoSuchAlgorithmException {
+        Files.writeString(directory.resolve("markers.tsv"), "cleanup-complete\t" + System.nanoTime() + "\n",
+                StandardOpenOption.APPEND);
+        var digest = java.security.MessageDigest.getInstance("SHA-256");
+        List<String> manifest = new ArrayList<>();
+        for (String file : List.of("endpoint.tsv", "markers.tsv", "probes.tsv", "workers.tsv")) {
+            try (var stream = new java.security.DigestInputStream(Files.newInputStream(directory.resolve(file)), digest)) {
+                stream.transferTo(OutputStream.nullOutputStream());
+            }
+            manifest.add(java.util.HexFormat.of().formatHex(digest.digest()) + "  " + file);
+        }
+        Files.write(directory.resolve("trace.sha256"), manifest);
+    }
+
+    long mark(String name) {
+        long now = System.nanoTime();
+        markers.add(name + "\t" + now);
+        return now;
+    }
+
+    DirectProbe probe(String role, int port, String path, String header, int timeoutMs) {
+        boolean alive = process.alive();
+        long begin = System.nanoTime();
+        DirectProbe direct = new DirectProbe();
+        direct.get(port, path, header, timeoutMs);
+        long end = System.nanoTime();
+        synchronized (probes) {
+            probes.add(role + "\t" + path + "\t" + begin + "\t" + end + "\t" + direct.status + "\t" + alive
+                    + "\t" + process.alive() + "\t" + direct.fields());
+        }
+        return direct;
+    }
+
+    @Override
+    public void close() throws IOException {
+        mark(process.alive() ? "teardown-alive" : "teardown-exited");
+        Files.write(directory.resolve("markers.tsv"), markers);
+        synchronized (probes) {
+            Files.write(directory.resolve("probes.tsv"), probes);
+        }
+        try (var out = Files.newBufferedWriter(directory.resolve("workers.tsv"))) {
+            out.write("worker\tordinal\tdial\tconnected\twrite\twritten\tparsed\tend\twireStatus\tresult\treason\n");
+            for (int i = 0; i < workers.length; i++) {
+                workers[i].save(out, i);
+            }
+        }
+        Files.copy(process.logFile(), directory.resolve("process.log"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 }

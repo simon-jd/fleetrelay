@@ -1,0 +1,511 @@
+--- a/java/control-api/src/test/java/dev/fleetrelay/controlapi/ControlApiProcessIT.java
++++ b/java/control-api/src/test/java/dev/fleetrelay/controlapi/ControlApiProcessIT.java
+@@ -753,15 +753,25 @@
+         }
+     }
+ 
+-    /** GET with a client timeout, as stream-gateway gives up after 3 s; the status, or -1 on a timeout or error. */
+-    static int timedGet(int port, String path, String header, int timeoutMs) {
++    private static int loadGet(int port, String header, LoadTrace trace) {
++        trace.dial = System.nanoTime();
+         try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
++            trace.connected = System.nanoTime();
+             RawHttp.Conn conn = new RawHttp.Conn(socket);
+-            socket.setSoTimeout(timeoutMs); // after Conn, whose constructor sets 15 s (R7-2)
+-            socket.getOutputStream().write(header == null ? RawHttp.request("GET", path, (byte[]) null)
+-                    : RawHttp.request("GET", path, (byte[]) null, header));
+-            return conn.read("GET").status();
++            socket.setSoTimeout(3000);
++            byte[] bytes = RawHttp.request("GET", "/v1/devices", (byte[]) null, header);
++            var output = socket.getOutputStream();
++            trace.write = System.nanoTime();
++            output.write(bytes);
++            trace.written = System.nanoTime();
++            int status = conn.read("GET").status();
++            trace.parsed = System.nanoTime();
++            trace.wireStatus = status;
++            trace.finish(trace.parsed, status, LoadTrace.OK);
++            return status;
+         } catch (IOException | RuntimeException e) {
++            trace.finish(System.nanoTime(), -1, e instanceof java.net.SocketTimeoutException
++                    ? LoadTrace.IDLE_TIMEOUT : LoadTrace.IO_ERROR);
+             return -1;
+         }
+     }
+@@ -815,6 +825,8 @@
+     private static HalfOpenSide halfOpenSide(Path binary, String baseDsn, java.util.regex.Matcher m,
+             java.net.InetSocketAddress upstream, String redisAddress, long boundMs, int loaders, long holeMs,
+             boolean readyzDuringHole, long windowMs) throws Exception {
++        LoadRun run;
++        HalfOpenSide result;
+         try (HalfOpenProxy proxy = new HalfOpenProxy(upstream)) {
+             String dsn = baseDsn.substring(0, m.start()) + "@127.0.0.1:" + proxy.port() + "/" + baseDsn.substring(m.end());
+             dsn += (dsn.contains("?") ? "&" : "?") + "pool_max_conns=4";
+@@ -825,57 +837,72 @@
+             try (ManagedProcess p = ManagedProcess.start(binary, env)) {
+                 int port = listeningPort(p.pid());
+                 String view = "Authorization: Bearer dev-viewer-token";
+-                assertThat(timedGet(port, "/v1/devices", view, 10_000)).as(side(binary) + " baseline").isEqualTo(200);
++                run = new LoadRun(side(binary), holeMs, loaders, boundMs, windowMs, port, p);
++                try (run) {
++                assertThat(run.probe("baseline", port, "/v1/devices", view, 10_000).status).as(side(binary) + " baseline").isEqualTo(200);
+                 java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+                 java.util.concurrent.atomic.AtomicBoolean inHole = new java.util.concurrent.atomic.AtomicBoolean();
+                 List<Integer> duringHole = new java.util.concurrent.CopyOnWriteArrayList<>();
+                 List<Thread> load = new ArrayList<>();
+                 for (int i = 0; i < loaders; i++) {
++                    LoadTrace trace = run.workers[i];
++                    run.mark("launch-" + i);
+                     load.add(Thread.ofVirtual().start(() -> {
+                         while (!stop.get()) {
+                             boolean hole = inHole.get();
+-                            int st = timedGet(port, "/v1/devices", view, 3000);
++                            int st = loadGet(port, view, trace);
+                             if (hole && inHole.get()) {
+                                 duringHole.add(st);
+                             }
+                         }
+                     }));
+                 }
++                run.mark("warm");
+                 Thread.sleep(2000);
++                run.mark("blackhole");
+                 proxy.blackhole();
+-                long holeStart = System.nanoTime();
++                long holeStart = run.mark("hole");
+                 inHole.set(true);
+                 int[] readyz = {0};
+-                Thread probe = readyzDuringHole ? Thread.ofVirtual().start(() -> readyz[0] = timedGet(port, "/readyz", null, 10_000))
++                Thread probe = readyzDuringHole ? Thread.ofVirtual().start(() -> readyz[0] = run.probe("in-hole", port, "/readyz", null, 10_000).status)
+                         : null;
+                 sleepUntil(holeStart, holeMs - 3200);
+-                int beforeHeal = timedGet(port, "/v1/devices", view, 3000);
++                int beforeHeal = run.probe("before-heal", port, "/v1/devices", view, 3000).status;
+                 sleepUntil(holeStart, holeMs);
+                 inHole.set(false);
++                run.mark("heal-call");
+                 proxy.heal();
+-                long healed = System.nanoTime();
++                long healed = run.mark("healed");
+                 stop.set(true);
+                 boolean ended = true;
+                 for (Thread t : load) {
+                     t.join(5000);
+                     ended &= !t.isAlive();
+                 }
++                run.mark(ended ? "joined" : "survivors");
+                 if (probe != null) {
+                     probe.join(15_000);
+                 }
++                int polls = 0;
+                 long first = -1;
+                 while (Duration.ofNanos(System.nanoTime() - healed).toMillis() < windowMs) {
+-                    int devices = timedGet(port, "/v1/devices", view, 40_000);
+-                    int ready = timedGet(port, "/readyz", null, 10_000);
++                    String poll = "recovery-" + ++polls;
++                    run.mark(poll);
++                    int devices = run.probe(poll, port, "/v1/devices", view, 40_000).status;
++                    int ready = run.probe(poll, port, "/readyz", null, 10_000).status;
+                     if (devices == 200 && ready == 200) {
+                         first = Duration.ofNanos(System.nanoTime() - healed).toMillis();
+                         break;
+                     }
+                     Thread.sleep(500);
+                 }
+-                return new HalfOpenSide(side(binary), List.copyOf(duringHole), beforeHeal, readyz[0], first, ended);
+-            }
+-        }
++                run.mark("polls-end-" + polls);
++                result = new HalfOpenSide(side(binary), List.copyOf(duringHole), beforeHeal, readyz[0], first, ended);
++                }
++            }
++        }
++        run.recordCleanup();
++        return result;
+     }
+ 
+     static void sleepUntil(long startNanos, long offsetMs) throws InterruptedException {
+@@ -955,3 +982,213 @@
+         assertThat(sides.get("go").recoveredMs()).as("go recovered after heal (ms)").isBetween(0L, 150_000L);
+     }
+ }
++
++/** Direct one-shot GET. All transport clocks are taken on the thread issuing this request. */
++final class DirectProbe {
++    private static final byte[] VIEWER_QUERY = RawHttp.request("GET", "/v1/devices", (byte[]) null,
++            "Authorization: Bearer " + new String(RawHttp.DEV_TOKENS.viewer(), StandardCharsets.UTF_8));
++    private static final byte[] READINESS = RawHttp.request("GET", "/readyz", (byte[]) null);
++    private static final String STORE_ERROR = digest("{\"error\":\"internal error\"}\n".getBytes(StandardCharsets.UTF_8));
++
++    long dial, connected, write, written, read, completed;
++    int peerPort, readTimeout, sentBytes, status = -1;
++    final RawHttp.ProbeRead response = new RawHttp.ProbeRead();
++    String request = "other", outcome = "io-error", bodyDigest = "-";
++
++    void get(int port, String path, String header, int timeoutMs) {
++        var endpoint = new java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), port);
++        byte[] bytes = header == null ? RawHttp.request("GET", path, (byte[]) null)
++                : RawHttp.request("GET", path, (byte[]) null, header);
++        try (var channel = java.nio.channels.SocketChannel.open()) {
++            Socket socket = channel.socket();
++            dial = System.nanoTime();
++            socket.connect(endpoint);
++            connected = System.nanoTime();
++            peerPort = socket.getPort();
++            RawHttp.Conn conn = new RawHttp.Conn(socket);
++            socket.setSoTimeout(timeoutMs); // Conn installed its default; read back the effective value below.
++            send(channel, java.nio.ByteBuffer.wrap(bytes));
++            readTimeout = socket.getSoTimeout();
++            read = System.nanoTime();
++            RawHttp.Response reply;
++            try {
++                reply = conn.readProbe(response);
++            } catch (java.net.SocketTimeoutException e) {
++                completed = System.nanoTime();
++                outcome = response.phase.equals("waiting") ? "read-timeout" : "incomplete-timeout";
++                return;
++            }
++            completed = System.nanoTime();
++            status = reply.status();
++            bodyDigest = digest(reply.body());
++            outcome = "response";
++        } catch (IOException | RuntimeException e) {
++            completed = System.nanoTime();
++            status = -1;
++            outcome = "io-error";
++            bodyDigest = "-";
++        }
++    }
++
++    private void send(java.nio.channels.SocketChannel channel, java.nio.ByteBuffer data) throws IOException {
++        // SocketChannel advances this buffer by the number of bytes actually written.
++        var sent = data.asReadOnlyBuffer();
++        write = System.nanoTime();
++        while (data.hasRemaining()) {
++            int position = data.position();
++            int n = channel.write(data);
++            if (n <= 0 || data.position() - position != n) {
++                throw new IOException("incomplete probe write");
++            }
++            sentBytes += n;
++        }
++        written = System.nanoTime();
++        sent.limit(sent.position() + sentBytes);
++        if (sent.equals(java.nio.ByteBuffer.wrap(VIEWER_QUERY))) {
++            request = "viewer-devices";
++        } else if (sent.equals(java.nio.ByteBuffer.wrap(READINESS))) {
++            request = "readyz";
++        }
++    }
++
++    private static String digest(byte[] body) {
++        try {
++            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(body));
++        } catch (java.security.NoSuchAlgorithmException e) {
++            throw new AssertionError(e);
++        }
++    }
++
++    boolean witnessedStoreFault() {
++        return request.equals("viewer-devices") && sentBytes == VIEWER_QUERY.length
++                && readTimeout == 3000 && written > 0 && read >= written
++                && ((outcome.equals("read-timeout") && response.phase.equals("waiting") && response.finalStatus == -1
++                        && completed - read >= Duration.ofMillis(2999).toNanos())
++                || (status == 500 && response.finalStatus == 500 && response.phase.equals("complete")
++                        && outcome.equals("response") && bodyDigest.equals(STORE_ERROR)));
++    }
++
++    String fields() {
++        return dial + "\t" + connected + "\t" + peerPort + "\t" + write + "\t" + written + "\t" + request + "\t"
++                + readTimeout + "\t" + read + "\t" + completed + "\t" + outcome + "\t" + bodyDigest
++                + "\t" + sentBytes + "\t" + response.phase + "\t" + response.finalStatus;
++    }
++}
++
++/** Each worker records on its own thread. Disk I/O starts after all workers have joined. */
++final class LoadTrace {
++    static final int OK = 0, PEER_CLOSE = 1, IO_ERROR = 2, DEADLINE = 3, STOPPED = 4, IDLE_TIMEOUT = 5;
++    private static final int WIDTH = 9, ROWS = 1024;
++    private final List<long[]> chunks = new ArrayList<>();
++    long dial, connected, write, written, parsed;
++    int wireStatus;
++    private int size;
++
++    void finish(long end, int result, int reason) {
++        int row = size % ROWS;
++        if (row == 0) {
++            chunks.add(new long[WIDTH * ROWS]);
++        }
++        long[] chunk = chunks.getLast();
++        int offset = row * WIDTH;
++        chunk[offset] = dial;
++        chunk[offset + 1] = connected;
++        chunk[offset + 2] = write;
++        chunk[offset + 3] = written;
++        chunk[offset + 4] = parsed;
++        chunk[offset + 5] = end;
++        chunk[offset + 6] = wireStatus;
++        chunk[offset + 7] = result;
++        chunk[offset + 8] = reason;
++        size++;
++        dial = connected = write = written = parsed = wireStatus = 0;
++    }
++
++    void save(java.io.BufferedWriter out, int worker) throws IOException {
++        for (int i = 0; i < size; i++) {
++            out.write(worker + "\t" + i);
++            long[] chunk = chunks.get(i / ROWS);
++            int offset = (i % ROWS) * WIDTH;
++            for (int j = 0; j < WIDTH; j++) {
++                out.write("\t" + chunk[offset + j]);
++            }
++            out.newLine();
++        }
++    }
++}
++
++/** The service, direct probes and load workers use the Linux monotonic clock also sampled by ss. */
++final class LoadRun implements AutoCloseable {
++    final Path directory;
++    final LoadTrace[] workers;
++    final List<String> markers = new ArrayList<>();
++    final List<String> probes = new ArrayList<>();
++    private final ManagedProcess process;
++
++    LoadRun(String side, long holeMs, int count, long boundMs, long windowMs, int port, ManagedProcess process)
++            throws IOException {
++        this.process = process;
++        directory = Path.of(System.getenv().getOrDefault("FLEETRELAY_LOAD_TRACE", "target/half-open"))
++                .resolve(side + "-" + count + "-" + holeMs);
++        Files.createDirectories(directory);
++        workers = new LoadTrace[count];
++        for (int i = 0; i < count; i++) {
++            workers[i] = new LoadTrace();
++        }
++        Files.writeString(directory.resolve("endpoint.tmp"), "side\tpid\tport\tworkers\tholeMs\tboundMs\twindowMs\topened\n"
++                + side + "\t" + process.pid() + "\t" + port + "\t" + count + "\t" + holeMs + "\t" + boundMs
++                + "\t" + windowMs + "\t" + System.nanoTime() + "\n");
++        Files.move(directory.resolve("endpoint.tmp"), directory.resolve("endpoint.tsv"),
++                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
++    }
++
++    /** Called only after the service has been reaped and the proxy has closed successfully. */
++    void recordCleanup() throws IOException, java.security.NoSuchAlgorithmException {
++        Files.writeString(directory.resolve("markers.tsv"), "cleanup-complete\t" + System.nanoTime() + "\n",
++                StandardOpenOption.APPEND);
++        var digest = java.security.MessageDigest.getInstance("SHA-256");
++        List<String> manifest = new ArrayList<>();
++        for (String file : List.of("endpoint.tsv", "markers.tsv", "probes.tsv", "workers.tsv")) {
++            try (var stream = new java.security.DigestInputStream(Files.newInputStream(directory.resolve(file)), digest)) {
++                stream.transferTo(OutputStream.nullOutputStream());
++            }
++            manifest.add(java.util.HexFormat.of().formatHex(digest.digest()) + "  " + file);
++        }
++        Files.write(directory.resolve("trace.sha256"), manifest);
++    }
++
++    long mark(String name) {
++        long now = System.nanoTime();
++        markers.add(name + "\t" + now);
++        return now;
++    }
++
++    DirectProbe probe(String role, int port, String path, String header, int timeoutMs) {
++        boolean alive = process.alive();
++        long begin = System.nanoTime();
++        DirectProbe direct = new DirectProbe();
++        direct.get(port, path, header, timeoutMs);
++        long end = System.nanoTime();
++        synchronized (probes) {
++            probes.add(role + "\t" + path + "\t" + begin + "\t" + end + "\t" + direct.status + "\t" + alive
++                    + "\t" + process.alive() + "\t" + direct.fields());
++        }
++        return direct;
++    }
++
++    @Override
++    public void close() throws IOException {
++        mark(process.alive() ? "teardown-alive" : "teardown-exited");
++        Files.write(directory.resolve("markers.tsv"), markers);
++        synchronized (probes) {
++            Files.write(directory.resolve("probes.tsv"), probes);
++        }
++        try (var out = Files.newBufferedWriter(directory.resolve("workers.tsv"))) {
++            out.write("worker\tordinal\tdial\tconnected\twrite\twritten\tparsed\tend\twireStatus\tresult\treason\n");
++            for (int i = 0; i < workers.length; i++) {
++                workers[i].save(out, i);
++            }
++        }
++        Files.copy(process.logFile(), directory.resolve("process.log"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
++    }
++}
+--- a/java/control-api/src/test/java/dev/fleetrelay/controlapi/RawHttp.java
++++ b/java/control-api/src/test/java/dev/fleetrelay/controlapi/RawHttp.java
+@@ -53,6 +53,43 @@
+ 
+         boolean close() {
+             return "close".equalsIgnoreCase(header("Connection"));
++        }
++    }
++
++    /** Direct GET progress survives a timeout in the status line, headers or body. */
++    static final class ProbeRead {
++        // RFC 9112 §7.1.1 extensions use RFC 9110 tokens and quoted strings.
++        // line() maps each wire octet to one ISO-8859-1 character.
++        private static final String TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]++";
++        private static final String QUOTED_TEXT = "[\\t\\x20-\\x21\\x23-\\x5b\\x5d-\\x7e\\x80-\\xff]";
++        private static final String QUOTED_PAIR = "\\\\[\\t\\x20-\\x7e\\x80-\\xff]";
++        private static final String QUOTED_STRING = "\"(?:" + QUOTED_TEXT + "|" + QUOTED_PAIR + ")*+\"";
++        private static final String EXTENSION = "[ \\t]*+;[ \\t]*+" + TOKEN
++                + "(?:[ \\t]*+=[ \\t]*+(?:" + TOKEN + "|" + QUOTED_STRING + "))?";
++        private static final java.util.regex.Pattern CHUNK_SIZE = java.util.regex.Pattern.compile(
++                "([0-9A-Fa-f]++)(?:" + EXTENSION + ")*+");
++        private static final java.util.regex.Pattern STATUS = java.util.regex.Pattern.compile(
++                "HTTP/1\\.[01] [1-5][0-9]{2} [\\t\\x20-\\x7e\\x80-\\xff]*");
++        String phase = "waiting";
++        int finalStatus = -1;
++
++        int chunkSize(String line) throws IOException {
++            var match = CHUNK_SIZE.matcher(line);
++            if (!match.matches()) {
++                throw new IOException("invalid chunk size");
++            }
++            return Integer.parseInt(match.group(1), 16);
++        }
++
++        void statusLine(String line) throws IOException {
++            if (!STATUS.matcher(line).matches()) {
++                throw new IOException("invalid HTTP status line");
++            }
++            int code = Integer.parseInt(line.substring(9, 12));
++            if (code >= 200) {
++                finalStatus = code;
++            }
++            phase = "headers";
+         }
+     }
+ 
+@@ -141,6 +178,123 @@
+             }
+         }
+ 
++        Response readProbe(ProbeRead observation) throws IOException {
++            Response response = read("GET", null, ignored -> {}, observation);
++            observation.phase = "complete";
++            return response;
++        }
++
++        private Response read(String method, IoAction onInterim, java.util.function.IntConsumer progress,
++                ProbeRead observation) throws IOException {
++            List<String> interim = new ArrayList<>();
++            while (true) {
++                String status = line(observation);
++                if (observation != null) {
++                    observation.statusLine(status);
++                }
++                List<String[]> headers = new ArrayList<>();
++                for (String l = line(); !l.isEmpty(); l = line()) {
++                    int colon = l.indexOf(':');
++                    if (progress != null && colon <= 0) {
++                        throw new IOException("missing HTTP header name");
++                    }
++                    headers.add(new String[] {l.substring(0, colon), l.substring(colon + 1).trim()});
++                }
++                int code = Integer.parseInt(status.split(" ")[1]);
++                if (code >= 100 && code < 200) {
++                    if (progress != null && code == 101) {
++                        throw new IOException("unexpected protocol switch on loader GET");
++                    }
++                    if (observation != null) {
++                        observation.phase = "interim";
++                    }
++                    interim.add(status);
++                    if (onInterim != null) {
++                        onInterim.run();
++                    }
++                    continue;
++                }
++                if (observation != null) {
++                    observation.phase = "body";
++                }
++                Response head = new Response(status, headers, new byte[0], "none", interim);
++                String te = head.header("Transfer-Encoding");
++                String cl = head.header("Content-Length");
++                if (progress != null && (head.count("Content-Length") > 1
++                        || (te != null && (cl != null || head.count("Transfer-Encoding") > 1
++                        || !te.equalsIgnoreCase("chunked"))) || (cl != null && !cl.matches("[0-9]+")))) {
++                    throw new IOException("ambiguous HTTP response framing");
++                }
++                String framing = te != null ? "chunked" : cl != null ? "length" : "none";
++                byte[] body = new byte[0];
++                if (progress != null && (code == 204 || code == 304)) {
++                    framing = "no-body";
++                } else if (!"HEAD".equals(method)) {
++                    if (te != null) {
++                        ByteArrayOutputStream b = new ByteArrayOutputStream();
++                        while (true) {
++                            String chunkLine = line();
++                            int size = observation == null ? Integer.parseInt(chunkLine.split(";")[0].trim(), 16)
++                                    : observation.chunkSize(chunkLine);
++                            if (size == 0) {
++                                while (!line().isEmpty()) {
++                                    // trailers
++                                }
++                                break;
++                            }
++                            if (size < 0) {
++                                throw new IOException("invalid chunk size");
++                            }
++                            b.write(exact(size, progress));
++                            byte[] delimiter = exact(2, null);
++                            if (progress != null && (delimiter[0] != '\r' || delimiter[1] != '\n')) {
++                                throw new IOException("missing chunk delimiter");
++                            }
++                        }
++                        body = b.toByteArray();
++                    } else if (cl != null) {
++                        body = exact(Integer.parseInt(cl), progress);
++                    } else if (progress != null) {
++                        body = in.readAllBytes(); // A close-delimited reply can only complete at EOF.
++                    }
++                }
++                return new Response(status, headers, body, framing, interim);
++            }
++        }
++
++        private String line(ProbeRead statusLine) throws IOException {
++            buf.reset();
++            int prev = -1;
++            while (true) {
++                int b = nextByte();
++                if (statusLine != null) {
++                    statusLine.phase = "status-line";
++                }
++                if (prev == '\r' && b == '\n') {
++                    byte[] bytes = buf.toByteArray();
++                    return new String(bytes, 0, bytes.length - 1, StandardCharsets.ISO_8859_1);
++                }
++                buf.write(b);
++                prev = b;
++            }
++        }
++
++        private byte[] exact(int n, java.util.function.IntConsumer progress) throws IOException {
++            byte[] out = new byte[n];
++            int off = 0;
++            while (off < n) {
++                int r = in.read(out, off, n - off);
++                if (r < 0) {
++                    throw new IOException("closed after " + off + " of " + n + " bytes");
++                }
++                off += r;
++                if (progress != null) {
++                    progress.accept(r);
++                }
++            }
++            return out;
++        }
++
+         /** Waits up to {@code millis} for the server to send something. */
+         boolean readable(long millis) throws IOException {
+             long deadline = System.nanoTime() + millis * 1_000_000L;
