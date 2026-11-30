@@ -1,0 +1,190 @@
+// Enumerate Go test declarations and the literal or table-driven t.Run names used in FleetRelay.
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+func testParam(fn *ast.FuncDecl) (*ast.Field, bool) {
+	name := fn.Name.Name
+	tail, ok := strings.CutPrefix(name, "Test")
+	first, _ := utf8.DecodeRuneInString(tail)
+	if !ok || unicode.IsLower(first) || fn.Recv != nil || fn.Type.Results.NumFields() != 0 || fn.Type.Params.NumFields() != 1 {
+		return nil, false
+	}
+	field := fn.Type.Params.List[0]
+	ptr, ok := field.Type.(*ast.StarExpr)
+	if !ok {
+		return nil, false
+	}
+	switch t := ptr.X.(type) {
+	case *ast.Ident:
+		return field, t.Name == "T"
+	case *ast.SelectorExpr:
+		return field, t.Sel.Name == "T"
+	}
+	return nil, false
+}
+
+func literal(e ast.Expr) (string, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	return s, err == nil
+}
+
+// Resolve the name forms used by the reference tests. An unfamiliar form must
+// fail discovery rather than silently reducing the mapping denominator.
+func runNames(body *ast.BlockStmt, expr ast.Expr) ([]string, bool) {
+	if s, ok := literal(expr); ok {
+		return []string{s}, true
+	}
+	name, ok := expr.(*ast.Ident)
+	if !ok || name.Obj == nil {
+		return nil, false
+	}
+	var values []ast.Expr
+	matches := func(expr ast.Expr) bool {
+		id, ok := expr.(*ast.Ident)
+		return ok && id.Obj == name.Obj
+	}
+	// A const or var declaration (including one at file scope).
+	if decl, ok := name.Obj.Decl.(*ast.ValueSpec); ok {
+		if len(decl.Names) != len(decl.Values) {
+			return nil, false
+		}
+		for i, id := range decl.Names {
+			if matches(id) {
+				values = append(values, decl.Values[i])
+			}
+		}
+	}
+	for node := range ast.Preorder(body) {
+		switch stmt := node.(type) {
+		case *ast.AssignStmt:
+			for i, lhs := range stmt.Lhs {
+				if matches(lhs) {
+					if len(stmt.Lhs) != len(stmt.Rhs) || (stmt.Tok != token.DEFINE && stmt.Tok != token.ASSIGN) {
+						return nil, false
+					}
+					values = append(values, stmt.Rhs[i])
+				}
+			}
+		case *ast.RangeStmt:
+			if matches(stmt.Value) {
+				table, ok := stmt.X.(*ast.CompositeLit)
+				if !ok {
+					return nil, false
+				}
+				values = append(values, table.Elts...)
+			}
+		}
+	}
+	var names []string
+	for _, value := range values {
+		s, ok := literal(value)
+		if !ok {
+			return nil, false
+		}
+		names = append(names, s)
+	}
+	return names, len(names) > 0
+}
+
+func subtests(files *token.FileSet, body *ast.BlockStmt, param *ast.Ident, parent, path string) error {
+	for node := range ast.Preorder(body) {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			continue
+		}
+		method, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || method.Sel.Name != "Run" {
+			continue
+		}
+		receiver, ok := method.X.(*ast.Ident)
+		if !ok || receiver.Obj != param.Obj {
+			continue
+		}
+		names, ok := runNames(body, call.Args[0])
+		if !ok {
+			return fmt.Errorf("%s: unresolved t.Run name in %s", files.Position(call.Args[0].Pos()), parent)
+		}
+		for _, name := range names {
+			full := parent + "/" + name
+			fmt.Printf("%s\t%s\n", path, full)
+			if callback, ok := call.Args[1].(*ast.FuncLit); ok && callback.Type.Params.NumFields() == 1 {
+				if fields := callback.Type.Params.List[0].Names; len(fields) == 1 {
+					if err := subtests(files, callback.Body, fields[0], full, path); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func main() {
+	root := os.Args[1]
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			switch rel {
+			case ".":
+				return nil
+			case "build", "java", "web", "target":
+				return filepath.SkipDir
+			}
+			if name[0] == '.' || name[0] == '_' || name == "testdata" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, "_test.go") || name[0] == '.' || name[0] == '_' {
+			return nil
+		}
+		files := token.NewFileSet()
+		f, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if field, ok := testParam(fn); ok {
+				fmt.Printf("%s\t%s\n", rel, fn.Name.Name)
+				if len(field.Names) == 1 {
+					if err := subtests(files, fn.Body, field.Names[0], fn.Name.Name, rel); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

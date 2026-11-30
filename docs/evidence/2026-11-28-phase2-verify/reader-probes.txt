@@ -1,0 +1,13 @@
+GoJson reader probes on the P2-10 base. The first six lines use record Payload(List<String> list, Map<String,String> map, int number). The journal probes show binding before journal validation.
+mapper {"list":[["a"]]} -> MismatchedInputException
+mapper {"list":[null],"map":{"x":null},"number":" "} -> {"list":[null],"map":{"x":null},"number":0}
+REST {"list":[["a"]]} -> {"list":["a"],"map":null,"number":0}
+REST {"list":[null],"map":{"x":null},"number":" "} -> {"list":[null],"map":{"x":null},"number":0}
+strict {"list":[["a"]]} -> MismatchedInputException
+strict {"list":[null],"map":{"x":null},"number":" "} -> {"list":[null],"map":{"x":null},"number":0}
+readStringList [null] -> [null]
+ListDevices Device constructor with decoded [null] -> NullPointerException
+mapper Command {"device_sequence":" "} -> {"command_id":"","idempotency_key":"","operator_id":"","device_id":"","device_sequence":0,"lease_id":"","lease_epoch":0,"command_type":"","payload":null,"delivery_policy":"","expires_at":"0001-01-01T00:00:00Z","status":"","created_at":"0001-01-01T00:00:00Z","updated_at":"0001-01-01T00:00:00Z"}
+mapper GatewayPresence {"generation":" "} -> {"gateway_id":"","gateway_instance":"","session_id":"","generation":0}
+strict JournalFile {"last_sequence":" "} -> MismatchedInputException
+strict JournalFile {"version":" "} -> {"version":0,"device_id":"","last_sequence":0,"lease_epoch":0,"simulated_effects":0,"executed":null}

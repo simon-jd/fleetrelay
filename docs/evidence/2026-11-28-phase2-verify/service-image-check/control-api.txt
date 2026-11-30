@@ -1,0 +1,41 @@
+PASS user: Config.User='fleetrelay'
+PASS readyz: http://127.0.0.1:33495/readyz
+PASS healthcheck-command: wget exit 0
+PASS metrics: 83 bytes vs metrics-control-api.txt
+PASS read-only: ReadonlyRootfs=true Tmpfs={"/tmp":""}
+PASS tmp-only: touch /tmp=0 /=1 /app=1
+PASS runtime-user: id -un='fleetrelay'
+PASS epoll: executable mapping of /app/native/libnetty_transport_native_epoll_x86_64.so
+PASS native-library: libnetty_transport_native_epoll_x86_64.so
+PASS runtime-user: id -u=100 id -un=fleetrelay
+---- epoll mappings (/proc/<pid>/maps)
+/proc/7/maps:742e803f3000-742e803f8000 r--p 00000000 00:b0 4995211                    /app/native/libnetty_transport_native_epoll_x86_64.so
+/proc/7/maps:742e803f8000-742e80402000 r-xp 00005000 00:b0 4995211                    /app/native/libnetty_transport_native_epoll_x86_64.so
+/proc/7/maps:742e80402000-742e80406000 r--p 0000f000 00:b0 4995211                    /app/native/libnetty_transport_native_epoll_x86_64.so
+/proc/7/maps:742e80406000-742e80407000 ---p 00013000 00:b0 4995211                    /app/native/libnetty_transport_native_epoll_x86_64.so
+/proc/7/maps:742e80407000-742e80409000 r--p 00013000 00:b0 4995211                    /app/native/libnetty_transport_native_epoll_x86_64.so
+---- NativeLibraryLoader log lines
+(empty)
+---- id
+uid=100(fleetrelay) gid=101(fleetrelay) groups=101(fleetrelay)
+---- ls -l /app/native
+total 108
+-rwxr-xr-x 1 root root 106704 Nov 26 07:12 libnetty_transport_native_epoll_x86_64.so
+---- timerfd descriptors (native epoll uses timerfd, NIO does not)
+2
+PASS user: Config.User='fleetrelay'
+---- Config.Env
+PATH=/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+JAVA_HOME=/opt/java/openjdk
+LANG=en_US.UTF-8
+LANGUAGE=en_US:en
+LC_ALL=en_US.UTF-8
+JAVA_VERSION=jdk-25.0.5.1+2
+JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp
+PASS no-baked-gc: JAVA_TOOL_OPTIONS selects no collector
+---- Config.Entrypoint
+["java","--enable-native-access=ALL-UNNAMED","-Djava.library.path=/app/native","-jar","/app/app.jar"]
+PASS library-path: ["java","--enable-native-access=ALL-UNNAMED","-Djava.library.path=/app/native","-jar","/app/app.jar"]
+PASS gc: exit 0, selected ['UseSerialGC']
+PASS variant-gc: JDK_JAVA_OPTIONS=-XX:+UseG1GC: exit 0, selected ['UseG1GC']
+service-image-check: pass

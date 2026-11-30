@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Check race binaries and byte-wise log handling in a private Maven build."""
+import ctypes
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from xml.etree import ElementTree
+
+root = Path(__file__).resolve().parents[2]
+report = "RealServicesDeliverCommandToSimulatorIT"
+artifacts = root / "build/race-control"
+artifacts.mkdir(parents=True, exist_ok=True)
+services = ("control-api", "stream-gateway", "dispatcher", "device-sim")
+
+
+# ManagedProcess services start new sessions. Adopt orphaned descendants so
+# cancelling Maven also reaches those services and any compiler workers.
+PR_SET_CHILD_SUBREAPER = 36
+if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+    raise OSError(ctypes.get_errno(), "could not become a child subreaper")
+
+cancelled = None
+
+
+def cancel(signum, frame):
+    global cancelled
+    cancelled = signum
+
+
+def check_cancelled():
+    if cancelled is not None:
+        raise SystemExit(128 + cancelled)
+
+
+def stop_children():
+    deadline = time.monotonic() + 4
+    signalled = set()
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if pid:
+            signalled.discard(pid)
+            continue
+        # These PIDs belong to this single-threaded parent until it reaps them.
+        for pid in map(int, Path("/proc/thread-self/children").read_text().split()):
+            if time.monotonic() >= deadline:
+                os.kill(pid, signal.SIGKILL)
+            elif pid not in signalled:
+                os.kill(pid, signal.SIGTERM)
+                signalled.add(pid)
+        time.sleep(0.05)
+
+
+def run(args, *, check=False, **kwargs):
+    check_cancelled()
+    child = subprocess.Popen(args, **kwargs)
+    try:
+        while child.poll() is None:
+            check_cancelled()
+            try:
+                child.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        stop_children()
+        child.wait()
+    check_cancelled()
+    if check and child.returncode != 0:
+        raise subprocess.CalledProcessError(child.returncode, args)
+    return child.returncode
+
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, cancel)
+
+
+def check(tree, output, label, binaries, message=None):
+    target = tree / "java/fleetrelay-it/target"
+    env = dict(os.environ, FLEETRELAY_GO_BIN_DIR=str(binaries), FLEETRELAY_REQUIRE_INTEGRATION="1")
+    log = output / (label + ".log")
+    xml = target / "failsafe-reports" / ("TEST-dev.fleetrelay.it." + report + ".xml")
+    evidence = {name: target / "it-evidence" / f"{report}-{name}.tsv" for name in ("java", "go")}
+    for prior in (xml, *evidence.values()):
+        prior.unlink(missing_ok=True)
+    args = ["java/scripts/mvn", "-B", "-pl", "fleetrelay-it", "-am", "verify", "-Dtest=none",
+            "-Dsurefire.failIfNoSpecifiedTests=false", "-Dit.test=" + report, "-Dfailsafe.failIfNoSpecifiedTests=false"]
+    with log.open("w") as out:
+        code = run(args, cwd=tree, env=env, stdout=out, stderr=subprocess.STDOUT)
+    expected_exit = 0 if message is None else 1
+    if code != expected_exit or not xml.is_file():
+        raise SystemExit(f"{label}: Failsafe exit {code}, expected {expected_exit}; see {log}")
+    cases = ElementTree.parse(xml).findall("testcase")
+    errors = [event.get("message") for case in cases for event in case if event.tag in ("failure", "error", "skipped")]
+    if len(cases) != 2 or errors != ([] if message is None else [message]):
+        raise SystemExit(f"{label}: unexpected test outcomes {errors}; see {log}")
+    for name, path in evidence.items():
+        lines = path.read_text().splitlines()
+        passed = str(name == "java" or message is None).lower()
+        if f"set\t{name}" not in lines or f"passed\t{passed}" not in lines:
+            raise SystemExit(f"{label}: unexpected {name} execution evidence; see {log}")
+        if name == "go" and label != "plain":
+            for svc in services:
+                if f"race.{svc}\ttrue" not in lines or not any(x.startswith(f"exit.{svc}\t") for x in lines):
+                    raise SystemExit(f"{label}: incomplete execution evidence for {svc}")
+            if not any(x.startswith("result\t") and "SUCCEEDED" in x for x in lines):
+                raise SystemExit(f"{label}: missing command completion")
+        shutil.copyfile(path, output / f"{label}-{name}.tsv")
+    print(f"{label}: Failsafe exit {code}; {message or 'both service sets passed'}", flush=True)
+
+
+output = Path(tempfile.mkdtemp(prefix="run-", dir=artifacts))
+print(f"Logs: {output}", flush=True)
+with tempfile.TemporaryDirectory(prefix="work-", dir=output) as tmp:
+    work = Path(tmp)
+    tree = work / "tree"
+    shutil.copytree(root / "java", tree / "java", ignore=shutil.ignore_patterns("target", "build"))
+    for name in ("api", "migrations"):
+        shutil.copytree(root / name, tree / name)
+    for name in ("go.mod", "tests/integration/compose.yml"):
+        dest = tree / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / name, dest)
+    real = work / "real"
+    real.mkdir()
+    run(["go", "build", "-race", "-o", str(real) + "/", "./cmd/..."], cwd=root, check=True)
+    override = work / "override"
+    override.mkdir()
+    for service in services:
+        if service != "control-api":
+            (override / service).symlink_to(real / service)
+    run(["go", "build", "-race=false", "-o", override / "control-api", "./cmd/control-api"],
+        cwd=root, check=True)
+    check(tree, output, "plain", override, f"{override}/control-api requires a Go executable built with -race")
+    (override / "control-api").unlink()
+    (override / "control-api").symlink_to(real / "control-api")
+
+    # Instrumented launchers pass the same metadata check as the services. Each execs the original process.
+    src = work / "launcher.go"
+    src.write_text('''package main
+import ("fmt"; "os"; "path/filepath"; "syscall")
+func main() {
+    dir, err := os.Executable()
+    if err != nil { panic(err) }
+    name := filepath.Base(dir)
+    if name == "dispatcher" { fmt.Fprintln(os.Stderr, "WARNING: DATA RACE (negative control)") }
+    if name == "stream-gateway" || name == "dispatcher" { os.Stderr.Write([]byte{0xff, 0xfe, 0x0a}) }
+    bin := filepath.Join(filepath.Dir(dir), "..", "real", name)
+    if err := syscall.Exec(bin, os.Args, os.Environ()); err != nil { panic(err) }
+}
+''')
+    for service in ("stream-gateway", "dispatcher"):
+        (override / service).unlink()
+        run(["go", "build", "-race", "-o", override / service, src], cwd=root, check=True)
+        if service == "stream-gateway":
+            check(tree, output, "invalid-log", override)
+    check(tree, output, "race-log", override, "race detector reported a race in dispatcher")
+
+check_cancelled()

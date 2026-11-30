@@ -1,0 +1,104 @@
+Every java/scripts/mvn -B clean verify run of the round-1 tree, in order. Same sources in every run.
+
+mvn-clean-verify.flake1.log: BUILD FAILURE | Finished at: 2026-11-29T04:06:30-08:00
+  failed: dev.fleetrelay.dispatcher.RedisDialIT.cancelledAndTimedOutDialsLeaveIdle, dev.fleetrelay.dispatcher.RedisDialIT.closeAndPingReturnWhileDialIsStuck, dev.fleetrelay.dispatcher.RedisDialIT.stuckXaddFailsInsideTheCommandTimeout, dev.fleetrelay.dispatcher.RedisDialIT.wrongTypeKeepsTheConnection
+  docker: failed to bind host port 0.0.0.0:43735/tcp: address already in use (Testcontainers ryuk, first container of the dispatcher Failsafe JVM)
+mvn-clean-verify.flake2.log: BUILD FAILURE | Finished at: 2026-11-29T04:12:22-08:00
+  failed: dev.fleetrelay.dispatcher.RedisDialIT.cancelledAndTimedOutDialsLeaveIdle, dev.fleetrelay.dispatcher.RedisDialIT.closeAndPingReturnWhileDialIsStuck, dev.fleetrelay.dispatcher.RedisDialIT.stuckXaddFailsInsideTheCommandTimeout, dev.fleetrelay.dispatcher.RedisDialIT.wrongTypeKeepsTheConnection
+  docker: failed to bind host port 0.0.0.0:43753/tcp: address already in use (Testcontainers ryuk, first container of the dispatcher Failsafe JVM)
+mvn-clean-verify.flake3.log: BUILD FAILURE | Finished at: 2026-11-29T04:22:43-08:00
+  failed: dev.fleetrelay.dispatcher.DispatcherProcessIT.frozenScrapeFailsInsideTwoSeconds, dev.fleetrelay.dispatcher.DispatcherProcessIT.healthReadyAndMetricsMatchTheContract, dev.fleetrelay.dispatcher.DispatcherProcessIT.leadershipLossExits0, dev.fleetrelay.dispatcher.DispatcherProcessIT.sigtermExits0
+  docker: failed to bind host port 0.0.0.0:43773/tcp: address already in use; failed to bind host port 0.0.0.0:43783/tcp: address already in use; failed to bind host port 0.0.0.0:43793/tcp: address already in use; failed to bind host port 0.0.0.0:43803/tcp: address already in use (the four frj-wp2-pg endpoints of DispatcherProcessIT; Ryuk had already started)
+mvn-clean-verify.retry1-flake.log: BUILD FAILURE | Finished at: 2026-11-29T04:29:25-08:00
+  failed: dev.fleetrelay.dispatcher.RedisDialIT.cancelledAndTimedOutDialsLeaveIdle, dev.fleetrelay.dispatcher.RedisDialIT.closeAndPingReturnWhileDialIsStuck, dev.fleetrelay.dispatcher.RedisDialIT.stuckXaddFailsInsideTheCommandTimeout, dev.fleetrelay.dispatcher.RedisDialIT.wrongTypeKeepsTheConnection
+  docker: failed to bind host port 0.0.0.0:43825/tcp: address already in use (Testcontainers ryuk, first container of the dispatcher Failsafe JVM)
+mvn-clean-verify.retry2-redisreconnect.log: BUILD FAILURE | Finished at: 2026-11-29T04:37:18-08:00
+  failed: dev.fleetrelay.dispatcher.RedisReconnectIT.autoReconnectWithoutClosingTheOldConnectionExceedsOne
+mvn-clean-verify.log: BUILD SUCCESS | Finished at: 2026-11-29T04:49:26-08:00
+
+TIME_WAIT sockets on the host during the third run (ss -Htan state time-wait, sampled every 2 s), peak per reactor module:
+  (start)	388
+  fleetrelay-core	390
+  fleetrelay-contract	17
+  fleetrelay-runtime	600
+  fleetrelay-test-support	609
+  fleetrelay-store	1303
+  control-api	38486
+  dispatcher	38537
+  at the dispatcher start: 38488 total, 2834 with a local port in 43000-44999 (Docker had picked 43773)
+
+The sample peaked at 38,537 TIME_WAIT sockets on a host with a 28,232-port ephemeral range. The bind errors
+coincided with that load; the samples do not identify the holder of each failed port.
+Attempts 1, 2 and 4 failed during dispatcher Ryuk startup. Attempt 3 failed during four PostgreSQL container
+starts after Ryuk started. This is a separate fixture failure, outside the Ryuk-only retry rule.
+RedisReconnectIT (3 cases per attempt): skipped all 3 in attempts 1, 2 and 4; passed all 3 in attempts 3 and 6;
+failed autoReconnectWithoutClosingTheOldConnectionExceedsOne in attempt 5 (5 s observation window).
+
+Raw excerpts from attempt 3:
+Container testcontainers/ryuk:0.14.0 started in PT0.466608477S
+endpoint frj-wp2-pg-c38a8210 (edfbdc39193b6450e55d9ef48c8c4343ba3a470ed8868f2e3adeabf503210772): failed to bind host port 0.0.0.0:43773/tcp: address already in use
+endpoint frj-wp2-pg-68d260d8 (74790f4538e9b42a32fd7d8c5a407e23c39a1e42fa4ba0d9e4b9f6138c7112cc): failed to bind host port 0.0.0.0:43783/tcp: address already in use
+endpoint frj-wp2-pg-4a09b0af (6576db2ad77354c9d19b49207cf857bfb0de94086440a4bb6a05ca3035fce5fb): failed to bind host port 0.0.0.0:43793/tcp: address already in use
+endpoint frj-wp2-pg-935c8513 (183d2b1741ad4a9b002a6b752b618c5b1528fa9a6971a086be31403c3f17757e): failed to bind host port 0.0.0.0:43803/tcp: address already in use
+
+Second repair, acceptance attempt 1: java/scripts/mvn -B clean verify, FLEETRELAY_REQUIRE_INTEGRATION=1
+The dispatcher Failsafe JVM could not start Ryuk. RedisDialIT reported four container setup errors; 24 other
+dispatcher cases reported that a required datastore was unavailable after the same failed Docker initialization.
+The reactor stopped before packaging device-sim. Both matrix combinations that needed the Java device-sim
+then failed with "java-bin: boot jar not found". Their results cannot establish runtime behavior for this attempt.
+com.github.dockerjava.api.exception.InternalServerErrorException: Status 500: {"message":"failed to set up container networking: driver failed programming external connectivity on endpoint testcontainers-ryuk-df7623bb-737e-451d-a953-5d0264022565 (226c6f627ed1d60183530a4209f5445801c6300e943f2bb812efdbfaf5523be8): failed to bind host port 0.0.0.0:43999/tcp: address already in use"}
+[ERROR]   RedisDialIT.cancelledAndTimedOutDialsLeaveIdle » ContainerLaunch Container startup failed for image testcontainers/ryuk:0.14.0
+[INFO] Finished at: 2026-11-29T09:34:54-08:00
+
+Second repair, acceptance attempt 2: same settings, full rerun, exit 0.
+[INFO] BUILD SUCCESS
+[INFO] Total time:  11:54 min
+[INFO] Finished at: 2026-11-29T09:49:25-08:00
+112 classes, 964 tests, 0 failures, 0 errors, 0 skipped.
+All six matrix combinations and all four image checks passed after this build.
+
+Third repair, acceptance accept-r3: same settings, exit 0.
+[INFO] BUILD SUCCESS
+[INFO] Total time: 11:58 min
+[INFO] Finished at: 2026-11-29T10:32:27-08:00
+112 classes, 970 tests, 0 failures, 0 errors, 0 skipped.
+
+Final repair, first attempt (accept-r4). Two of fourteen commands failed.
+Dispatcher Failsafe could not initialize Ryuk. Four RedisDialIT errors and 24 fixture-dependent
+failures stopped the reactor. Later modules did not run in this build.
+endpoint testcontainers-ryuk-dc762b85-be03-4c3c-99ee-7982665c6646 (28fcdedd1211ae0f0cb041be896985a2c955db74af673cb8043fd7827ef29e18): failed to bind host port 0.0.0.0:44263/tcp: address already in use
+The all-Go matrix also failed during PostgreSQL setup, before any service test ran.
+endpoint frj-p2-10-go-pg (2188cebb49c3f26776a2700a67fc2cc87b2a11df86f04a155a08044b6f980c4d): failed to bind host port 127.0.0.1:33718/tcp: address already in use
+All-Go result: exit_code=2, started=false, go_exit=null.
+A separate rerun of the identical matrix command after fixture cleanup completed:
+--- PASS: TestRealServicesDeliverCommandToSimulator (0.68s)
+All-Go rerun: exit_code=0, started=true, go_exit=0.
+
+Final repair, accept-r4-retry1: clean verify stopped in dispatcher (2026-11-29T11:15:06-08:00).
+The only failed bind was ('testcontainers-ryuk-f35d6c65-885d-493a-ada9-3e4ac5d3b026', '0.0.0.0:44282/tcp'). Four RedisDialIT errors and 24 datastore fixture failures.
+Separate pre-start matrix setup error for all. endpoint frj-p2-10-all-redis (2e38575d5b7f4ab61a642f82e33e9a3cea397dd86c4677fbd914c60604d32769): failed to bind host port 127.0.0.1:33755/tcp: address already in use
+The standalone rerun of the identical command passed. --- PASS: TestRealServicesDeliverCommandToSimulator (7.32s)
+
+Final repair, accept-r4-retry2: clean verify stopped in dispatcher (2026-11-29T11:22:14-08:00).
+The only failed bind was ('testcontainers-ryuk-adcd7711-ed11-4fe3-ac41-3048a21cf4d1', '0.0.0.0:44300/tcp'). Four RedisDialIT errors and 24 datastore fixture failures.
+Separate pre-start matrix setup error for none. endpoint frj-p2-10-go-pg (6d4745b5f4d36276a64f36989ba9aacd1881d6f7ce3384986e8ce99b7f1a2c79): failed to bind host port 127.0.0.1:33780/tcp: address already in use
+The standalone rerun of the identical command passed. --- PASS: TestRealServicesDeliverCommandToSimulator (0.68s)
+Separate pre-start matrix setup error for all. endpoint frj-p2-10-all-pg (5db8241b235e55db84c17f0b82d3886bc3e79af791f268a2b4e199863c2d5aad): failed to bind host port 127.0.0.1:33790/tcp: address already in use
+The standalone rerun of the identical command passed. --- PASS: TestRealServicesDeliverCommandToSimulator (8.06s)
+
+Final repair, accept-r4-retry3, last permitted retry. Thirteen of fourteen commands passed.
+The dispatcher Ryuk started. The only Maven failure was
+RedisReconnectIT.autoReconnectWithoutClosingTheOldConnectionExceedsOne:95 (expected true, was false).
+The Redis negative control did not observe a second dispatcher connection in the five-second window.
+[ERROR] Tests run: 35, Failures: 1, Errors: 0, Skipped: 0 (dispatcher integration tests)
+The Maven class summaries cover 71 classes and 405 tests in this reactor attempt, one failure.
+The other modules were not built after dispatcher. Existing downstream XML and JARs cannot
+establish a passing reactor run. All six matrix commands and all four candidate image checks passed.
+System-wide TIME_WAIT samples at five-second intervals: peak 54265 at 2026-11-29T19:26:56+00:00
+during ControlApiProcessIT; 38137 at 2026-11-29T19:29:18+00:00 during DispatcherProcessIT.
+
+Final repair, acceptance accept-r4-integrated: same settings, exit 0.
+[INFO] BUILD SUCCESS
+[INFO] Total time: 14:08 min
+[INFO] Finished at: 2026-11-30T10:25:16-08:00
+112 classes, 980 tests, 0 failures, 0 errors, 0 skipped (verify-summary.txt).

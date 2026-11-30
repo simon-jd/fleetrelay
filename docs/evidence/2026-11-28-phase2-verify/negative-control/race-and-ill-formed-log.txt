@@ -1,0 +1,108 @@
+Command: java/fleetrelay-it/check-race-control
+Each case runs java/scripts/mvn -B -pl fleetrelay-it -am verify -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=RealServicesDeliverCommandToSimulatorIT -Dfailsafe.failIfNoSpecifiedTests=false in a private copy of the Maven reactor with FLEETRELAY_REQUIRE_INTEGRATION=1 and FLEETRELAY_GO_BIN_DIR pointing to the case binaries.
+Fixtures: PostgreSQL 17.6, Redis 8.2; dynamically allocated host ports.
+
+plain: Failsafe exit 1; ~/Desktop/fleetrelay-wt/hybrid-P2-10/build/race-control/run-qc87ulzx/work-7ex_efk2/override/control-api requires a Go executable built with -race
+[ERROR] Tests run: 2, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 10.45 s <<< FAILURE! -- in dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT
+set	java
+result	REST -> PostgreSQL intent -> Redis Stream -> Gateway -> gRPC simulator -> ACK: SUCCEEDED; duplicate same command; attempts=1 intents=1
+command_id	8628d46c-20e2-488d-ac62-6e1c19dd2e25
+expires_at_sent	2026-11-29T11:01:48.224103066-08:00
+gateway_id	smoke-7e0ef999-82e4-4495-ab8b-7148a0d387e2
+device_id	smoke-c6e44749-cd45-482e-b62c-e3ae852e72b9
+exit.device-sim	0
+exit.dispatcher	0
+exit.stream-gateway	0
+exit.control-api	143
+passed	true
+set	go
+passed	false
+
+invalid-log: Failsafe exit 0; both service sets passed
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 14.16 s -- in dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT
+set	java
+result	REST -> PostgreSQL intent -> Redis Stream -> Gateway -> gRPC simulator -> ACK: SUCCEEDED; duplicate same command; attempts=1 intents=1
+command_id	4af36cb8-9cfa-4bce-b9e4-528068b40f21
+expires_at_sent	2026-11-29T11:02:05.655037854-08:00
+gateway_id	smoke-4c5bb046-62f6-4318-bea8-bcad9d53c319
+device_id	smoke-7f2b86bc-4c2a-4488-8788-59739f5cf812
+exit.device-sim	0
+exit.dispatcher	0
+exit.stream-gateway	0
+exit.control-api	143
+passed	true
+set	go
+race.control-api	true
+race.stream-gateway	true
+race.dispatcher	true
+race.device-sim	true
+result	REST -> PostgreSQL intent -> Redis Stream -> Gateway -> gRPC simulator -> ACK: SUCCEEDED; duplicate same command; attempts=1 intents=1
+command_id	e0ca7763-1da3-44a4-8a47-8670ddb97f9c
+expires_at_sent	2026-11-29T11:02:08.130045946-08:00
+gateway_id	smoke-4a8f3158-f907-403b-95b5-78ea0a4577cc
+device_id	smoke-dcbf8794-650d-4ecd-ae79-e556799c2adf
+exit.device-sim	0
+exit.dispatcher	0
+exit.stream-gateway	0
+exit.control-api	143
+passed	true
+
+race-log: Failsafe exit 1; race detector reported a race in dispatcher
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 15.08 s <<< FAILURE! -- in dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT
+set	java
+result	REST -> PostgreSQL intent -> Redis Stream -> Gateway -> gRPC simulator -> ACK: SUCCEEDED; duplicate same command; attempts=1 intents=1
+command_id	9a1b46b3-0442-4b35-85a6-7f952fb3395d
+expires_at_sent	2026-11-29T11:02:28.43739894-08:00
+gateway_id	smoke-3ec57d1b-7667-4be7-be7f-f746afc06f46
+device_id	smoke-c9e1210a-2822-450a-a9fe-e299a9940bee
+exit.device-sim	0
+exit.dispatcher	0
+exit.stream-gateway	0
+exit.control-api	143
+passed	true
+set	go
+race.control-api	true
+race.stream-gateway	true
+race.dispatcher	true
+race.device-sim	true
+result	REST -> PostgreSQL intent -> Redis Stream -> Gateway -> gRPC simulator -> ACK: SUCCEEDED; duplicate same command; attempts=1 intents=1
+command_id	ae951389-5171-4554-a083-01a380abbfc6
+expires_at_sent	2026-11-29T11:02:30.833030695-08:00
+gateway_id	smoke-059e3e57-cba1-41e0-ae70-f550c6ac56e1
+device_id	smoke-50a8762d-20dc-40b1-9ebc-e8f5a57642ea
+exit.device-sim	0
+exit.dispatcher	0
+exit.stream-gateway	0
+exit.control-api	143
+passed	false
+
+114 original reports and evidence files unchanged
+Mutation: replace the log display’s UTF-8 replacement decoding with strict Files.readString. The invalid-log case must reject the resulting gateway cleanup failure.
+invalid-log: Failsafe exit 1, expected 0
+java.lang.AssertionError: cannot read the stream-gateway log: java.nio.charset.MalformedInputException: Input length = 1
+check-race-control exit 1 (expected for this mutation)
+
+Mutation: skip a whole service log when any byte cannot be decoded as UTF-8.
+The gateway with invalid bytes passes. The dispatcher writes both invalid bytes and the race marker.
+race-log: Failsafe exit 0, expected 1
+check-race-control exit 1 (expected for this mutation)
+
+SIGTERM sent to the entry PID while the Java control-api was running under Failsafe.
+entry exit 143 elapsed 0.865 s
+all observed PIDs gone; no orphans adopted by test; no work-*; saved log stable: 74259 bytes
+
+Integrated repeat on 2026-11-30, base 36b0ac854d74031803fc882df9183a0f5b15df9a.
+Command and fixtures as above. Source overlay: tested-sources.sha256.
+plain: Failsafe exit 1; ~/Desktop/fleetrelay-wt/hybrid-P2-10/build/race-control/run-mwbskqnx/work-tx4y5o9x/override/control-api requires a Go executable built with -race
+[ERROR] Tests run: 2, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 10.45 s <<< FAILURE! -- in dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT
+java: passed=true
+go: passed=false
+invalid-log: Failsafe exit 0; both service sets passed
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 14.06 s -- in dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT
+java: passed=true
+go: passed=true
+race-log: Failsafe exit 1; race detector reported a race in dispatcher
+[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 13.78 s <<< FAILURE! -- in dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT
+java: passed=true
+go: passed=false
+114 full-build reports and execution records retained their SHA-256 digests.

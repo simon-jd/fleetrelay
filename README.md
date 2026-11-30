@@ -156,6 +156,26 @@ docs/                   runbook, design notes and generated evidence
 
 The [documentation index](docs/README.md) distinguishes target specifications from currently verified behavior.
 
+## Java implementation and harness
+
+`java/` holds a Java 25 / Spring Boot 4 port of the four services ([ADR-020](docs/adr/020-java-port.md)). The Go services stay the reference: the Java services keep the REST, WebSocket, gRPC, Redis, metric and environment-variable contracts, except for the deliberate deviations recorded in [contract inventory §16](docs/java-port/contract-inventory.md). Every Go test function has a Java counterpart ([test mapping](docs/java-port/test-mapping.md)). The phase-2 run of the commands below is recorded in [docs/evidence/2026-11-28-phase2-verify](docs/evidence/2026-11-28-phase2-verify/README.md).
+
+Run from the repository root. The harness needs Docker, Go, Python 3 and a JDK 25; `java/scripts/mvn` selects a JDK 25 even when `JAVA_HOME` is older.
+
+```bash
+java/scripts/mvn -B clean verify     # unit tests, Docker integration tests, and the four service boot jars
+java/scripts/require-tests fleetrelay-it RealServicesDeliverCommandToSimulatorIT
+java/scripts/check-go-goldens        # regenerate the Go golden fixtures and compare them byte for byte
+java/scripts/runtime-matrix --java all --label demo-all          # the Go integration test against the Java services
+java/scripts/runtime-matrix --java dispatcher --label demo-di    # one Java service, the other three in Go
+java/scripts/service-image-check stream-gateway                  # one Java lab image
+```
+
+- `RealServicesDeliverCommandToSimulatorIT` (module `java/fleetrelay-it`) is the JUnit port of `tests/integration/runtime_test.go`. It runs twice: against the four boot jars (`java/<service>/target/<service>.jar`) and against the four Go services built with the race detector into `build/go-race-bin` (`go build -race`, as `scripts/test-integration.sh` does), so the Go run checks the Java test. A supplied `FLEETRELAY_GO_BIN_DIR` must also contain four race-enabled executables; the IT checks each with `go version -m` before launch. A `WARNING: DATA RACE` line in a service log fails it; the JVM has no race detector, so that check is live only for the Go run.
+- `runtime-matrix` runs the unchanged Go test `TestRealServicesDeliverCommandToSimulator` with `FLEETRELAY_TEST_BIN_DIR` pointing at a mix of Go binaries and Java launchers. `--java` is `none`, `all` or a comma list of `control-api`, `dispatcher`, `stream-gateway` and `device-sim`. It writes `build/runtime-matrix/<label>/go-test.log` and `result.json`.
+- `service-image-check SERVICE` checks `fleetrelay-java-<service>:candidate` and builds it when it is missing: the `fleetrelay` user, a read-only root fs with only `/tmp` writable, `/readyz` under the lab limits of 1 CPU and 256 MiB (device-sim: still running after 15 s), and `/metrics` bytes equal to the Go golden in `java/scripts/goldens/`. It writes `build/service-image-check/<label>/`.
+- Docker resources are named `frj-<label>-*` and are removed on every exit path. Host binds use ephemeral `127.0.0.1` ports and never 8080, 8081, 8082, 8083, 9090 or 3001. Exit code 0 means the check passed, 1 that it failed, 2 that the harness or Docker setup failed. The full command list is in [docs/java-port/phase2/README.md](docs/java-port/phase2/README.md).
+
 ## Java service image
 
 `deploy/docker/java-service.Dockerfile` builds one service module. The parent build names each jar `target/<artifactId>.jar`, and the image copies that file by its exact name (`java/<service>/target/<service>.jar`). The Docker lab builds the same images with `python3 scripts/build-docker-lab.py --image-set java`, tagged `fleetrelay-java-<service>:candidate`. The default image set remains Go.

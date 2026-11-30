@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>dev.fleetrelay</groupId>
+    <artifactId>fleetrelay-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>fleetrelay-it</artifactId>
+  <name>fleetrelay-it</name>
+  <description>
+    Cross-service integration tests. RealServicesDeliverCommandToSimulatorIT ports
+    tests/integration/runtime_test.go and runs once against the four Java boot jars and once against the four Go
+    binaries. No main code; nothing here is packaged into a service.
+  </description>
+
+  <properties>
+    <!-- maven.build.timestamp is UTC; ISO-8601 so Instant.parse reads it. -->
+    <maven.build.timestamp.format>yyyy-MM-dd'T'HH:mm:ss'Z'</maven.build.timestamp.format>
+  </properties>
+
+  <dependencies>
+    <!--
+      The four services, test scope and with every transitive dependency excluded: only for reactor order (their
+      boot jars are packaged before this module's integration-test phase, also under -pl fleetrelay-it -am). The
+      test launches java/<service>/target/<service>.jar as a process; it loads no class from these jars.
+    -->
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>control-api</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>dispatcher</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>stream-gateway</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>device-sim</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-test-support</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- GoTime only: Go's time.Time JSON text (MarshalJSON and time.Parse(RFC3339)), golden-tested in core. -->
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <skipIfEmpty>true</skipIfEmpty>
+        </configuration>
+      </plugin>
+      <!-- *IT classes are Failsafe's only; TestMappingReportsIT would otherwise match Surefire's Test* include. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludes>
+            <exclude>**/*IT.java</exclude>
+          </excludes>
+        </configuration>
+      </plugin>
+      <!--
+        Alphabetical order: RealServicesDeliverCommandToSimulatorIT finishes before TestMappingReportsIT reads its
+        evidence. fleetrelay.build.start is this Maven session's start, so TestMappingReportsIT rejects stale reports.
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <runOrder>alphabetical</runOrder>
+          <systemPropertyVariables>
+            <fleetrelay.build.start>${maven.build.timestamp}</fleetrelay.build.start>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+  <!-- Only the IT fork gets this directory. Other modules use the normal Go toolchain fixture. -->
+  <profiles>
+    <profile>
+      <id>local-race-binaries</id>
+      <activation><property><name>!env.FLEETRELAY_GO_BIN_DIR</name></property></activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <configuration>
+              <environmentVariables>
+                <FLEETRELAY_GO_BIN_DIR>${project.basedir}/../../build/go-race-bin</FLEETRELAY_GO_BIN_DIR>
+              </environmentVariables>
+              <systemPropertyVariables>
+                <fleetrelay.build.race>true</fleetrelay.build.race>
+              </systemPropertyVariables>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>

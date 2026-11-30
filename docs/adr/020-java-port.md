@@ -1,6 +1,7 @@
 # ADR-020: Java 25 / Spring Boot 4 implementation behind the unchanged contracts
 
 Status: Accepted. Date: 2026-11-25. Scope: the `java/` implementation line on branch `java-track`.
+Updated: phase-2 decisions added 2026-11-28.
 
 ## Context
 
@@ -47,6 +48,8 @@ images have to run under those same limits.
    2 s block, runs `XREADGROUP` and `XAUTOCLAIM`. One shared connection runs Lua, `SET`, `XADD` and `PING`.
    `MULTI`/`EXEC` (the gateway's XACK+XDEL) uses a dedicated locked connection or a pool, not the Lua
    connection.
+   Phase 2 built this split in stream-gateway, with a dedicated locked transactions connection; dispatcher and
+   control-api each use one shared connection (Phase 2 decisions, b).
 4. **gRPC: Spring gRPC 1.0.3 server starter (Netty transport) with grpc-java 1.86.0 and protobuf-java/protoc
    4.33.4.** The spike showed the starter works with Boot 4.0.10:
    - it registered `fleetrelay.v1.DeviceRelayService` (plus gRPC health and reflection), bound the configured
@@ -103,6 +106,237 @@ images have to run under those same limits.
    - The lab mounts `/tmp` `noexec`. Unpacking epoll there, including with `-Dio.netty.native.workdir=/tmp`,
      leaves the server on NIO. Loading the library from `/app/native` is what makes epoll work under that
      mount. `--enable-native-access` allows `System.loadLibrary`; it does not itself select the transport.
+
+## Phase 2 decisions (2026-11-28)
+
+Decisions made while porting the four services in packages P2-1 to P2-11. The record for each is its package
+document, `docs/java-port/phase2/P2-<n>.md`; line numbers below refer to those files. The phase-2 verify run is in
+`docs/evidence/2026-11-28-phase2-verify/`. Contracts are unchanged. Java-vs-Go differences are listed in each
+package's Deviations table, not here.
+
+### a. gRPC integration
+
+stream-gateway serves `Connect` through the Spring gRPC 1.0.3 server starter on grpc-java 1.86.0 (versions as in
+decision 4). `grpc-netty` is a compile-scope dependency, because the starter treats `NettyServerBuilder` as optional
+and the repackaged jar does not listen without it. Handler calls run on a `grpc-vt-` virtual-thread-per-task
+executor set by a `ServerBuilderCustomizer`; reflection and the gRPC health service are off,
+`shutdown-grace-period=-1s` waits until handlers return, keep-alive stays at the starter default (2 h), and no RPC
+deadline is set. The only deadlines derived from the stream `Ctx` are the ACK and `/dispatched` POSTs, which run on
+`streamCtx.withTimeout(3 s)`, so a client cancel aborts them.
+
+`ConnectService.send` is the one gate for ServerHello, ServerHeartbeat and commands. It parks 50 ms at a time
+until `isReady`, reads the cancel flag again after `beforeOnNext`, `afterOnNext` and `afterDispatched`, never treats
+the return of `onNext` as delivery, and holds `synchronized` only around `isReady` and `onNext`. The queue in front
+of it is the `DeviceConnection` command buffer (default 16, P2-5.md:49). The cancel flag is set first by an
+`io.grpc.Context` listener (run with `Runnable::run`), which also cancels the stream `Ctx` and unparks the sender.
+`setOnCancelHandler` is only a late second setter, because grpc-java 1.86.0 runs it on the serializing call
+executor behind a blocking `onMessage`.
+
+device-sim is a plain grpc-java client, not Spring gRPC: `ManagedChannelBuilder.forTarget(addr).usePlaintext()`
+over grpc-netty, one channel per reconnect attempt, `shutdownNow()` when the attempt ends, no call deadline and no
+keep-alive. `RelayStream` gives the bidi call Go's blocking Send/Recv shape: sends and
+`cancel("context canceled", null)` share one lock, and a send after the server ended the call fails as Go's
+`SendMsg` does. It calls `onNext` without waiting for `isReady`; P2-8.md does not discuss client flow control. In
+the image Netty loads epoll from `/app/native` (decision 7). P2-8.md:16 records the executable epoll mapping for
+device-sim. stream-gateway's pom declares no epoll classifier, but its jar carries
+`netty-transport-native-epoll` linux-x86_64 transitively, and its `service-image-check` pass (P2-6.md:17) requires an
+executable epoll mapping (`check_epoll` in `java/scripts/image-check`).
+
+Why: decision 4's starter is kept, and Go's `grpc.NewServer()` exposes only `fleetrelay.v1.DeviceRelayService`, so
+reflection and health are off (P2-6 design, Key Decision 1; P2-6.md does not record it). The send gate exists
+because a returning `onNext` says nothing about delivery (Porting risks); the mutation that left only the cancel
+handler failed `DeliveryAckOrderingIT.cancelWhileExecutorBusy` (cancel not observed within 1 s).
+
+Code: `java/pom.xml` (`grpc-bom` 1.86.0 before `spring-grpc-dependencies` 1.0.3, protobuf 4.33.4),
+`java/stream-gateway/pom.xml`, `java/stream-gateway/src/main/resources/application.properties`,
+`java/stream-gateway/src/main/java/dev/fleetrelay/gateway/GatewayGrpcConfig.java`,
+`java/stream-gateway/src/main/java/dev/fleetrelay/gateway/connect/ConnectService.java`,
+`java/stream-gateway/src/main/java/dev/fleetrelay/gateway/connect/ControlClient.java`,
+`java/device-sim/pom.xml`, `java/device-sim/src/main/java/dev/fleetrelay/devicesim/Simulator.java`,
+`java/device-sim/src/main/java/dev/fleetrelay/devicesim/RelayStream.java`. Tests: `DeliveryAckOrderingIT`
+(`notReadyCancelScripted`, `notReadyCancelInProcess`, `cancelBeforeOnNext`, `cancelWhileExecutorBusy`,
+`cancelAfterOnNextSkipsDispatched`, `cancelAfterDispatchedSkipsAck`), `ConnectStateMachineIT`,
+`SimulatorProtocolIT`.
+
+Record: P2-6.md:44-50, :58, :95-98, :106, :111, :123, :125; P2-8.md:16, :35, :48, :69-74.
+
+### b. Lettuce topology
+
+Decision 3's three-connection split is the stream-gateway topology. Each service has its own; all use Lettuce
+6.8.2 with `DisconnectedBehavior.REJECT_COMMANDS`, and none uses Spring Data Redis. device-sim uses no Redis.
+
+- stream-gateway (`GatewayRedis`): two clients, three connections. The consumer client (5 s command timeout, longer
+  than `BLOCK 2000`) runs `XGROUP CREATE` at start-up, then only `XREADGROUP` and `XAUTOCLAIM`. The shared connection (3 s) runs Lua, `SET`, `XADD`,
+  `PING` and the 1 s alive refresh. A transactions connection from the shared client runs `MULTI` / `XACK` /
+  `XDEL` / `EXEC` under `txLock`; a failed sequence sends `DISCARD`, then closes and reopens only that connection,
+  and the id stays in the PEL. `autoReconnect` is on, ping-before-activate is on, and there is no command retry
+  (`replayFilter(command -> false)` is Lettuce's default and does not turn replay off; accepted deviation A4 of the P2-6 amendments). After
+  a non-timeout `XREADGROUP` error the loop backs off 100 ms, doubling to 1 s.
+- dispatcher (`LettuceRedisOps`): one shared connection, states IDLE/CONNECTING/OPEN/CLOSED under a
+  `ReentrantLock`. The dial runs outside the lock, and a caller that arrives during a dial fails at once
+  (`redis: connection is connecting`). `autoReconnect(false)`, ping-before-activate off, 2 s connect and command
+  timeouts. A closed connection is closed before the next dial; a `RedisConnectionException` drops it; a command
+  timeout, a cancel or `WRONGTYPE` keeps it, so a late reply is read on the same socket. No blocking stream reads
+  and no `MULTI`.
+- control-api (`RedisPresence`): one lazily dialled shared connection for `GET` and `PING` only; concurrent callers
+  share one in-flight `connectAsync` installed as a placeholder with `compareAndSet`. 5 s connect and command
+  timeouts (go-redis v9.22 `ReadTimeout`), `autoReconnect(true)` with a 500 ms reconnect delay, ping-before-activate
+  off. go-redis v9.22's dial retries, command retries and `PoolSize` dial-error circuit are reproduced in this
+  class, not by Lettuce. A `REDIS_ADDR` starting with `/` is a unix socket.
+
+Why: the gateway is the only service with a blocking stream read and a transaction, which is the case decision 3
+measured (F23); `GatewayLivenessIT` asserts the production split at or above 1500 ms (P2-6.md:122). The dispatcher's
+single connection is accepted deviation A4 of the P2-4 amendments (not the go-redis pool); auto-reconnect off plus close-before-dial keep the
+`CLIENT LIST` count at most 1 (F07, `RedisReconnectIT`). Follow-up FU-3 (the `/` unix-socket rule in stream-gateway
+and dispatcher, P2-3.md:187) is open: neither `GatewayRedis` nor `LettuceRedisOps` has it.
+
+Code: `java/stream-gateway/src/main/java/dev/fleetrelay/gateway/redis/GatewayRedis.java`,
+`java/stream-gateway/src/main/java/dev/fleetrelay/gateway/delivery/DeliveryLoop.java`,
+`java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/LettuceRedisOps.java`,
+`java/control-api/src/main/java/dev/fleetrelay/controlapi/RedisPresence.java`.
+
+Record: P2-6.md:44, :87, :90, :110, :122; P2-4.md:45, :55, :65; P2-3.md:131, :161-163, :187.
+
+### c. Ctx, cancellation and interrupts
+
+`dev.fleetrelay.runtime.Ctx` (module `fleetrelay-runtime`, no Spring) is the one port of Go `context`; no service
+defines its own. Children come from `withCancel`, `withTimeout` and `withDeadline` (earliest deadline wins), `err()`
+is `Ctx.CANCELED` (`context canceled`) or `Ctx.DEADLINE_EXCEEDED` (`context deadline exceeded`), the first cause
+wins, and deadlines and tickers run on an injectable `GoClock`. `Ctx.call` runs a task on a fresh `ctx-call`
+virtual thread, joins it, and interrupts it when the context ends. The task does not see the caller's plain
+`ThreadLocal` values; `InheritableThreadLocal` values are copied in, because `Thread.ofVirtual()` inherits them by
+default. Where it is used differs per service:
+
+- dispatcher: every blocking store and Redis call of the outbox, retry and leadership arms goes through
+  `ctx.call` (`Outbox`, `DispatcherLoop`). In a blocked JDBC data operation, the store translates an interrupt
+  to `OperationCancelledException`. If the context deadline triggered it, the caller of `Ctx.call` receives
+  `DeadlineExceededException` with that store failure as its cause; explicit context cancellation gives
+  `CanceledException`. An interrupt during pgjdbc socket I/O closes the socket. Hikari evicts broken pooled
+  data connections. Leadership owns a separate `DriverManager` connection: a failed check marks leadership
+  lost, and `DispatcherLeadership.close()` aborts the dedicated connection after attempting unlock when no
+  check is in progress. An interrupted Redis call does not lose its connection: `LettuceRedisOps` waits on the Lettuce
+  future, cancels it, throws `redis: command canceled` and keeps the connection (a late reply is read on the same
+  socket); only a `RedisConnectionException` drops it. There is no Redis pool.
+- stream-gateway: every control-api HTTP call (`ControlClient`, including the delivery loop's command read) runs
+  under `ctx.call`; the `/dispatched` and ACK POSTs use `streamCtx.withTimeout(3 s)`. Redis commands (`GatewayRedis`) run on the calling thread through Lettuce's
+  synchronous API with no `Ctx`; nothing cancels them, and they are bounded by the Lettuce command timeouts (3 s
+  shared, 5 s consumer) and fail at once while disconnected (`REJECT_COMMANDS`).
+- control-api: no `Ctx` in main code. The bounds below interrupt the request thread or the readiness worker
+  directly.
+
+A platform thread blocked in a lock wait does not see an interrupt; the store's javadoc calls that path
+unsupported.
+
+Bounds stay in service code: dispatcher 15 s batch child of the group context per outbox or retry arm, 2 s per
+item, 1 s defer, 2 s leadership check every 1 s, 1 s metrics stats; gateway 3 s ACK and `/dispatched`; HTTP
+shutdown 3 s (dispatcher) and 5 s (gateway). control-api has no request context: a disconnect does not cancel a
+store call (D-3). `/readyz` waits at most 5 s (`READY_BOUND`) for one virtual worker and interrupts only that
+worker. Store-backed routes run under `STORE_BOUND` = 35 s, which interrupts only the request thread, again every
+second until disarmed, and is disarmed with the flag cleared before any byte is written; pgjdbc `loginTimeout=10`
+with `PgConnectExecutor` bounds each login. The WebSocket writer is never interrupted and clears the interrupt flag
+before every send and close, because an interrupt that reaches Tomcat's blocking semaphore becomes a 1001 close.
+
+Shutdown order: `GoSignal.notifyContext(Ctx.background())` is installed first and its handler only cancels.
+dispatcher runs the HTTP shutdown, then `WorkerGroup.shutdown` (cancel, interrupt, join with no timeout, release:
+Redis close, then leadership close), then closes the store. stream-gateway calls `context.close()`
+(`GatewayShutdown`: compare-and-delete the alive key, stop Tomcat within 5 s, then gRPC with the negative grace),
+`handle.stop()`, `System.exit(0)`. device-sim returns from the reconnect loop, closes the journal state, stops the
+handle and exits through `System.exit(run(...))`. control-api installs no handler, so SIGTERM ends the JVM with 143.
+
+Why: JDBC and Lettuce take no Go context, so a cancel is an interrupt of the thread doing the call (P2-2.md:13).
+Tomcat does not cancel a request when the client goes away, so control-api's 5 s and 35 s bounds stand in for Go's
+request context (AM3, AM16) until FU-4 adds a socket bound or keepalive to the store's pool.
+
+Code: `java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/Ctx.java`, `WorkerGroup.java`, `GoSignal.java`,
+`GoClock.java` (same directory),
+`java/fleetrelay-store/src/main/java/dev/fleetrelay/store/OperationCancelledException.java`,
+`java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/DispatcherLoop.java`,
+`java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/Outbox.java`,
+`java/control-api/src/main/java/dev/fleetrelay/controlapi/ControlRouter.java`,
+`java/control-api/src/main/java/dev/fleetrelay/controlapi/PgConnectExecutor.java`,
+`java/stream-gateway/src/main/java/dev/fleetrelay/gateway/GatewayApplication.java`,
+`java/stream-gateway/src/main/java/dev/fleetrelay/gateway/GatewayShutdown.java`,
+`java/stream-gateway/src/main/java/dev/fleetrelay/gateway/ws/SessionWriter.java`,
+`java/device-sim/src/main/java/dev/fleetrelay/devicesim/DeviceSimApplication.java`. Tests: `CtxTest`, `CtxCallTest`,
+`CtxCancelRaceStress`, `WorkerGroupShutdownRaceStress`, `StoreBoundTest`, `ReadyTimeoutTest`,
+`TomcatCloseProbeIT.g7_interruptBeforeABlockingSendGives1001`.
+
+Record: P2-2.md:11-17, :30-45, :61-63; P2-3.md:97, :123, :162-163; P2-4.md:39-43, :64; P2-6.md:42, :99;
+P2-7.md:83-85; P2-8.md:35, :48.
+
+### d. Journal owner lock (device-sim)
+
+The single-owner lock is `open(path + ".lock", O_RDWR|O_CREAT|O_CLOEXEC, 0600)`, then `flock(LOCK_EX|LOCK_NB)`, both
+through `java.lang.foreign` (`PosixIo`; errno from `Linker.Option.captureCallState("errno")`). A held lock fails
+with `journal already owned: resource temporarily unavailable`, ERROR `open execution journal`, exit 1.
+`FileChannel.tryLock` is not used: it is an fcntl lock, and on Linux it does not exclude a Go `flock` owner. No
+shutdown hook releases the lock; the descriptor stays open until `DeviceState.close()` or process exit, when the
+kernel drops the flock as it does after Go's `os.Exit`, and the lock file stays on disk (`/tmp/journal.json.lock`
+in `service-image-check`). `ProcessEnv` reads `DEVICE_JOURNAL_PATH` from `/proc/self/environ` and fails closed when
+the path cannot be used byte for byte, and any `os.arch` other than `amd64` with a journal path fails closed before
+the first native call (the flag values are x86-64 Linux constants); memory-only mode makes no native call. The jar
+manifest carries `Enable-Native-Access: ALL-UNNAMED`.
+
+Why: a shutdown hook runs while other threads may still persist, and releasing the flock then would let a new owner
+load a stale snapshot. The byte-path check keeps Java from locking a different file than a Go owner would.
+`OwnerLockInteropTest` shows a Go holder excludes the Java simulator and a Java holder excludes Go
+`openDeviceState` and a second Java process. Exclusion is shown on local filesystems only; NFS `flock` semantics
+differ (residual risk).
+
+Code: `java/device-sim/src/main/java/dev/fleetrelay/devicesim/PosixIo.java`, `DeviceState.java`, `ProcessEnv.java`,
+`DeviceSimApplication.java` (same directory), `java/device-sim/pom.xml`. Tests: `OwnerLockInteropTest`
+(`goHolderMakesJavaSimulatorExitOne`, `javaHolderExcludesGoAndASecondJavaProcess`,
+`runningJavaSimulatorHoldsTheLockUntilItDies`), `JournalTest.rejectsCorruptionWrongDeviceAndConcurrentOwner`,
+`PosixIoTest`.
+
+Record: P2-8.md:16, :35, :37, :41, :75-76, :175.
+
+### Other
+
+- **Modules.** Phase 2 added `fleetrelay-runtime` (P2-2: `Ctx`, `WorkerGroup`, `GoSignal`, `GoTicker`, `GoSelect`,
+  `GoMux`, `GoMuxFilter`; production code needs only the JDK and the servlet API), `fleetrelay-relay` (P2-5: port of
+  `internal/relay`, compile dependency on `fleetrelay-contract` only) and `fleetrelay-it` (P2-10: Failsafe class
+  `dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT`, method `realServicesDeliverCommandToSimulator`,
+  parameterized `[java]` with the four Java boot jars and `[go]` with the four Go binaries from
+  `java/scripts/go-bin`; it ports `TestRealServicesDeliverCommandToSimulator`). Decision 1's list does not name
+  them; `java/pom.xml` does. Each service has one `spring-boot:repackage` execution and `finalName` is the artifact
+  id, so the jar is `java/<svc>/target/<svc>.jar` (P2-1.md:49). P2-10 changes no service code and records no
+  deviation.
+- **HTTP.** Tomcat 11.0.27 stays the container for every Java HTTP service (AM5, owner decision, Option A). Requests
+  Tomcat rejects before any filter are recorded deviations (P2-2.md:81, 130 rows; P2-3 D-9 to D-28). `GoMuxFilter`
+  is registered first (`Ordered.HIGHEST_PRECEDENCE`) and answers unknown paths and wrong methods with Go's mux
+  replies, so Spring error JSON never does. control-api wraps it in `ControlFilter` and sets the AM7/AM11 connector
+  values (`ContainerDefaultsTest`); its header limit is 64 KiB, not Go's 1 MiB + 4 KiB, because Tomcat allocates
+  the limit per processor while a request head is incomplete, and sibling services must not copy a large limit. The
+  dispatcher starts `TomcatServletWebServerFactory` directly, without a Spring context, and sets a
+  virtual-thread-per-task executor on the connector, so decision 5's property has no effect there. stream-gateway
+  turns the `Keep-Alive` response header off connector-wide. Deployment rule: Java services are addressed by
+  RFC 1123 host names, because Tomcat rejects `Host: control_api:8080` (D-24). Record: P2-2.md:19, :77-103, :150;
+  P2-3.md:61, :95-96, :118, :151-155, :180; P2-4.md:47; P2-7.md:93.
+- **JSON readers.** Since P2-11 every `GoJson` reader (`mapper()`, `restReader()`, `strictReader()`) passes its
+  input through `GoInput` inside the parser factory before Jackson runs: Go's scanner checks the first value and
+  gives Go's error texts, each ill-formed UTF-8 byte becomes U+FFFD, unpaired surrogate escapes become U+FFFD, and
+  `CHARSET_DETECTION` is off. `RawJson` refuses a raw value that spans a replaced byte (B7). On top of that,
+  control-api's `GoDecode` rejects non-UTF-8 values (D-20) and matches names with `Locale.ROOT`, device-sim's
+  journal load has its own byte gate and `strictReader().with(Locale.ROOT)`, the gateway's WebSocket inbound path
+  uses codecs without Jackson (`GoScanner`, `EnvelopeDecoder`, `GoBody`), and wsprobe uses neither Jackson nor
+  `GoJson`. Code: `java/fleetrelay-core/src/main/java/dev/fleetrelay/core/json/GoJson.java`, `GoInput.java`,
+  `RawJson.java`. Record: P2-11.md:27-37, :100; P2-3.md:67; P2-7.md:57; P2-8.md:42.
+- **Signals and exit codes.** dispatcher, stream-gateway and device-sim install `GoSignal.notifyContext`
+  (`sun.misc.Signal`) and exit 0 on SIGTERM and SIGINT. Only one handle may be active per process, and an inherited
+  `SIG_IGN` leaves the handler unset, so Java services must not be started with INT or TERM ignored. control-api,
+  stream-gateway and device-sim call `setRegisterShutdownHook(false)`; the dispatcher never runs a Spring context.
+  control-api installs no handler (SIGTERM 143) and ends a startup failure with `Runtime.halt(1)`. Exit 2 is kept
+  where Go exits 2 or panics: dispatcher without `DATABASE_URL` or after a worker `Throwable`, and stream-gateway
+  when the gRPC port cannot be bound. P2-2's generic table (P2-2.md:23-28) maps a Go panic to 1; the service
+  packages follow Go's 2. An occupied gateway `HTTP_ADDR` exits 1 (A5.5). device-sim exits 86 after a persist
+  under `SIM_EXIT_AFTER_PERSIST` and resets SIGHUP to `SIG_DFL`. Record: P2-2.md:23-55; P2-3.md:100, :162;
+  P2-4.md:41, :56; P2-6.md:42, :91-92; P2-8.md:35, :48.
+- **Logging.** Not unified. control-api and device-sim each have a package-local `Slog` that writes Go
+  `slog.NewJSONHandler` lines on stdout; library logging goes to stderr at WARN (control-api `logback.xml`) or is
+  off (device-sim `logback.xml`). dispatcher's `logback.xml` writes `time`/`level`/`msg` lines to stdout without
+  attributes, and stream-gateway has no `logback.xml`; P2-4.md and P2-6.md record no logging decision. Record:
+  P2-3.md:69, :153; P2-8.md:35.
 
 ## Evidence (spike)
 
@@ -181,6 +415,7 @@ Limits of these numbers:
   `/var/lib/fleetrelay` stays writable across Go↔Java swaps), with a read-only root fs and only `/tmp`
   writable. Spring gRPC also exposes gRPC reflection and health. Phase 2 must decide whether to disable
   reflection (`spring.grpc.server.reflection.enabled=false`).
+  Phase 2 turned both off in stream-gateway (Phase 2 decisions, a).
 - **Operations:** the runtime image is `eclipse-temurin:25-jre` plus `wget` (the base image has neither wget
   nor curl) for the compose healthcheck.
 - **Cost:** about 135 MiB idle and about 178 MiB under 200 streams, against the 256 MiB limit.
@@ -192,6 +427,10 @@ Limits of these numbers:
 ## Porting risks
 
 ### gRPC `Send` vs `onNext` (grpc-java 1.86.0)
+
+Handled in phase 2 (P2-6): `ConnectService.send` waits for `isReady`, keeps the cancel flag, and does not treat a
+returning `onNext` as delivery; `DeliveryAckOrderingIT` covers send-after-cancel and not-ready backpressure (Phase 2
+decisions, a). The text below is the original risk.
 
 grpc-go `Send` returns an error when the stream is finished. The Go gateway then returns before
 `POST /v1/commands/{id}/dispatched` and before XACK/XDEL, so the Redis entry stays in the pending list.
