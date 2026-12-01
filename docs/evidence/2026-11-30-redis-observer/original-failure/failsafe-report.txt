@@ -1,0 +1,30 @@
+-------------------------------------------------------------------------------
+Test set: dev.fleetrelay.dispatcher.RedisReconnectIT
+-------------------------------------------------------------------------------
+Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 34.54 s <<< FAILURE! -- in dev.fleetrelay.dispatcher.RedisReconnectIT
+dev.fleetrelay.dispatcher.RedisReconnectIT.restartsKeepASingleConnection -- Time elapsed: 19.60 s <<< FAILURE!
+java.lang.AssertionError: Redis observer failed
+	at dev.fleetrelay.dispatcher.RedisReconnectIT$Samples.check(RedisReconnectIT.java:121)
+	at dev.fleetrelay.dispatcher.RedisReconnectIT$Samples.since(RedisReconnectIT.java:115)
+	at dev.fleetrelay.dispatcher.RedisReconnectIT.lambda$restartSeries$6(RedisReconnectIT.java:314)
+	at dev.fleetrelay.dispatcher.RedisReconnectIT.until(RedisReconnectIT.java:260)
+	at dev.fleetrelay.dispatcher.RedisReconnectIT.restartSeries(RedisReconnectIT.java:313)
+	at dev.fleetrelay.dispatcher.RedisReconnectIT.restartsKeepASingleConnection(RedisReconnectIT.java:270)
+	Suppressed: java.lang.AssertionError: Redis observer failed
+		at dev.fleetrelay.dispatcher.RedisReconnectIT$Samples.check(RedisReconnectIT.java:121)
+		at dev.fleetrelay.dispatcher.RedisReconnectIT$Samples.close(RedisReconnectIT.java:131)
+		at dev.fleetrelay.dispatcher.RedisReconnectIT.restartSeries(RedisReconnectIT.java:284)
+		... 1 more
+	Caused by: io.lettuce.core.RedisException: io.netty.channel.StacklessClosedChannelException
+		at io.lettuce.core.internal.Exceptions.bubble(Exceptions.java:68)
+		at io.lettuce.core.internal.Futures.awaitOrCancel(Futures.java:237)
+		at io.lettuce.core.FutureSyncInvocationHandler.handleInvocation(FutureSyncInvocationHandler.java:79)
+		at io.lettuce.core.internal.AbstractInvocationHandler.invoke(AbstractInvocationHandler.java:86)
+		at jdk.proxy2/jdk.proxy2.$Proxy40.clientList(Unknown Source)
+		at dev.fleetrelay.dispatcher.Probe.clients(Probe.java:142)
+		at dev.fleetrelay.dispatcher.RedisReconnectIT$Samples.poll(RedisReconnectIT.java:70)
+		at java.base/java.lang.VirtualThread.run(VirtualThread.java:460)
+	Caused by: io.netty.channel.StacklessClosedChannelException
+		at io.netty.channel.AbstractChannel$AbstractUnsafe.write(Object, ChannelPromise)(Unknown Source)
+Caused by: [CIRCULAR REFERENCE: io.lettuce.core.RedisException: io.netty.channel.StacklessClosedChannelException]
+

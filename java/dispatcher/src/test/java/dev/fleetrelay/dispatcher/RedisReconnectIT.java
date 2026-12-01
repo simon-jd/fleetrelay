@@ -81,14 +81,12 @@ class RedisReconnectIT {
                                 }
                             }
                         }
-                    } catch (io.lettuce.core.RedisConnectionException | io.lettuce.core.RedisCommandTimeoutException e) {
-                        events.add("unavailable", start, e.getClass().getSimpleName());
                     } catch (io.lettuce.core.RedisException e) {
-                        // A command can race the real shutdown after it obtains a connected handle.
-                        if (e.getMessage() == null || !e.getMessage().contains("disconnected")) {
+                        String unavailable = unavailability(e);
+                        if (unavailable == null) {
                             throw e;
                         }
-                        events.add("unavailable", start, e.getMessage());
+                        events.add("unavailable", start, unavailable);
                     }
                     java.util.concurrent.locks.LockSupport.parkNanos(Duration.ofMillis(100).toNanos());
                     if (Thread.interrupted()) {
@@ -105,6 +103,33 @@ class RedisReconnectIT {
                     failure = t;
                 }
             }
+        }
+
+        /**
+         * The {@code unavailable} event text when an observer command failed because Redis was unavailable, or null
+         * when the observer must fail. A connect failure or a command timeout counts. A command can also race the real
+         * shutdown after it obtains a connected handle: Lettuce then reports a "disconnected" message, or a
+         * RedisException caused by the closed channel (netty's StacklessClosedChannelException, a subclass of
+         * ClosedChannelException). Any other exception fails the observer.
+         */
+        static String unavailability(Throwable e) {
+            if (e instanceof io.lettuce.core.RedisConnectionException
+                    || e instanceof io.lettuce.core.RedisCommandTimeoutException) {
+                return e.getClass().getSimpleName();
+            }
+            if (!(e instanceof io.lettuce.core.RedisException)) {
+                return null;
+            }
+            if (e.getMessage() != null && e.getMessage().contains("disconnected")) {
+                return e.getMessage();
+            }
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+            for (Throwable cause = e.getCause(); cause != null && seen.add(cause); cause = cause.getCause()) {
+                if (cause instanceof java.nio.channels.ClosedChannelException) {
+                    return e.getClass().getSimpleName() + "(" + cause.getClass().getSimpleName() + ")";
+                }
+            }
+            return null;
         }
 
         void wake() {

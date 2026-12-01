@@ -1,0 +1,14 @@
+--- candidate/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
++++ mutated/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
+@@ -129,6 +129,11 @@
+                     return e.getClass().getSimpleName() + "(" + cause.getClass().getSimpleName() + ")";
+                 }
+             }
++            for (Throwable s : e.getSuppressed()) {
++                if (s instanceof java.nio.channels.ClosedChannelException) {
++                    return e.getClass().getSimpleName() + "(" + s.getClass().getSimpleName() + ")";
++                }
++            }
+             return null;
+         }
+ 

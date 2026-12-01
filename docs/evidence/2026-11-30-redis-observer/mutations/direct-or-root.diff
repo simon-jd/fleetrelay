@@ -1,0 +1,14 @@
+--- candidate/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
++++ mutated/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
+@@ -124,7 +124,11 @@
+                 return e.getMessage();
+             }
+             var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
++            Throwable root = null;
+             for (Throwable cause = e.getCause(); cause != null && seen.add(cause); cause = cause.getCause()) {
++                root = cause;
++            }
++            for (Throwable cause : new Throwable[] {e.getCause(), root}) {
+                 if (cause instanceof java.nio.channels.ClosedChannelException) {
+                     return e.getClass().getSimpleName() + "(" + cause.getClass().getSimpleName() + ")";
+                 }

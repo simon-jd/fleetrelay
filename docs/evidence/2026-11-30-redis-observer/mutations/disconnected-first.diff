@@ -1,0 +1,13 @@
+--- candidate/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
++++ mutated/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
+@@ -113,6 +113,10 @@
+          * ClosedChannelException). Any other exception fails the observer.
+          */
+         static String unavailability(Throwable e) {
++            if (e instanceof io.lettuce.core.RedisException && e.getMessage() != null
++                    && e.getMessage().contains("disconnected")) {
++                return e.getMessage();
++            }
+             if (e instanceof io.lettuce.core.RedisConnectionException
+                     || e instanceof io.lettuce.core.RedisCommandTimeoutException) {
+                 return e.getClass().getSimpleName();

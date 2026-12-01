@@ -1,0 +1,18 @@
+--- candidate/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
++++ mutated/java/dispatcher/src/test/java/dev/fleetrelay/dispatcher/RedisReconnectIT.java
+@@ -117,12 +117,12 @@
+                     || e instanceof io.lettuce.core.RedisCommandTimeoutException) {
+                 return e.getClass().getSimpleName();
+             }
+-            if (!(e instanceof io.lettuce.core.RedisException)) {
+-                return null;
+-            }
+             if (e.getMessage() != null && e.getMessage().contains("disconnected")) {
+                 return e.getMessage();
+             }
++            if (!(e instanceof io.lettuce.core.RedisException)) {
++                return null;
++            }
+             var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+             for (Throwable cause = e.getCause(); cause != null && seen.add(cause); cause = cause.getCause()) {
+                 if (cause instanceof java.nio.channels.ClosedChannelException) {
