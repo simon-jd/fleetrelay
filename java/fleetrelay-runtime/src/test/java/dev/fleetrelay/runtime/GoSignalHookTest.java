@@ -41,7 +41,7 @@ class GoSignalHookTest {
     private static void assertSignal(String name, String cause) throws Exception {
         // Process.destroy() closes the child's pipes on this JDK, so the markers after "ready"
         // never reach a concurrent reader. Redirect to files and keep using destroy() for SIGTERM.
-        Path dir = GoHttpGoldenTest.repo().resolve("build/diagnostics");
+        Path dir = GoHttpGoldenTest.repo().resolve("java/fleetrelay-runtime/target/diagnostics");
         Files.createDirectories(dir);
         Path outFile = dir.resolve("gosignal-" + name + ".out");
         Path errFile = dir.resolve("gosignal-" + name + ".err");

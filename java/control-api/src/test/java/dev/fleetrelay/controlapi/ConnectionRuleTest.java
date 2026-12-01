@@ -11,8 +11,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Go's {@code chunkWriter.writeHeader} rules as ControlFilter reproduces them, with the outcomes measured on the Go
- * binary (build/diagnostics/scratch-v4/out/go_tail.json, review-filter/out/go_mutation_expect.out), and the
- * out-of-probe Tomcat differences D-10, D-11 and D-12 pinned with the bytes measured on the jar.
+ * binary, and the out-of-probe Tomcat differences D-10, D-11 and D-12 pinned with the bytes measured on the jar.
  */
 class ConnectionRuleTest {
 
@@ -245,7 +244,7 @@ class ConnectionRuleTest {
             assertThat(r.interim()).isEmpty();
             assertThat(r.text()).isEqualTo("{\"error\":\"invalid request\"}\n");
         }
-        // Neither Content-Length nor Transfer-Encoding: Go's body is NoBody too (build/diagnostics/r3v/filter/evidence.txt)
+        // Neither Content-Length nor Transfer-Encoding: Go's body is NoBody too
         try (RawHttp.Conn conn = new RawHttp.Conn(app.port())) {
             conn.send(("POST /v1/sessions HTTP/1.1\r\nHost: x\r\n" + INT + "\r\nExpect: 100-continue\r\n\r\n")
                     .getBytes(StandardCharsets.US_ASCII));
@@ -258,7 +257,7 @@ class ConnectionRuleTest {
     /**
      * Go's writeHeader on an internal route (the same *Request, Body replaced by decode) discards up to 256K+1 bytes:
      * exactly 262144 unread keeps the connection, 262145 closes; a mutation route (r.WithContext copy) closes at
-     * 262144 (build/diagnostics/r3v/scanner/repro.json R1, controls 262143 and 262145).
+     * 262144. The Go measurement also ran 262143 and 262145 as controls; this test sends 262144 and 262145.
      */
     @Test
     void internalRouteUnreadThresholdIsGos() throws Exception {
@@ -300,7 +299,7 @@ class ConnectionRuleTest {
      * D-13: on HTTP/1.1 an Expect value that is not exactly 100-continue, or an empty one, is answered by Tomcat's
      * 417 page (449 bytes, no Connection field, then close). Go: "something" gets 417 with an empty body and
      * Connection: close; an empty value is served; "100-continue, foo" (a token list holding 100-continue) gets the
-     * interim 100 and then 201 (build/diagnostics/round-3/d19b.json).
+     * interim 100 and then 201.
      */
     @Test
     void otherExpectationsAreTomcats417() throws Exception {
@@ -318,7 +317,7 @@ class ConnectionRuleTest {
      * R2-W2: Go's conn.serve answers any non-empty Expect without the 100-continue token with 417, Connection: close,
      * Content-Length: 0 and a close before the handler, whatever the version; ControlFilter does the same for
      * HTTP/1.0 (Tomcat checks Expect only on HTTP/1.1). Go: "HTTP/1.0 417 Expectation Failed", Connection: close,
-     * Content-Length: 0, empty body; the status-line version is D-11 (build/diagnostics/round-3/d19b.json).
+     * Content-Length: 0, empty body; the status-line version is D-11.
      */
     @Test
     void http10ExpectationsAreGos417() throws Exception {
@@ -338,7 +337,7 @@ class ConnectionRuleTest {
         }
         assertThat(RawHttp.get(app.port(), "/v1/devices", "Authorization: Bearer dev-viewer-token").text())
                 .as("the handler never ran").doesNotContain("d10x");
-        // HEAD: Go's 417 has no Content-Length (build/diagnostics/r3v/critic/t1.jsonl 'HEAD Expect foo')
+        // HEAD: Go's 417 has no Content-Length
         boolean[] headClosed = new boolean[1];
         RawHttp.Response head = rawClosed(("HEAD /healthz HTTP/1.0\r\nHost: x\r\nExpect: foo\r\n\r\n")
                 .getBytes(StandardCharsets.US_ASCII), headClosed);
@@ -374,9 +373,9 @@ class ConnectionRuleTest {
 
     /**
      * V11/R2-V11 (f): HTTP/0.9. Tomcat serves it and writes only the body; Go's readRequest rejects the request line.
-     * ControlFilter writes Go's exact bytes, so the reply is Go's (build/diagnostics/round-3/d19b.json). Its own app: a
-     * Tomcat processor that served HTTP/0.9 keeps that flag when it is reused for a request whose request line fails
-     * to parse, and then writes the valve page with no status line (D-19).
+     * ControlFilter writes Go's exact bytes, so the reply is Go's. Its own app: a Tomcat processor that served
+     * HTTP/0.9 keeps that flag when it is reused for a request whose request line fails to parse, and then writes the
+     * valve page with no status line (D-19).
      */
     @Test
     void http09GetsGosMalformedRequestReply() throws Exception {
@@ -432,7 +431,7 @@ class ConnectionRuleTest {
     /**
      * D-14: CONNECT is answered by Tomcat's 501 page before any filter. Go: the mux's 405 "Method Not Allowed" for a
      * known path, and 404 "404 page not found" (connection kept) for an unknown path and for the authority-form
-     * target {@code x:443} (build/diagnostics/round-3/d19b.json).
+     * target {@code x:443}.
      */
     @Test
     void connectIsTomcats501() throws Exception {
@@ -504,8 +503,7 @@ class ConnectionRuleTest {
 
     /**
      * D-18 and D-19 (AM13 c): request heads that Go's net/http server or Tomcat reject before the handler. Java
-     * answers each with Tomcat's valve page and closes; Go's measured reply is in each case's comment
-     * (build/diagnostics/round-2/d19.json).
+     * answers each with Tomcat's valve page and closes; Go's measured reply is in each case's comment.
      */
     @Test
     void requestHeadRejectionsAreTomcatPages() throws Exception {
@@ -574,7 +572,7 @@ class ConnectionRuleTest {
     /**
      * D-24 (pending decision): request heads Go serves and Tomcat rejects before any filter, with no setting that
      * relaxes them in Tomcat 11.0.27. Java answers Tomcat's 400 page and closes. Go's measured reply is in each
-     * comment (build/diagnostics/round-3/d19b.json).
+     * comment.
      */
     @Test
     void requestHeadsGoServesAndTomcatRejects() throws Exception {
@@ -689,10 +687,10 @@ class ConnectionRuleTest {
 
     /**
      * D-27 (AM14 b): trailer sections under Tomcat's default maxTrailerSize of 8192, which counts the whole section
-     * ("X-T: " + value + CRLF + the final CRLF). Measured on the jar and Go (build/diagnostics/round-4/trailer_edge.json):
-     * Java serves and keeps the connection up to a value of 8183 bytes (an 8192-byte section); from 8184 it answers
-     * its 400 page, closes and runs no handler. Go runs the handler at every size; up to 4096 bytes it keeps the
-     * connection, above that it sends its reply, then a 400 for the trailer bytes, and closes.
+     * ("X-T: " + value + CRLF + the final CRLF). Measured on the jar and Go: Java serves and keeps the connection up
+     * to a value of 8183 bytes (an 8192-byte section); from 8184 it answers its 400 page, closes and runs no handler.
+     * Go runs the handler at every size; up to 4096 bytes it keeps the connection, above that it sends its reply,
+     * then a 400 for the trailer bytes, and closes.
      */
     @Test
     void trailerSections() throws Exception {
@@ -721,8 +719,7 @@ class ConnectionRuleTest {
     /**
      * Chunk extensions: Go rejects a chunk-size line of 4095 bytes or more (without the CRLF), answering the
      * handler's 400 {"error":"invalid request"} plus close; Tomcat's extension limit ends a 2-digit size line at the
-     * same length, with its 400 page (D-10). A 1-digit size line is one byte shorter in Java
-     * (build/diagnostics/round-3/d19c.json).
+     * same length, with its 400 page (D-10). A 1-digit size line is one byte shorter in Java.
      */
     @Test
     void chunkExtensionLimitIsGos() throws Exception {
@@ -770,9 +767,8 @@ class ConnectionRuleTest {
     /**
      * D-28 (AM14 a): obs-fold values. Tomcat unfolds a continuation line before any filter runs, differently from
      * Go's textproto (which joins with one space and trims): a leading tab is kept, a whitespace-only continuation is
-     * dropped, a leading space after an empty first line is kept. Every case of
-     * build/diagnostics/r3v/actorfuzz/fold.out and fold-evidence.txt, with Java's measured status and exact operator_id
-     * bytes (the JSON text) copied from those files; Go's are in the comments. For each actor case the two plain
+     * dropped, a leading space after an empty first line is kept. Each case records Java's measured status and exact
+     * operator_id bytes (the JSON text). The comments give Go's results. For each actor case the two plain
      * follow-up acquires (Go's unfolded value, then Tomcat's) show which operator holds the lease.
      */
     @Test

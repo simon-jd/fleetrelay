@@ -57,9 +57,13 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 /** H2. Raw sockets, Boot's Tomcat factory, and measured connector deviations. */
 class GoMuxFilterTest {
 
+    private static Path deviations() {
+        return GoHttpGoldenTest.repo().resolve("java/fleetrelay-runtime/target/diagnostics/tomcat-deviations.txt");
+    }
+
     @BeforeAll
     static void clearDeviations() throws IOException {
-        Path out = GoHttpGoldenTest.repo().resolve("build/diagnostics/tomcat-deviations.txt");
+        Path out = deviations();
         Files.createDirectories(out.getParent());
         Files.writeString(out, "");
     }
@@ -397,8 +401,7 @@ class GoMuxFilterTest {
                 + "\tbody="
                 + new String(response.body, StandardCharsets.UTF_8).replace("\n", "\\n");
         System.out.println("tomcat deviation " + line);
-        Path out = GoHttpGoldenTest.repo().resolve("build/diagnostics/tomcat-deviations.txt");
-        Files.writeString(out, line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        Files.writeString(deviations(), line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
     private static boolean treeContains(String rawTarget) throws IOException {

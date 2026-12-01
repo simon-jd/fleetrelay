@@ -39,8 +39,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class ControlApiApplication {
 
     /**
-     * Chunk-extension limit, counted by Tomcat with the ';': Go's longest chunk-size line (4094 bytes without the
-     * CRLF) minus a 2-digit size (measured, build/diagnostics/round-3/d19c.out).
+     * Chunk-extension limit, counted by Tomcat with the ';': Go's longest chunk-size line (measured at 4094 bytes
+     * without the CRLF) minus a 2-digit size.
      */
     static final int MAX_EXTENSION_SIZE = 4092;
 

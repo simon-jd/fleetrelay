@@ -70,8 +70,8 @@ class RedisPresenceIT {
 
     /**
      * R2-P1: a refused address is dialled as go-redis v9.22 dials it: 4 command attempts (MaxRetries 3), each a
-     * connect of 5 dials 100 ms apart. Go measured 1647-1749 ms for /readyz with "failed to dial after 5 attempts"
-     * (build/diagnostics/round-2/rev/process/mem_forms.log). Nothing is dialled at construction.
+     * connect of 5 dials 100 ms apart. Go measured 1647-1749 ms for /readyz with "failed to dial after 5 attempts".
+     * Nothing is dialled at construction.
      */
     @Test
     void refusedPortIsDialledLikeGoRedis() throws Exception {
@@ -89,7 +89,7 @@ class RedisPresenceIT {
 
     /**
      * R2-P1: a Redis listener that appears 0.3 s or 0.8 s after the request is reached inside the dial retries, so
-     * the lookup succeeds, as Go's did (200 after 342-877 ms, build/diagnostics/round-2/rev/process/blip.warm.out).
+     * the lookup succeeds, as Go's did (200 after 342-877 ms).
      */
     @Test
     void lateListenerIsReachedWithinTheDialRetries() throws Exception {
@@ -124,8 +124,7 @@ class RedisPresenceIT {
 
     /**
      * R2-P2: a server error reply (WRONGTYPE) keeps the connection and is not retried: five lookups use one
-     * connection, each fails at once (Go: 1 connection, 5 commands, 0.2-0.6 ms each,
-     * build/diagnostics/round-2/rev/process/wrongtype.out).
+     * connection, each fails at once (Go: 1 connection, 5 commands, 0.2-0.6 ms each).
      */
     @Test
     void errorReplyKeepsTheConnection() throws Exception {

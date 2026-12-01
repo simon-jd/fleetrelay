@@ -45,12 +45,12 @@ final class Support {
     static Path launcher() throws IOException, InterruptedException {
         Path root = repoRoot();
         Path out = root.resolve("build/p24-java-bin");
-        Files.createDirectories(root.resolve("build/diagnostics"));
+        Files.createDirectories(out);
         Process process = new ProcessBuilder(root.resolve("java/scripts/java-bin").toString(), "--out",
                 out.toString())
                 .directory(root.toFile())
                 .redirectErrorStream(true)
-                .redirectOutput(root.resolve("build/diagnostics/java-bin.out").toFile())
+                .redirectOutput(out.resolve("java-bin.out").toFile())
                 .start();
         if (process.waitFor() != 0) {
             throw new IllegalStateException("java-bin exited " + process.exitValue());

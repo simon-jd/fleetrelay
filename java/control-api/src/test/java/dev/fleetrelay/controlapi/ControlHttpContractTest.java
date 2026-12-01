@@ -431,7 +431,7 @@ abstract class ControlHttpContractTest {
         }
     }
 
-    /** AM13 a (G2): capabilities decode into Go's backing array (measured on Go 1.26.8, go-slice-reuse.out). */
+    /** AM13 a (G2): capabilities decode into Go's backing array (measured on Go 1.26.8). */
     @Test
     void capabilitiesReuseGosBackingArray() throws IOException {
         int port = app.port();
@@ -531,8 +531,8 @@ abstract class ControlHttpContractTest {
 
     /**
      * R2-DEC-1: a UTF-16LE body that Go rejects for its raw 0x00 bytes (built so that a lenient byte scanner finds a
-     * value end) is 400 and stores nothing; Jackson's encoding detection never sees it (review bodies from
-     * build/diagnostics/round-2/rev/decode/t4.py and t4c.py; Go 400 on both).
+     * value end) is 400 and stores nothing; Jackson's encoding detection never sees it. Go answered 400 to both the
+     * session and the lease body.
      */
     @Test
     void utf16BodyIsRejectedAndNothingIsStored() throws IOException {
@@ -563,8 +563,8 @@ abstract class ControlHttpContractTest {
     /**
      * R0-3 / V2-R0-3: the operator id is the raw header bytes. Distinct invalid-UTF-8 ids stay distinct operators
      * (Go 409 for the second), and each invalid byte is written as Go's encoder writes it, \ufffd per byte. Memory
-     * mode: Go's measured replies (build/diagnostics/round-2/verify/vf-a2-0/actor-memory.out); durable mode: PostgreSQL
-     * refuses the bytes, 500 (actor-durable.out).
+     * mode: Go's measured replies keep the IDs distinct. Durable mode: PostgreSQL refuses the bytes and Go's measured
+     * reply is 500.
      */
     @Test
     void invalidUtf8ActorIdsStayDistinct() throws IOException {
@@ -644,10 +644,10 @@ abstract class ControlHttpContractTest {
     }
 
     /**
-     * D-21 (AM13 c): Go accepts every case here within the 1 MiB body (build/diagnostics/round-2/verify/a2/d21.out).
-     * Names match Go: since P2-11, GoJson's REST and Unmarshal mappers allow names up to 32 MiB, so names of
-     * 50 001 ASCII, 50 001 two-byte and 25 001 four-byte characters are accepted as Go accepts them. Numbers are
-     * still limited to 10 000 digits (StreamReadConstraints.maxNumberLength), so 10 001 digits get 400 (D-21).
+     * D-21 (AM13 c): Go accepts every case here within the 1 MiB body. Names match Go: since P2-11, GoJson's REST
+     * and Unmarshal mappers allow names up to 32 MiB, so names of 50 001 ASCII, 50 001 two-byte and 25 001 four-byte
+     * characters are accepted as Go accepts them. Numbers are still limited to 10 000 digits
+     * (StreamReadConstraints.maxNumberLength), so 10 001 digits get 400 (D-21).
      */
     @Test
     void jsonNameAndNumberLimits() throws IOException {

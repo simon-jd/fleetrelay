@@ -62,8 +62,7 @@ class ControlHttpMemoryTest extends ControlHttpContractTest {
      * +24:60, which Go's time.Parse accepts). The frozen MemoryStore stores the command, then its outbox marshal
      * throws: create is 500, the replay is 200 with an empty body, no command.created item. Go: create 201 and
      * replay 200, both with an empty body; its memory store appends command.created with a nil payload
-     * (internal/control/memory/store.go:56-59). +23:59 and +00:60 are ordinary on both
-     * (build/diagnostics/round-3/d23b.json).
+     * (internal/control/memory/store.go:56-59). +23:59 and +00:60 are ordinary on both.
      */
     @Test
     void offsetOf24HoursIsFrozenStoreError() throws IOException {

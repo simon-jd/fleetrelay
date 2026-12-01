@@ -138,7 +138,7 @@ class ControlHttpPostgresIT extends ControlHttpContractTest {
     /**
      * D-23 in durable mode: an offset of 24 hours or more (+24:00, -24:00, +23:60, -23:60, +24:60) fails the create
      * transaction on both Go and Java (500, no command and no outbox row; the replay is 500 again); +23:59 commits on
-     * both (build/diagnostics/round-3/d23b.json). Pinned here.
+     * both. Pinned here.
      */
     @Test
     void offsetOf24HoursFailsTheTransaction() throws IOException {

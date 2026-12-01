@@ -382,7 +382,7 @@ func main() {
 		request     []byte
 		detail      string
 	}{
-		// v3 rows (build/diagnostics/v3-probes/go/accept), default WS_ORIGINS
+		// Handshake cases with the default WS_ORIGINS
 		{"A01", d, ws(), "plain GET /ws, no Connection/Upgrade"},
 		{"A02", d, ws("Connection: Upgrade"), "Connection: Upgrade only"},
 		{"A03", d, ws("Upgrade: websocket"), "Upgrade: websocket only"},
@@ -408,7 +408,7 @@ func main() {
 		{"A21", d, ws(with(full, "Upgrade", "Upgrade: h2c, websocket")...), "Upgrade: h2c, websocket"},
 		{"A22", d, req("GET", "/ws/", "HTTP/1.1", "Host: gw.test"), "GET /ws/ (trailing slash)"},
 		{"A23", d, ws(with(full, "", "Origin: null")...), "Origin null"},
-		// v4 rows (build/diagnostics/v4-probes/go/accept); B02-B07 repeat A04b, A21, A16, A04, A13, A14
+		// Additional handshake cases (B02-B07 are left out: they repeat A04b, A21, A16, A04, A13, A14)
 		{"B01", d, ws(with(full, "Connection", "Connection: keep-alive, UPGRADE")...), "Connection: keep-alive, UPGRADE"},
 		{"B08", d, ws("Connection: UPGRADE", "Upgrade: WEBSOCKET", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: "+goodKey), "uppercase Connection: UPGRADE and Upgrade: WEBSOCKET"},
 		{"B09", d, ws("Connection: keep-alive", "Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: "+goodKey), "Connection split across two header lines"},
@@ -449,7 +449,7 @@ func main() {
 		{"C19", "*", ws(with(full, "", "Origin: http://anything.test:1234")...), "pattern * matches any host"},
 		{"C20", "*", ws(with(full, "", "Origin: null")...), "pattern * matches the empty host of Origin null"},
 		{"C21", "https://console.fleet.test", ws(with(full, "", "Origin: https://console.fleet.test")...), "exact scheme pattern matches"},
-		// round 1 (review R0-HSK-1/2/3, V-W5-EDGE): fragment escapes, IP literals, key padding and spaces, UTF-8 hosts
+		// Fragment escapes, IP literals, key padding and spaces, UTF-8 hosts
 		{"F01", d, ws(with(full, "", "Origin: http://gw.test#%zz")...), "fragment with a bad escape, host equal to Host"},
 		{"F02", d, ws(with(full, "", "Origin: http://localhost:5173#%zz")...), "fragment with a bad escape, host matches localhost:*"},
 		{"F03", d, ws(with(full, "", "Origin: http://localhost:5173#ok%20frag")...), "valid fragment, host matches localhost:*"},
@@ -473,7 +473,8 @@ func main() {
 		{"U03", "?.test", ws(with(full, "", "Origin: http://\u00e9.test")...), "pattern ? matches one multi-byte rune"},
 		{"U04", "\u00e9.test", ws(with(full, "", "Origin: http://\u00c9.test")...), "pattern match lower-cases a non-ASCII host"},
 		{"U05", "*", ws(with(full, "", "Origin: http://\xff.test")...), "invalid UTF-8 byte in the Origin host"},
-		// round 2 (review R0-HSK-1/3, R1-HSK-1/2/3)
+		// Zone and userinfo escapes, host case folding, multi-byte pattern matching, a Unicode 16 rune (U+A7CB) in
+		// pattern matching and in the 403 body, absolute-form targets
 		{"X01", "*", ws(with(full, "", "Origin: http://[fe80::1%25%C3%A9]")...), "IPv6 zone with an escaped non-ASCII byte"},
 		{"X02", d, ws(with(full, "", "Origin: http://a%z:b@gw.test")...), "userinfo with a bad escape in the username"},
 		{"X03", d, ws(with(full, "", "Origin: http://a:b%z@gw.test")...), "userinfo with a bad escape in the password"},

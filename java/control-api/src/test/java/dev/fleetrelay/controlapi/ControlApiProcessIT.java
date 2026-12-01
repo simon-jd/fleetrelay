@@ -671,8 +671,8 @@ class ControlApiProcessIT {
             assertThat(outcomes.get("go").get(2)).isEqualTo("422 {\"error\":\"device is offline\"}\n");
             assertThat(outcomes.get("java")).isEqualTo(outcomes.get("go"));
             // go-redis v9.22 also sends CLIENT MAINT_NOTIFICATIONS in its default "auto" mode; Redis 8.2.9 answers
-            // "ERR unknown subcommand" and go-redis ignores it (build/diagnostics/round-4/maint-notifications.txt). Every
-            // other command, in order, is the same; CLIENT SETINFO names each library.
+            // "ERR unknown subcommand" and go-redis ignores it. Every other command, in order, is the same; CLIENT
+            // SETINFO names each library.
             List<String> go = commands.get("go");
             List<String> java = commands.get("java");
             assertThat(go).containsExactly("HELLO 3", "CLIENT maint_notifications on moving-endpoint-type external-ip",
@@ -1425,7 +1425,7 @@ class ControlApiProcessIT {
     }
 
     /**
-     * AM16 c: the integrator's setup (16 loaders, 8 s hole, the bound lowered to 10 s): both binaries answer GET
+     * AM16 c: with 16 loaders, an 8 s hole and Java's 35 s store bound lowered to 10 s, both binaries answer GET
      * /v1/devices 200 and /readyz 200 within the bound plus 15 s after the heal. FLEETRELAY_P2_3_STORE_BOUND_MS=0 is
      * the saved negative control (Java never recovers).
      */
@@ -1443,7 +1443,8 @@ class ControlApiProcessIT {
     /**
      * V7-C6-S7-1 (i): a hole longer than the bound. The bound evicts the stuck connections during the hole and Hikari
      * opens replacements into it; pgjdbc's loginTimeout (control-api's driverconfig.properties) ends those, so the
-     * pool refills once the path heals. Go recovers too, sometimes only after about 2 minutes (93.9 s after a 45 s hole in round 7, build/diagnostics/round-7/v).
+     * pool refills once the path heals. Go recovers too, sometimes only after one to two minutes (93.9 s after the
+     * heal of a 45 s hole in one run, 120 s in another).
      */
     @Test
     void halfOpenHoleLongerThanTheBound() throws Exception {
@@ -1455,7 +1456,7 @@ class ControlApiProcessIT {
         assertThat(sides.get("java").recoveredMs()).as("java recovered after heal (ms)")
                 .isBetween(0L, boundMs + 10_000L + 15_000L);
         // Go only: pgxpool bounds a background connect at 2 min (no connect_timeout), so Go's recovery is 7 ms in
-        // one run and 120006 ms in the next (round 8, first run).
+        // one run and 120006 ms in the next.
         assertThat(sides.get("go").recoveredMs()).as("go recovered after heal (ms)").isBetween(0L, 240_000L);
     }
 

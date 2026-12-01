@@ -32,8 +32,7 @@ class RedisPresenceTest {
     /**
      * Ten callers, twenty rounds, exactly one connect attempt per round. The {@code afterEmptyRead} seam holds every
      * caller after it saw no connection until all ten have seen it, so the {@code compareAndSet} race is forced on
-     * every round: a version that installs its placeholder with {@code set} makes ten attempts (evidence:
-     * build/diagnostics/round-1/redis-cas-mutation.log).
+     * every round: a version that installs its placeholder with {@code set} makes ten attempts.
      */
     @Test
     void concurrentCallersShareOneAttempt() throws Exception {
