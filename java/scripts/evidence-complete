@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Check that an evidence directory holds exactly the attempts made on the final code (the completeness rule of
+"Common to phase 3", Runs and evidence).
+
+Usage: java/scripts/evidence-complete PREFIX EVIDENCE_DIR [--ledger PATH]
+
+Attempts are listed from two places: the ledger lines whose label starts with PREFIX, and the attempt directories under
+build/lab-run/, build/lab-failover/, build/console-e2e/, build/runtime-matrix/ and build/service-image-check/ of this
+worktree whose label starts with PREFIX. A published attempt is a directory below EVIDENCE_DIR (counted, or under
+superseded/) that holds run.json or result.json, ledger.jsonl, or both; it is matched to an attempt by runner, label
+and recorded start time.
+
+Exit 1 when
+  - an attempt has no published copy;
+  - the ledger holds an attempt's end line but its published copy lacks that line, or the copy's run.json still says
+    "incomplete" (the copy was made before the attempt ended; publish it again);
+  - a published attempt outside EVIDENCE_DIR/superseded/ records a code fingerprint other than the worktree's current one;
+  - a published attempt has no run.json or result.json;
+  - an attempt made in this worktree (an attempt directory under the build/ directories above, or a ledger attempt whose
+    worktree root is this worktree) records the current fingerprint but its label does not start with PREFIX.
+Exit 2 when the ledger is missing or unreadable, or, for a PREFIX starting with p3-, when --ledger or FRJ_LAB_LEDGER is
+given (such prefixes read only the default ledger). Prints what it matched and the current fingerprint.
+"""
+import argparse
+import json
+import pathlib
+import sys
+
+import harness
+import labkit
+
+BUILD_DIRS = ("lab-run", "lab-failover", "console-e2e", "runtime-matrix", "service-image-check")
+
+
+def attempt_key(record):
+    return (record.get("runner"), record.get("label"), record.get("start"))
+
+
+def build_attempts(root):
+    """[(directory, record or None)] for every attempt directory under the runners' build/ directories."""
+    found = []
+    for runner in BUILD_DIRS:
+        base = pathlib.Path(root) / "build" / runner
+        if not base.is_dir():
+            continue
+        for child in sorted(base.iterdir()):
+            if not child.is_dir() or child.is_symlink():
+                continue
+            record = None
+            for name in labkit.RUN_FILES:
+                if (child / name).is_file():
+                    try:
+                        record = json.loads((child / name).read_text())
+                    except ValueError:
+                        record = {"runner": runner, "label": child.name, "start": None, "unreadable": True}
+                    break
+            if record is None:
+                continue  # not an attempt: for example build/runtime-matrix/<label>/ of an older script version
+            record.setdefault("runner", runner)
+            record.setdefault("label", child.name)
+            found.append((child, record))
+    return found
+
+
+def published_attempts(evidence):
+    """[(directory, record or None, ledger lines, superseded)] for every published attempt below evidence."""
+    evidence = pathlib.Path(evidence)
+    markers = {"ledger.jsonl", *labkit.RUN_FILES}
+    found = []
+    for directory in sorted(p for p in evidence.rglob("*") if p.is_dir() and not p.is_symlink()):
+        names = {child.name for child in directory.iterdir()}
+        if not names & markers:
+            continue
+        record = None
+        for name in labkit.RUN_FILES:
+            if name in names:
+                record = json.loads((directory / name).read_text())
+                break
+        lines = []
+        if "ledger.jsonl" in names:
+            lines = [json.loads(l) for l in (directory / "ledger.jsonl").read_text().splitlines() if l.strip()]
+        relative = directory.relative_to(evidence)
+        found.append((directory, record, lines, relative.parts[0] == "superseded"))
+    return found
+
+
+def check(prefix, evidence, root, ledger_records, current, this_worktree):
+    """Pure decision over the collected data. Returns (problems, matched)."""
+    problems, matched = [], []
+    published = published_attempts(evidence)
+    by_key = {}
+    for directory, record, lines, superseded in published:
+        rel = str(directory.relative_to(evidence))
+        if record is None:
+            problems.append(f"published attempt {rel} has no run.json or result.json")
+            continue
+        by_key.setdefault(attempt_key(record), []).append((directory, record, lines, superseded))
+        if not superseded and record.get("fingerprint") != current:
+            problems.append(f"published attempt {rel} records fingerprint {record.get('fingerprint')}, "
+                            f"not the current {current}")
+    attempts = {}
+    for line in ledger_records:
+        if str(line.get("label", "")).startswith(prefix):
+            attempts.setdefault(attempt_key(line), {"ledger": [], "dir": None})["ledger"].append(line)
+    for directory, record in build_attempts(root):
+        if str(record.get("label", "")).startswith(prefix):
+            attempts.setdefault(attempt_key(record), {"ledger": [], "dir": None})["dir"] = directory
+    for key, info in sorted(attempts.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+        runner, label, start = key
+        copies = by_key.get(key)
+        if not copies:
+            where = "the ledger" if info["ledger"] and info["dir"] is None else "build/" if not info["ledger"] else \
+                "the ledger and build/"
+            problems.append(f"attempt {runner} {label} {start} (from {where}) has no published copy")
+            continue
+        ended = any(l.get("event") == "end" for l in info["ledger"])
+        for directory, record, lines, superseded in copies:
+            rel = str(directory.relative_to(evidence))
+            if ended and (not any(l.get("event") == "end" for l in lines) or record.get("verdict") == "incomplete"):
+                problems.append(f"published attempt {rel} was copied before its attempt ended; publish it again")
+            matched.append({"runner": runner, "label": label, "start": start, "published": rel,
+                            "superseded": superseded, "verdict": record.get("verdict")})
+    # unprefixed attempts made in this worktree on the current code
+    for directory, record in build_attempts(root):
+        label = str(record.get("label", ""))
+        if not label.startswith(prefix) and record.get("fingerprint") == current:
+            problems.append(f"attempt directory {labkit.rel(root, directory)} records the current fingerprint "
+                            f"under label {label}, which lacks the prefix {prefix}")
+    seen = set()
+    for line in ledger_records:
+        label = str(line.get("label", ""))
+        key = attempt_key(line)
+        if key in seen:
+            continue
+        if (not label.startswith(prefix) and line.get("worktree") == this_worktree
+                and line.get("fingerprint") == current):
+            seen.add(key)
+            problems.append(f"ledger attempt {line.get('runner')} {label} {line.get('start')} in this worktree "
+                            f"records the current fingerprint, but its label lacks the prefix {prefix}")
+    return problems, matched
+
+
+def run(prefix, evidence, cli_ledger=None, root=None, env=None):
+    root = pathlib.Path(root or harness.REPO)
+    try:
+        ledger = labkit.resolve_ledger(prefix, cli_ledger, env)
+        records = labkit.read_ledger(ledger, missing_ok=False)
+    except labkit.SetupError as exc:
+        print(f"evidence-complete: {exc}", file=sys.stderr)
+        return 2
+    evidence = pathlib.Path(evidence)
+    if not evidence.is_dir():
+        print(f"evidence-complete: {evidence} is not a directory", file=sys.stderr)
+        return 1
+    current = labkit.fingerprint(root)
+    problems, matched = check(prefix, evidence, root, records, current, str(root.resolve()))
+    print(f"evidence-complete: current fingerprint {current}")
+    for entry in matched:
+        print("matched:", json.dumps(entry, sort_keys=True))
+    for problem in problems:
+        print("problem:", problem)
+    print(f"evidence-complete: {len(matched)} attempt(s) matched, {len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("prefix")
+    parser.add_argument("evidence_dir")
+    parser.add_argument("--ledger", default=None)
+    args = parser.parse_args(argv)
+    return run(args.prefix, args.evidence_dir, args.ledger)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

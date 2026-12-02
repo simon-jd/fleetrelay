@@ -615,7 +615,8 @@ class CompareTest(unittest.TestCase):
         self.assertDiff(wsd.compare_session(F28, side("go", [AUTHENTICATED], close=("eof",), f28="eof"), f28_java, "diff"),
                         "MASK=1")
 
-    # Negative controls for rules that the round-0 mutations b3, d1, d2, d3, d6, d8, d10-d14 and a8 left uncovered.
+    # Negative controls for comparison rules that the earlier mutation runs (b3, d1, d2, d3, d6, d8, d10-d14, a8)
+    # did not cover.
 
     def test_go_close_must_echo_the_client_close_even_when_java_agrees(self):
         for close in (("timeout",), ("eof",), ("close", 1001, b"")):

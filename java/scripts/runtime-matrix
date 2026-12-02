@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Run the Go real-services integration test against a mix of Go binaries and Java launchers.
 
-Usage: java/scripts/runtime-matrix --java LIST --label L
+Usage: java/scripts/runtime-matrix --java LIST --label L [--race] [--out DIR] [--ledger PATH]
 LIST is none, all, or a comma list of control-api, dispatcher, stream-gateway, device-sim.
+Before starting any process it builds what it launches: the Go binaries with java/scripts/go-bin (always run; with
+--race, `go-bin --race` into build/go-bin-race), and for every Java service of LIST the boot jar with
+`java/scripts/mvn -B -q -DskipTests package -pl <modules> -am` (log kept in the attempt directory; a failed build is
+exit 2). result.json records the bin directory, each launched jar's path and SHA-256, and the Go build info.
 Starts postgres:17.6-alpine and the integration Redis as frj-<L>-* on dynamic 127.0.0.1 ports,
 applies tests/integration/migrations.sql the way scripts/test-integration.sh does, and runs
 
@@ -10,17 +14,26 @@ applies tests/integration/migrations.sql the way scripts/test-integration.sh doe
 
 with FLEETRELAY_REQUIRE_INTEGRATION=1, FLEETRELAY_TEST_DATABASE_URL, FLEETRELAY_TEST_REDIS_ADDR
 and FLEETRELAY_TEST_BIN_DIR. Exit 0 only when the log contains the PASS line. Exit 1 when the Go
-test ran and did not pass. Exit 2 on setup errors. A Java launcher that exits 127 is a test failure,
-not a setup error. Writes build/runtime-matrix/<L>/go-test.log and result.json, and removes
-frj-<L>-* on every path.
+test ran and did not pass. Exit 2 on setup errors (and for an interrupted attempt). A Java launcher that exits 127 is
+a test failure, not a setup error. Writes DIR/go-test.log and DIR/result.json (default DIR build/runtime-matrix/<L>),
+and removes frj-<L>-* on every path. The attempt rules of java/scripts/labkit.py apply: a used directory is refused,
+result.json says "incomplete" until the attempt ends, the fingerprint is taken before any build, and the ledger gets a
+start and an end line. Testcontainers-style runs like this one do not take the Docker lab host lock.
 """
 import argparse
+import json
 import os
+import pathlib
 import signal
 import subprocess
 import sys
 
 import harness
+import labkit
+
+RUNNER = "runtime-matrix"
+JAR_MODULES = {"control-api": "control-api", "dispatcher": "dispatcher", "stream-gateway": "stream-gateway",
+               "device-sim": "device-sim"}
 
 PASS_LINE = "--- PASS: TestRealServicesDeliverCommandToSimulator"
 RUN_MARKERS = ("=== RUN", "--- FAIL:", "--- PASS:", "--- SKIP:")
@@ -44,16 +57,19 @@ def _run(command, cwd):
     return subprocess.run(command, cwd=cwd)
 
 
-def prepare_bin(root, label, java_services, run=_run):
-    matrix = root / "build" / "runtime-matrix" / label
-    bin_dir = matrix / "bin"
+def prepare_bin(root, label, java_services, run=_run, race=False, out=None):
+    out = pathlib.Path(out) if out else root / "build" / "runtime-matrix" / label
+    bin_dir = out / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    go_out = root / "build" / "go-bin"
+    go_out = root / "build" / ("go-bin-race" if race else "go-bin")
     if any(service not in java_services for service in harness.SERVICES):
-        proc = run([sys.executable, str(root / "java" / "scripts" / "go-bin"), "--out", str(go_out)], root)
+        command = [sys.executable, str(root / "java" / "scripts" / "go-bin"), "--out", str(go_out)]
+        if race:
+            command.append("--race")
+        proc = run(command, root)
         if proc.returncode != 0:
             raise SetupError(f"go-bin exited {proc.returncode}")
-    java_out = matrix / "java-bin"
+    java_out = out / "java-bin"
     if java_services:
         proc = run([sys.executable, str(root / "java" / "scripts" / "java-bin"), "--out", str(java_out)], root)
         if proc.returncode != 0:
@@ -65,6 +81,39 @@ def prepare_bin(root, label, java_services, run=_run):
         source = (java_out / service) if service in java_services else (go_out / service)
         dest.symlink_to(source)
     return bin_dir
+
+
+def build_jars(root, java_services, log_path):
+    """Boot jars of the Java services, built before any process starts. Returns [{path, sha256}]; SetupError."""
+    if not java_services:
+        return []
+    modules = ",".join(JAR_MODULES[s] for s in java_services)
+    code = labkit.run_logged([str(root / "java" / "scripts" / "mvn"), "-B", "-q", "-DskipTests", "package",
+                              "-pl", modules, "-am"], log_path, root, timeout=3600)
+    if code != 0:
+        raise SetupError(f"boot jar build exited {code} (see {log_path.name})")
+    jars = []
+    for service in java_services:
+        jar = root / "java" / JAR_MODULES[service] / "target" / f"{JAR_MODULES[service]}.jar"
+        if not jar.is_file():
+            raise SetupError(f"boot jar missing after the build: {labkit.rel(root, jar)}")
+        jars.append({"service": service, "path": labkit.rel(root, jar), "sha256": labkit.sha256_file(jar)})
+    return jars
+
+
+def residual(label):
+    """Containers or networks named frj-<label> or frj-<label>-* that are still there."""
+    problems = []
+    for kind, command in (("containers", ["docker", "ps", "-a", "--format", "{{.Names}}"]),
+                          ("networks", ["docker", "network", "ls", "--format", "{{.Name}}"])):
+        code, out, err = labkit.capture(command, timeout=60)
+        if code != 0:
+            problems.append(f"{' '.join(command)}: {err.strip()}")
+            continue
+        left = [n for n in out.split() if harness.name_matches(n, label)]
+        if left:
+            problems.append(f"{kind} left after cleanup: {', '.join(left)}")
+    return problems
 
 
 def start_datastores(label, root):
@@ -150,47 +199,89 @@ def _text(fn):
         return str(exc)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--java", required=True)
-    parser.add_argument("--label", required=True)
-    args = parser.parse_args(argv)
+def run(args, root=None):
+    root = pathlib.Path(root or harness.REPO)
     label = harness.require_label(args.label)
     java_services = harness.parse_java_list(args.java)
-    root = harness.REPO
-    out = root / "build" / "runtime-matrix" / label
-    out.mkdir(parents=True, exist_ok=True)
-    log_path = out / "go-test.log"
-    started = False
-    go_exit = None
-    code = 2
-    harness.cleanup(label)
+    out = pathlib.Path(args.out) if args.out else labkit.default_out(root, RUNNER, label)
+    if not out.is_absolute():
+        out = (root / out).resolve()
     try:
-        bin_dir = prepare_bin(root, label, java_services)
-        dsn, redis_addr = start_datastores(label, root)
-        go_exit = run_go_test(root, bin_dir, dsn, redis_addr, log_path)
-        started = True
-        log = log_path.read_text(errors="replace") if log_path.is_file() else ""
-        code = classify(log, go_exit, True)
-    except SetupError as exc:
-        log_path.write_text(f"setup error:\n{exc}\n")
-        print(f"runtime-matrix: {exc}", file=sys.stderr)
-        code = 2
-    finally:
+        ledger = labkit.resolve_ledger(label, args.ledger)
+        labkit.check_out_dir(root, RUNNER, label, out)
+    except labkit.SetupError as exc:
+        print(f"{RUNNER}: {exc}", file=sys.stderr)
+        return 2
+    log_path = out / "go-test.log"
+    attempt = labkit.Attempt(RUNNER, label, out, root, ledger, extra={
+        "combination": args.java, "race": bool(args.race), "exit_code": None, "go_exit": None, "started": False,
+    })
+
+    def body(attempt):
+        rec = attempt.record
         harness.cleanup(label)
-        harness.write_json(out / "result.json", {
-            "combination": args.java,
-            "git_sha": _text(harness.git_sha),
-            "go_version": _text(harness.go_version),
-            "java_version": _text(harness.java_version_line),
-            "exit_code": code,
-            "go_exit": go_exit,
-            "started": started,
-        })
+        try:
+            with attempt.stage("jar-build", out / "jar-build.log"):
+                rec["jars"] = build_jars(root, java_services, out / "jar-build.log")
+            with attempt.stage("prepare-bin", out / "prepare-bin.log"):
+                bin_dir = prepare_bin(root, label, java_services, run=_logged_run(out / "prepare-bin.log"),
+                                      race=args.race, out=out)
+            go_dir = root / "build" / ("go-bin-race" if args.race else "go-bin")
+            rec["bin_dir"] = labkit.rel(root, bin_dir)
+            rec["go_bin_dir"] = labkit.rel(root, go_dir) if any(s not in java_services for s in harness.SERVICES) else None
+            info = go_dir / "build-info.json"
+            rec["go_build"] = json.loads(info.read_text()) if rec["go_bin_dir"] and info.is_file() else None
+            rec["go_version"] = _text(harness.go_version)
+            rec["java_version"] = _text(harness.java_version_line)
+            attempt.save()
+            with attempt.stage("datastores", out / "setup.log"):
+                dsn, redis_addr = start_datastores(label, root)
+        except SetupError as exc:
+            with (out / "setup.log").open("a") as log:
+                log.write(f"setup error:\n{exc}\n")
+            raise labkit.SetupError(str(exc))
+        with attempt.stage("go-test", log_path):
+            go_exit = run_go_test(root, bin_dir, dsn, redis_addr, log_path)
+            rec["go_exit"] = go_exit
+            rec["started"] = True
+            log = log_path.read_text(errors="replace") if log_path.is_file() else ""
+            code = classify(log, go_exit, True)
+            rec["exit_code"] = code
+            attempt.save()
+            if code == 1:
+                raise labkit.CheckFailed(f"go test exited {go_exit} without the PASS line")
+            if code == 2:
+                raise labkit.SetupError(f"go test exited {go_exit} before running the test")
+        return 0
+
+    def cleanup(attempt):
+        harness.cleanup(label)
+        problems = residual(label)
+        attempt.record["cleanup"] = {"residual": problems}
+        return problems
+
+    code = labkit.run_attempt(attempt, body, cleanup)
     print(f"runtime-matrix: {args.java} exit {code}")
     return code
 
 
+def _logged_run(log_path):
+    def run(command, cwd):
+        code = labkit.run_logged(command, log_path, cwd, timeout=3600)
+        return subprocess.CompletedProcess(command, code)
+    return run
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--java", required=True)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--race", action="store_true")
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--ledger", default=None)
+    args = parser.parse_args(argv)
+    return run(args)
+
+
 if __name__ == "__main__":
-    harness.terminate_on_signals()
     sys.exit(main())

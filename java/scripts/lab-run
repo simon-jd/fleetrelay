@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Run the Docker lab reliability phase on a chosen mix of Go and Java images, with cleanup, image provenance and an
+attempt record.
+
+Usage:
+  java/scripts/lab-run --label L --image-set go|java [--service SERVICE=go|java]... [--build] [--out DIR]
+                       [--lock PATH] [--lock-timeout S] [--ledger PATH]
+  java/scripts/lab-run publish --from DIR --to EVIDENCE_SUBDIR [--ledger PATH]
+
+SERVICE is a lab service of scripts/verify-docker-lab.py: control-api, gateway-a, gateway-b, dispatcher or
+device-sim. The selection is passed to that script's own --image-set and --service flags; scripts/ is not modified.
+--build rebuilds every image the selection needs from the current tree with
+`scripts/build-docker-lab.py --only <image service> --image-set <set>` (gateway-a and gateway-b are stream-gateway).
+Without --build a missing image is a setup error.
+
+The run takes the host lock (labkit), refuses a used output directory (default build/lab-run/L) and a compose project
+frj-L that already has a container, network or volume, saves java/scripts/host-state, runs
+`scripts/verify-docker-lab.py --phase reliability --project frj-L ... --output DIR/raw`, and on every exit path runs
+`docker compose -p frj-L -f tests/docker/compose.yml --profile fault down -v --remove-orphans`, then checks that no
+container, network or volume of the project remains.
+
+Exit 0 only when the lab exited 0, DIR/raw/reliability.json lists exactly the eight scenarios and each passed, the
+logical backup's before and after inventories are equal and cover exactly the seven tables, the runtime image ids
+equal the selected images' ids, and the image provenance check passes. Exit 1 when one of these fails, 2 on a harness
+or setup error (and for an interrupted attempt). DIR/run.json records the attempt.
+
+publish copies an attempt directory of any phase-3 runner for committing (see labkit.publish): no symbolic link,
+executable or jar is copied (each is recorded), the repository root becomes <repo> and other home directories ~,
+the attempt's ledger lines go to ledger.jsonl, and a copy with the host or account name is refused (exit 1) without
+touching the evidence directory. Publishing an attempt again replaces its copy.
+"""
+import argparse
+import json
+import os
+import pathlib
+import sys
+
+import harness
+import labkit
+
+RUNNER = "lab-run"
+LAB_SERVICES = ["control-api", "gateway-a", "gateway-b", "dispatcher", "device-sim"]
+IMAGE_OF = {"control-api": "control-api", "gateway-a": "stream-gateway", "gateway-b": "stream-gateway",
+            "dispatcher": "dispatcher", "device-sim": "device-sim"}
+PREFIX = {"go": "fleetrelay-lab-", "java": "fleetrelay-java-"}
+SCENARIOS = [
+    "container_deployment_and_idempotency",
+    "simulator_crash_after_persist_before_ack",
+    "gateway_sigkill_accepted_command_recovery",
+    "redis_pause_and_recovery",
+    "postgres_sigkill_committed_command_recovery",
+    "live_prometheus_and_grafana_provisioning",
+    "logical_backup_restore",
+    "live_dispatcher_down_alert",
+]
+TABLES = ["devices", "device_sessions", "control_leases", "commands", "command_attempts", "audit_records", "outbox"]
+RUNTIME_KEYS = {"control-api": "control-api", "dispatcher": "dispatcher", "gateway-a": "gateway-a",
+                "gateway-b": "gateway-b", "device-1": "device-sim"}
+COMPOSE_FILE = "tests/docker/compose.yml"
+
+
+# --- selection and images (also used by lab-failover and console-e2e) -------------------------------------------
+
+def parse_selection(image_set, overrides, services=LAB_SERVICES):
+    if image_set not in PREFIX:
+        raise SystemExit(f"{RUNNER}: --image-set must be go or java, got {image_set!r}")
+    chosen = {service: image_set for service in services}
+    for item in overrides or []:
+        service, _, value = item.partition("=")
+        if service not in services or value not in PREFIX:
+            raise SystemExit(f"{RUNNER}: --service expects one of {services}=go|java, got {item!r}")
+        chosen[service] = value
+    return chosen
+
+
+def image_name(image_set, image_service):
+    return PREFIX[image_set] + image_service + ":candidate"
+
+
+def selected_images(selection, image_of=IMAGE_OF):
+    """{lab service: image name}."""
+    return {service: image_name(image_set, image_of[service]) for service, image_set in selection.items()}
+
+
+def build_jobs(selection, image_of=IMAGE_OF):
+    """Sorted unique (image service, image set) pairs the selection needs."""
+    return sorted({(image_of[service], image_set) for service, image_set in selection.items()})
+
+
+def build_images(attempt, root, jobs, out):
+    """Build each job with scripts/build-docker-lab.py --only; record command, exit and id. SetupError on failure."""
+    builds = attempt.record.setdefault("image_builds", [])
+    for image_service, image_set in jobs:
+        target = out / "image-build" / f"{image_set}-{image_service}"
+        log = out / "image-build" / f"{image_set}-{image_service}.log"
+        command = [sys.executable, str(root / "scripts" / "build-docker-lab.py"), "--only", image_service,
+                   "--image-set", image_set, "--output", str(target)]
+        with attempt.stage(f"build {image_set} {image_service}", log):
+            code = labkit.run_logged(command, log, root, timeout=3 * 3600)
+            entry = {"image": image_name(image_set, image_service), "command": [labkit.rel(root, c) for c in command],
+                     "exit_code": code, "log": attempt.relative_output(log)}
+            builds.append(entry)
+            if code != 0:
+                raise labkit.SetupError(f"build-docker-lab.py --only {image_service} --image-set {image_set} "
+                                        f"exited {code}")
+            entry["id"] = labkit.image_id(entry["image"])
+            attempt.save()
+
+
+def resolve_ids(attempt, names):
+    """{image name: id}; a missing image is a setup error."""
+    ids = {}
+    with attempt.stage("select-images"):
+        for name in sorted(set(names)):
+            ident = labkit.image_id(name)
+            if not ident:
+                raise labkit.SetupError(f"image {name} is missing; build it or pass --build")
+            ids[name] = ident
+    return ids
+
+
+# --- the pass decision ------------------------------------------------------------------------------------------
+
+def evaluate(lab_exit, records, images, ids, provenance_problems):
+    """Pure pass/fail over the recorded data. Returns the list of problems; empty means pass.
+
+    images: {lab service: image name}; ids: {image name: id the run selected}.
+    """
+    problems = []
+    if lab_exit != 0:
+        problems.append(f"lab script exited {lab_exit}")
+    if not isinstance(records, list):
+        return problems + ["reliability.json is missing or not a list"]
+    names = [r.get("scenario") for r in records]
+    if sorted(names) != sorted(SCENARIOS) or len(set(names)) != len(names):
+        missing = sorted(set(SCENARIOS) - set(names))
+        extra = sorted(n for n in set(names) if n not in SCENARIOS)
+        duplicated = sorted(n for n in set(names) if names.count(n) > 1)
+        problems.append(f"scenarios differ: missing {missing}, unexpected {extra}, duplicated {duplicated}")
+    for r in records:
+        if r.get("status") != "passed":
+            problems.append(f"scenario {r.get('scenario')} status {r.get('status')!r}")
+    backup = next((r for r in records if r.get("scenario") == "logical_backup_restore"), None)
+    if backup is not None:
+        before, after = backup.get("before"), backup.get("after")
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            problems.append("logical_backup_restore has no before/after inventory")
+        else:
+            if sorted(before) != sorted(TABLES) or sorted(after) != sorted(TABLES):
+                problems.append(f"logical_backup_restore tables differ: before {sorted(before)}, after {sorted(after)}")
+            if before != after:
+                problems.append("logical_backup_restore before and after differ")
+    deployment = next((r for r in records if r.get("scenario") == "container_deployment_and_idempotency"), None)
+    if deployment is not None:
+        runtime = deployment.get("runtime") or {}
+        if sorted(runtime) != sorted(RUNTIME_KEYS):
+            problems.append(f"runtime map keys {sorted(runtime)} differ from {sorted(RUNTIME_KEYS)}")
+        for key, service in RUNTIME_KEYS.items():
+            expected = ids.get(images.get(service))
+            actual = (runtime.get(key) or {}).get("image_id")
+            if expected is None or actual != expected:
+                problems.append(f"runtime {key} ran image {actual}, expected {expected} ({images.get(service)})")
+    for p in provenance_problems or []:
+        problems.append("provenance: " + json.dumps(p, sort_keys=True))
+    return problems
+
+
+def read_reliability(path):
+    try:
+        return json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+# --- the run ----------------------------------------------------------------------------------------------------
+
+def compose_base(project, root):
+    return ["docker", "compose", "-p", project, "-f", str(root / COMPOSE_FILE), "--profile", "fault"]
+
+
+def lab_command(label, image_set, overrides, raw, root):
+    command = [sys.executable, str(root / "scripts" / "verify-docker-lab.py"), "--phase", "reliability",
+               "--project", labkit.project_name(label), "--image-set", image_set]
+    for item in overrides:
+        command += ["--service", item]
+    return command + ["--output", str(raw)]
+
+
+def observe_provenance(attempt, project, ids, watch):
+    """Tags at topology start (from the watch), tags and containers just before cleanup, and the mismatches."""
+    rec = attempt.record
+    prov = rec.setdefault("provenance", {})
+    prov["topology_seen_at"] = watch.seen_at if watch else None
+    prov["tags_at_start"] = watch.tags if watch else None
+    with attempt.stage("provenance"):
+        prov["tags_before_cleanup"] = labkit.observe_tags(ids)
+        prov["containers"] = labkit.observe_containers(project)
+    prov["mismatches"] = labkit.provenance_mismatches(ids, prov["tags_at_start"], prov["tags_before_cleanup"],
+                                                      prov["containers"])
+    prov["ok"] = not prov["mismatches"]
+    attempt.save()
+    return prov["mismatches"]
+
+
+def make_cleanup(project, compose_cmd, root, out, compose_log_exists=None):
+    def cleanup(attempt):
+        if not getattr(attempt, "owns_project", False):
+            return []
+        log = out / "cleanup.log"
+        if compose_log_exists is None or not compose_log_exists():
+            code, stdout, stderr = labkit.capture(compose_cmd + ["logs", "--no-color"], cwd=root, timeout=300)
+            (out / "compose.log").write_text(stdout + stderr)
+        code = labkit.run_logged(compose_cmd + ["down", "-v", "--remove-orphans"], log, root, timeout=900)
+        problems = labkit.residual_problems(project)
+        attempt.record["cleanup"] = {"down_exit": code, "log": attempt.relative_output(log), "residual": problems}
+        attempt.save()
+        return problems
+    return cleanup
+
+
+def run(args, root=None):
+    root = pathlib.Path(root or harness.REPO)
+    label = harness.require_label(args.label)
+    selection = parse_selection(args.image_set, args.service)
+    images = selected_images(selection)
+    out = pathlib.Path(args.out) if args.out else labkit.default_out(root, RUNNER, label)
+    if not out.is_absolute():
+        out = (root / out).resolve()
+    try:
+        ledger = labkit.resolve_ledger(label, args.ledger)
+        labkit.check_out_dir(root, RUNNER, label, out)
+    except labkit.SetupError as exc:
+        print(f"{RUNNER}: {exc}", file=sys.stderr)
+        return 2
+    project = labkit.project_name(label)
+    raw = out / "raw"
+    command = lab_command(label, args.image_set, args.service, raw, root)
+    compose_cmd = compose_base(project, root)
+    attempt = labkit.Attempt(RUNNER, label, out, root, ledger, extra={
+        "image_set": args.image_set, "overrides": list(args.service), "services": selection, "build": bool(args.build),
+        "command": [labkit.rel(root, c) for c in command],
+    })
+    attempt.owns_project = False
+
+    def body(attempt):
+        rec = attempt.record
+        with attempt.stage("refuse-existing-project"):
+            labkit.refuse_existing_project(project)
+        attempt.owns_project = True
+        host_state = out / "host-state.txt"
+        with attempt.stage("host-state", host_state):
+            if labkit.save_host_state(root, label, host_state) != 0:
+                raise labkit.SetupError("java/scripts/host-state failed")
+        rec["versions"] = labkit.tool_versions()
+        if args.build:
+            build_images(attempt, root, build_jobs(selection), out)
+        ids = resolve_ids(attempt, images.values())
+        rec["images"] = {service: {"name": name, "id": ids[name]} for service, name in images.items()}
+        attempt.save()
+        lab_log = out / "lab.log"
+        watch = labkit.TopologyWatch(project, ids).start()
+        try:
+            with attempt.stage("lab", lab_log):
+                code = labkit.run_logged(command, lab_log, root, timeout=3 * 3600)
+                rec["lab_exit"] = code
+                if code != 0:
+                    attempt.fail_step("lab", f"scripts/verify-docker-lab.py exited {code}", lab_log, exit_code=1)
+        finally:
+            watch.stop()
+        mismatches = observe_provenance(attempt, project, ids, watch)
+        records = read_reliability(raw / "reliability.json")
+        rec["scenarios"] = [{"name": r.get("scenario"), "status": r.get("status")} for r in records or []]
+        problems = evaluate(rec["lab_exit"], records, images, ids, mismatches)
+        rec["problems"] = problems
+        attempt.save()
+        if problems:
+            with attempt.stage("checks", lab_log):
+                raise labkit.CheckFailed("; ".join(problems))
+        return 0
+
+    cleanup = make_cleanup(project, compose_cmd, root, out, lambda: (raw / "reliability-compose.log").is_file())
+    code = labkit.run_attempt(attempt, body, cleanup, labkit.lock_path(args.lock), args.lock_timeout)
+    print(f"{RUNNER}: {label} exit {code} ({attempt.record.get('verdict')})")
+    return code
+
+
+def publish_main(argv, root=None):
+    parser = argparse.ArgumentParser(prog="lab-run publish")
+    parser.add_argument("--from", dest="source", required=True)
+    parser.add_argument("--to", dest="dest", required=True)
+    parser.add_argument("--ledger", default=None)
+    args = parser.parse_args(argv)
+    root = pathlib.Path(root or harness.REPO)
+    source = pathlib.Path(args.source)
+    record = None
+    for name in labkit.RUN_FILES:
+        if (source / name).is_file():
+            record = json.loads((source / name).read_text())
+            break
+    if record is None:
+        print(f"lab-run publish: {source} holds no run.json or result.json", file=sys.stderr)
+        return 2
+    label = record.get("label") or ""
+    try:
+        if args.ledger:
+            ledger = labkit.resolve_ledger(label, args.ledger)
+        elif record.get("ledger") in (None, "default"):
+            ledger = labkit.default_ledger()
+        else:
+            ledger = labkit.resolve_ledger(label, record.get("ledger"))
+    except labkit.SetupError as exc:
+        print(f"lab-run publish: {exc}", file=sys.stderr)
+        return 2
+    code, report = labkit.publish(source, args.dest, root, ledger)
+    print("lab-run publish:", json.dumps(report, sort_keys=True), file=sys.stderr if code else sys.stdout)
+    return code
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--label", required=True)
+    p.add_argument("--image-set", required=True, choices=sorted(PREFIX))
+    p.add_argument("--service", action="append", default=[], metavar="SERVICE=SET")
+    p.add_argument("--build", action="store_true")
+    p.add_argument("--out", default=None)
+    p.add_argument("--lock", default=None)
+    p.add_argument("--lock-timeout", type=float, default=3600)
+    p.add_argument("--ledger", default=None)
+    return p
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "publish":
+        return publish_main(argv[1:])
+    return run(parser().parse_args(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

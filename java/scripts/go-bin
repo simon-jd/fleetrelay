@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Build the Go service binaries into one directory and record the go version.
+"""Build the Go service binaries into one directory and record the go version and the git HEAD SHA.
 
-Usage: java/scripts/go-bin [--out DIR]
-Default DIR is build/go-bin. The build command is exactly
-`go build -o DIR/ ./cmd/... ./tests/e2e/wsprobe`.
+Usage: java/scripts/go-bin [--out DIR] [--race]
+Default DIR is build/go-bin, or build/go-bin-race with --race. The build command is exactly
+`go build -o DIR/ ./cmd/... ./tests/e2e/wsprobe`, with -race after `build` when --race is given. It always runs
+(go build is incremental), so the binaries never lag behind the sources. DIR/go-version.txt holds `go version`, and
+DIR/build-info.json the go version, the git HEAD SHA, whether -race was used and the command.
 A file lock (build/go-bin.lock, POSIX record lock shared with GoBinaries) makes a second caller wait.
 GoBinaries sets FLEETRELAY_GO_BIN_LOCK_HELD=1 while it already holds that lock.
 Exit 0 when every binary is executable, 2 when go or the build fails.
@@ -11,6 +13,7 @@ Exit 0 when every binary is executable, 2 when go or the build fails.
 import argparse
 import contextlib
 import fcntl
+import json
 import os
 import pathlib
 import subprocess
@@ -21,8 +24,13 @@ import harness
 BINARIES = harness.LAUNCHERS
 
 
-def build_argv(out):
-    return ["go", "build", "-o", str(pathlib.Path(out)) + "/", "./cmd/...", "./tests/e2e/wsprobe"]
+def build_argv(out, race=False):
+    return ["go", "build", *(["-race"] if race else []), "-o", str(pathlib.Path(out)) + "/", "./cmd/...",
+            "./tests/e2e/wsprobe"]
+
+
+def default_out(root, race=False):
+    return pathlib.Path(root) / "build" / ("go-bin-race" if race else "go-bin")
 
 
 def built(out):
@@ -42,9 +50,10 @@ def os_access(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=None)
+    parser.add_argument("--race", action="store_true")
     args = parser.parse_args(argv)
     root = harness.REPO
-    out = pathlib.Path(args.out) if args.out else root / "build" / "go-bin"
+    out = pathlib.Path(args.out) if args.out else default_out(root, args.race)
     if not out.is_absolute():
         out = (root / out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -58,9 +67,19 @@ def main(argv=None):
             sys.stderr.write(version.stderr)
             return 2
         (out / "go-version.txt").write_text(version.stdout if version.stdout.endswith("\n") else version.stdout + "\n")
-        if built(out):
-            return 0
-        proc = subprocess.run(build_argv(out), cwd=root)
+        sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
+        command = build_argv(out, args.race)
+        env = dict(os.environ, CGO_ENABLED="1") if args.race else None
+        proc = subprocess.run(command, cwd=root, env=env)
+        info = {
+            "go_version": version.stdout.strip(),
+            "git_sha": sha.stdout.strip() if sha.returncode == 0 else None,
+            "race": bool(args.race),
+            "command": ["go", "build", *(["-race"] if args.race else []), "-o", "<out>/", "./cmd/...",
+                        "./tests/e2e/wsprobe"],
+            "exit_code": proc.returncode,
+        }
+        (out / "build-info.json").write_text(json.dumps(info, indent=2) + "\n")
         if proc.returncode != 0 or not built(out):
             print(f"go-bin: go build exited {proc.returncode}", file=sys.stderr)
             return 2

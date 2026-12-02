@@ -89,16 +89,63 @@ def pid_alive(pid):
     return True
 
 
-def _signal_tree(pid, sig):
+def descendants(pid):
+    """Every descendant of pid, read from /proc/<pid>/task/*/children (and recursively) before anything is signalled.
+
+    A child that outlives its parent is re-parented, so it must be collected while the parent still lists it.
+    """
+    found = []
+    stack = [int(pid)]
+    while stack:
+        current = stack.pop()
+        try:
+            tasks = os.listdir(f"/proc/{current}/task")
+        except OSError:
+            continue
+        for task in tasks:
+            try:
+                with open(f"/proc/{current}/task/{task}/children") as handle:
+                    children = handle.read().split()
+            except OSError:
+                continue
+            for token in children:
+                child = int(token)
+                if child != int(pid) and child not in found:
+                    found.append(child)
+                    stack.append(child)
+    return found
+
+
+def _running(pid):
+    """Alive and not a zombie (a zombie has exited; only its parent's wait is missing)."""
+    if not pid_alive(pid):
+        return False
+    try:
+        with open(f"/proc/{pid}/stat") as handle:
+            state = handle.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return pid_alive(pid)
+    return state not in ("Z", "X")
+
+
+def _signal_tree(pid, sig, tree=None):
+    """Signal the process group of pid and every process of the tree (pid and its descendants, collected first).
+
+    killpg alone misses descendants that left the group (setsid, setpgid) and fails when pid leads no group; the
+    explicit list reaches them as well.
+    """
+    pid = int(pid)
+    tree = [pid] + descendants(pid) if tree is None else list(tree)
     try:
         os.killpg(pid, sig)
-        return
     except (ProcessLookupError, PermissionError, OSError):
         pass
-    try:
-        os.kill(pid, sig)
-    except ProcessLookupError:
-        pass
+    for target in tree:
+        try:
+            os.kill(target, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return tree
 
 
 def terminate_on_signals():
@@ -119,19 +166,22 @@ def kill_group(pgid, sig):
 
 
 def stop_pid(pid, grace=10.0):
-    """SIGTERM the process group, then SIGKILL if it is still alive after grace seconds."""
+    """SIGTERM the process group and every descendant, then SIGKILL whatever of that tree still runs after grace
+    seconds. The tree is collected before the first signal, so a child that survives its parent is still stopped."""
     pid = int(pid)
-    if not pid_alive(pid):
+    if not _running(pid):
         return
-    _signal_tree(pid, signal.SIGTERM)
+    tree = [pid] + descendants(pid)
+    _signal_tree(pid, signal.SIGTERM, tree)
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
-        if not pid_alive(pid):
+        if not any(_running(p) for p in tree):
             return
         time.sleep(0.05)
-    _signal_tree(pid, signal.SIGKILL)
+    tree += [p for p in descendants(pid) if p not in tree]
+    _signal_tree(pid, signal.SIGKILL, tree)
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and pid_alive(pid):
+    while time.monotonic() < deadline and any(_running(p) for p in tree):
         time.sleep(0.05)
 
 

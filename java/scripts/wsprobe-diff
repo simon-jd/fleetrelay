@@ -216,6 +216,10 @@ class PortBusy(Exception):
     pass
 
 
+class ListenFailed(Exception):
+    pass
+
+
 class CompareError(Exception):
     pass
 
@@ -261,17 +265,34 @@ def acquire_lock(path):
 
 
 def bind_listen(port):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    """Listening socket on 127.0.0.1:port. A busy port raises PortBusy; any other setup failure (creating the socket,
+    its options, listen) raises ListenFailed. default_mode turns both into exit 2."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ListenFailed(listen_failed_message(port, exc)) from exc
     try:
         # TIME_WAIT from our own previous listener must not look like a foreign bind.
         # On Linux SO_REUSEADDR does not override a live listener; SO_REUSEPORT would, and it is not set.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    except OSError as exc:
+        sock.close()
+        raise ListenFailed(listen_failed_message(port, exc)) from exc
+    try:
         sock.bind(("127.0.0.1", port))
     except OSError as exc:
         sock.close()
         raise PortBusy(port_busy_message(port) + f" ({exc})") from exc
-    sock.listen(8)
+    try:
+        sock.listen(8)
+    except OSError as exc:
+        sock.close()
+        raise ListenFailed(listen_failed_message(port, exc)) from exc
     return sock
+
+
+def listen_failed_message(port, exc):
+    return f"wsprobe-diff: could not set up the listening socket on 127.0.0.1:{port} ({exc})"
 
 
 def normalize_frame(frame):
@@ -731,7 +752,7 @@ def default_mode(label):
     try:
         try:
             listener = bind_listen(PORT)
-        except PortBusy as exc:
+        except (PortBusy, ListenFailed) as exc:
             print(str(exc), file=sys.stderr)
             return 2
         failed = []

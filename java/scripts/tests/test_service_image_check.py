@@ -1,6 +1,7 @@
 """service-image-check decisions, with Docker replaced by a stub."""
 import pathlib
 import subprocess
+import tempfile
 import unittest
 
 import scriptload
@@ -64,6 +65,8 @@ class ServiceImageCheckTest(unittest.TestCase):
         self.original_docker = harness.docker
         self.original_load = harness.load_script
         self.java_calls = []
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = pathlib.Path(self._tmp.name)
 
         def load(name):
             module = self.original_load(name)
@@ -77,6 +80,12 @@ class ServiceImageCheckTest(unittest.TestCase):
     def tearDown(self):
         harness.docker = self.original_docker
         harness.load_script = self.original_load
+        self._tmp.cleanup()
+
+    def check(self, service, **kwargs):
+        """checker.run with a temporary output directory, ledger and host lock, never the worktree's or the home's."""
+        return checker.run(service, out=self.tmp / kwargs["label"], ledger=self.tmp / "ledger.jsonl",
+                           lock=self.tmp / "lab.lock", lock_timeout=5, **kwargs)
 
     def test_go_control_api_matches_the_golden_and_skips_java_checks(self):
         fake = FakeDocker()
@@ -88,7 +97,7 @@ class ServiceImageCheckTest(unittest.TestCase):
             fetched.append(url)
             return golden
 
-        code = checker.run(
+        code = self.check(
             "control-api", go=True, label="imgchk-unit-api", fetch=fetch,
             sleeper=lambda _seconds: None, wait=lambda url, timeout: True,
         )
@@ -104,7 +113,7 @@ class ServiceImageCheckTest(unittest.TestCase):
     def test_metrics_mismatch_is_a_check_failure_and_still_cleans_up(self):
         fake = FakeDocker()
         harness.docker = fake
-        code = checker.run(
+        code = self.check(
             "dispatcher", go=True, label="imgchk-unit-bad",
             fetch=lambda url: b"nope\n", sleeper=lambda _seconds: None, wait=lambda url, timeout: True,
         )
@@ -120,7 +129,7 @@ class ServiceImageCheckTest(unittest.TestCase):
             built.append(command)
             return completed(1)
 
-        code = checker.run("control-api", go=False, label="imgchk-unit-missing", builder=builder, sleeper=lambda _s: None)
+        code = self.check("control-api", go=False, label="imgchk-unit-missing", builder=builder, sleeper=lambda _s: None)
         self.assertEqual(code, 2)
         self.assertTrue(built)
         self.assertIn("--only", built[0])
@@ -137,7 +146,7 @@ class ServiceImageCheckTest(unittest.TestCase):
         def fetch(_url):
             raise AssertionError("device-sim has no metrics fetch")
 
-        code = checker.run(
+        code = self.check(
             "device-sim", go=True, label="imgchk-unit-sim", fetch=fetch, sleeper=lambda seconds: slept.append(seconds),
         )
         self.assertEqual(code, 0)

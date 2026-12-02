@@ -11,16 +11,28 @@ the Go control-api lab image; device-sim has no HTTP check and must still be run
 not OOM-killed, with its journal under /tmp.
 Java images also run image-check's gc and epoll checks. Resource names are frj-<label>-*
 (default label imgchk-<svc>-<pid>). Exit 1 when a check fails, 2 when the image or Docker setup fails.
-The observed /metrics body is written to build/service-image-check/<label>/metrics-body.txt.
+The observed /metrics body is written to DIR/metrics-body.txt (default DIR build/service-image-check/<label>).
+
+Like the other phase-3 runners (java/scripts/labkit.py) it takes the Docker lab host lock (--lock, FRJ_LAB_LOCK,
+--lock-timeout), refuses an output directory that already holds result.json, appends a start and an end line to the
+attempt ledger, and writes DIR/result.json ("incomplete" until it ends) with the code fingerprint, the image name and
+id it checked, the name and id of every other fleetrelay-* image it starts (the control-api image when it checks
+stream-gateway), each check's result, whether it built an image, and the verdict.
+Usage: java/scripts/service-image-check SERVICE [--go] [--label L] [--out DIR] [--lock PATH] [--lock-timeout S]
+       [--ledger PATH]
 """
 import argparse
 import os
+import pathlib
 import subprocess
 import sys
 import time
 import urllib.request
 
 import harness
+import labkit
+
+RUNNER = "service-image-check"
 
 HTTP_PORT = {"control-api": 8080, "stream-gateway": 8081, "dispatcher": 8082}
 LAB_DATABASE = "postgres://fleetrelay:lab-only@postgres:5432/fleetrelay?sslmode=disable"
@@ -46,12 +58,19 @@ def image_present(image):
     return proc.returncode == 0
 
 
-def ensure_image(service, go, root, builder):
+def image_id(image):
+    proc = harness.docker("image", "inspect", "--format", "{{.Id}}", image)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def ensure_image(service, go, root, builder, out=None, built=None):
     image = image_ref(service, go)
     if image_present(image):
         return image
-    out = root / "build" / "service-image-check" / "docker-build"
+    out = pathlib.Path(out) if out else root / "build" / "service-image-check" / "docker-build"
     out.mkdir(parents=True, exist_ok=True)
+    if built is not None:
+        built.append(image)
     command = [sys.executable, str(root / "scripts" / "build-docker-lab.py"), "--only", service, "--output", str(out)]
     if not go:
         command.extend(["--image-set", "java"])
@@ -164,7 +183,27 @@ def fetch_bytes(url):
         return response.read()
 
 
-def run(service, go=False, label=None, builder=None, fetch=None, sleeper=None, wait=None):
+class RecordingReport:
+    """image-check's Report that also keeps every check for result.json."""
+
+    def __init__(self, image_check):
+        self._report = image_check.Report()
+        self.checks = []
+
+    @property
+    def failed(self):
+        return self._report.failed
+
+    def check(self, name, ok, evidence):
+        self.checks.append({"name": name, "ok": bool(ok), "evidence": str(evidence)})
+        self._report.check(name, ok, evidence)
+
+    def info(self, name, text):
+        self._report.info(name, text)
+
+
+def run(service, go=False, label=None, builder=None, fetch=None, sleeper=None, wait=None, out=None, ledger=None,
+        lock=None, lock_timeout=3600):
     if service not in harness.SERVICES:
         print(f"service-image-check: unknown service {service}", file=sys.stderr)
         return 2
@@ -174,90 +213,132 @@ def run(service, go=False, label=None, builder=None, fetch=None, sleeper=None, w
     fetch = fetch or fetch_bytes
     sleeper = sleeper or time.sleep
     wait = wait or harness.wait_http
-    evidence = root / "build" / "service-image-check" / label
-    evidence.mkdir(parents=True, exist_ok=True)
-    image_check = harness.load_script("image-check")
-    report = image_check.Report()
-    harness.cleanup(label)
-    code = 2
+    evidence = pathlib.Path(out) if out else labkit.default_out(root, RUNNER, label)
+    if not evidence.is_absolute():
+        evidence = (root / evidence).resolve()
     try:
-        image = ensure_image(service, go, root, builder)
-        if image is None:
-            return 2
-        user = harness.docker("image", "inspect", "--format", "{{.Config.User}}", image)
-        if user.returncode != 0:
-            print(user.stderr.strip(), file=sys.stderr)
-            return 2
+        ledger_path = labkit.resolve_ledger(label, ledger)
+        labkit.check_out_dir(root, RUNNER, label, evidence)
+    except labkit.SetupError as exc:
+        print(f"{RUNNER}: {exc}", file=sys.stderr)
+        return 2
+    image_check = harness.load_script("image-check")
+    report = RecordingReport(image_check)
+    attempt = labkit.Attempt(RUNNER, label, evidence, root, ledger_path, extra={"service": service, "go": bool(go)})
+    built = []
+
+    def setup(message):
+        raise labkit.SetupError(message)
+
+    def body(attempt):
+        rec = attempt.record
+        harness.cleanup(label)
+        with attempt.stage("image"):
+            image = ensure_image(service, go, root, builder, out=evidence / "docker-build", built=built)
+            rec["built_images"] = list(built)
+            rec["built_any_image"] = bool(built)
+            if image is None:
+                setup(f"image build failed for {image_ref(service, go)}")
+            rec["image"] = {"name": image, "id": image_id(image)}
+            user = harness.docker("image", "inspect", "--format", "{{.Config.User}}", image)
+            if user.returncode != 0:
+                setup(user.stderr.strip() or f"docker image inspect {image} failed")
+        attempt.save()
         report.check("user", user.stdout.strip() == "fleetrelay", f"Config.User={user.stdout.strip()!r}")
-        net = None
-        if service != "device-sim":
-            net = start_datastores(label, root)
-            if net is None:
-                return 2
-        else:
-            net = f"frj-{label}-net"
-            created = harness.docker("network", "create", net)
-            if created.returncode != 0:
-                print(created.stderr.strip(), file=sys.stderr)
-                return 2
-        if service == "stream-gateway":
-            dependency = ensure_image("control-api", True, root, builder)
-            if dependency is None or start_control_api(label, net, dependency) is None:
-                return 2
+        rec["other_images"] = []
+        with attempt.stage("dependencies"):
+            if service != "device-sim":
+                net = start_datastores(label, root)
+                if net is None:
+                    setup("datastores did not start")
+            else:
+                net = f"frj-{label}-net"
+                created = harness.docker("network", "create", net)
+                if created.returncode != 0:
+                    setup(created.stderr.strip() or "docker network create failed")
+            if service == "stream-gateway":
+                dependency = ensure_image("control-api", True, root, builder, out=evidence / "docker-build", built=built)
+                rec["built_images"] = list(built)
+                rec["built_any_image"] = bool(built)
+                if dependency is None:
+                    setup("control-api dependency image is missing and did not build")
+                rec["other_images"].append({"name": dependency, "id": image_id(dependency), "role": "dependency"})
+                attempt.save()
+                if start_control_api(label, net, dependency) is None:
+                    setup("dependency control-api did not become ready")
         flags = list(image_check.LAB_FLAGS)
         name = f"frj-{label}-svc"
         publish = []
         if service in HTTP_PORT:
             publish = ["-p", f"127.0.0.1::{HTTP_PORT[service]}"]
-        started = harness.docker(
-            "run", "-d", "--name", name, "--network", net, *flags, *publish,
-            *env_args(service_env(service)), image,
-        )
-        if started.returncode != 0:
-            print(started.stderr.strip(), file=sys.stderr)
-            return 2
-        if service == "device-sim":
-            sleeper(15)
-            state = harness.docker("inspect", "--format", "{{.State.Running}} {{.State.OOMKilled}}", name)
-            running, _, oom = state.stdout.strip().partition(" ")
-            report.check("still-running", running == "true" and oom == "false", state.stdout.strip() or state.stderr.strip())
-            journal = harness.docker("exec", name, "test", "-f", "/tmp/journal.json.lock")
-            report.check("journal", journal.returncode == 0, "/tmp/journal.json.lock exit %s" % journal.returncode)
-        else:
-            port = HTTP_PORT[service]
-            host_port = harness.published_port(name, port)
-            if not host_port:
-                report.check("readyz", False, "no published port")
+        with attempt.stage("start"):
+            started = harness.docker(
+                "run", "-d", "--name", name, "--network", net, *flags, *publish,
+                *env_args(service_env(service)), image,
+            )
+            if started.returncode != 0:
+                setup(started.stderr.strip() or "docker run failed")
+        with attempt.stage("checks"):
+            if service == "device-sim":
+                sleeper(15)
+                state = harness.docker("inspect", "--format", "{{.State.Running}} {{.State.OOMKilled}}", name)
+                running, _, oom = state.stdout.strip().partition(" ")
+                report.check("still-running", running == "true" and oom == "false",
+                             state.stdout.strip() or state.stderr.strip())
+                journal = harness.docker("exec", name, "test", "-f", "/tmp/journal.json.lock")
+                report.check("journal", journal.returncode == 0, "/tmp/journal.json.lock exit %s" % journal.returncode)
             else:
-                url = f"http://127.0.0.1:{host_port}/readyz"
-                report.check("readyz", wait(url, 90), url)
-                health = harness.docker("exec", name, "wget", "-q", "-O", "/dev/null", f"http://127.0.0.1:{port}/readyz")
-                report.check("healthcheck-command", health.returncode == 0, f"wget exit {health.returncode}")
-                try:
-                    body = fetch(f"http://127.0.0.1:{host_port}/metrics")
-                except OSError as exc:
-                    body = b""
-                    report.check("metrics", False, str(exc))
+                port = HTTP_PORT[service]
+                host_port = harness.published_port(name, port)
+                if not host_port:
+                    report.check("readyz", False, "no published port")
                 else:
-                    (evidence / "metrics-body.txt").write_bytes(body)
-                    golden = root / "java" / "scripts" / "goldens" / f"metrics-{service}.txt"
-                    expected = golden.read_bytes() if golden.is_file() else None
-                    report.check("metrics", body == expected, f"{len(body)} bytes vs {golden.name}")
-        check_filesystem(report, name)
-        ident = harness.docker("exec", name, "id", "-un")
-        report.check("runtime-user", ident.stdout.strip() == "fleetrelay", f"id -un={ident.stdout.strip()!r}")
-        if not go:
-            image_check.check_epoll(report, name)
-            image_check.check_java_runtime(report, image, f"frj-{label}-gc")
-        code = 0 if not report.failed else 1
-        return code
-    finally:
+                    url = f"http://127.0.0.1:{host_port}/readyz"
+                    report.check("readyz", wait(url, 90), url)
+                    health = harness.docker("exec", name, "wget", "-q", "-O", "/dev/null",
+                                            f"http://127.0.0.1:{port}/readyz")
+                    report.check("healthcheck-command", health.returncode == 0, f"wget exit {health.returncode}")
+                    try:
+                        body_bytes = fetch(f"http://127.0.0.1:{host_port}/metrics")
+                    except OSError as exc:
+                        report.check("metrics", False, str(exc))
+                    else:
+                        (evidence / "metrics-body.txt").write_bytes(body_bytes)
+                        golden = root / "java" / "scripts" / "goldens" / f"metrics-{service}.txt"
+                        expected = golden.read_bytes() if golden.is_file() else None
+                        report.check("metrics", body_bytes == expected, f"{len(body_bytes)} bytes vs {golden.name}")
+            check_filesystem(report, name)
+            ident = harness.docker("exec", name, "id", "-un")
+            report.check("runtime-user", ident.stdout.strip() == "fleetrelay", f"id -un={ident.stdout.strip()!r}")
+            if not go:
+                image_check.check_epoll(report, name)
+                image_check.check_java_runtime(report, image, f"frj-{label}-gc")
+        rec["checks"] = report.checks
+        attempt.save()
+        if report.failed:
+            raise labkit.CheckFailed("failed checks: " + ",".join(report.failed))
+        return 0
+
+    def cleanup(attempt):
+        attempt.record["checks"] = report.checks
         for container in (f"frj-{label}-svc", f"frj-{label}-api", f"frj-{label}-pg", f"frj-{label}-redis"):
             logs = harness.docker("logs", container, timeout=30)
             if logs.returncode == 0 or logs.stdout or logs.stderr:
                 (evidence / f"{container}.log").write_text(logs.stdout + logs.stderr)
         harness.cleanup(label)
-        print("service-image-check:", "pass" if code == 0 else f"exit {code} " + ",".join(report.failed))
+        problems = []
+        for kind, args in (("containers", ("ps", "-a", "--format", "{{.ID}} {{.Names}}")),
+                           ("networks", ("network", "ls", "--format", "{{.ID}} {{.Name}}"))):
+            listed = harness.docker(*args, timeout=60)
+            left = [name for _ident, name in harness._rows(listed) if harness.name_matches(name, label)]
+            if left:
+                problems.append(f"{kind} left after cleanup: {', '.join(left)}")
+        attempt.record["cleanup"] = {"residual": problems}
+        return problems
+
+    code = labkit.run_attempt(attempt, body, cleanup, labkit.lock_path(lock), lock_timeout)
+    print("service-image-check:", "pass" if code == 0 else f"exit {code} " + ",".join(report.failed))
+    return code
 
 
 def main(argv=None):
@@ -265,10 +346,14 @@ def main(argv=None):
     parser.add_argument("service", choices=harness.SERVICES)
     parser.add_argument("--go", action="store_true")
     parser.add_argument("--label", default=None)
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--lock", default=None)
+    parser.add_argument("--lock-timeout", type=float, default=3600)
+    parser.add_argument("--ledger", default=None)
     args = parser.parse_args(argv)
-    return run(args.service, go=args.go, label=args.label)
+    return run(args.service, go=args.go, label=args.label, out=args.out, ledger=args.ledger, lock=args.lock,
+               lock_timeout=args.lock_timeout)
 
 
 if __name__ == "__main__":
-    harness.terminate_on_signals()
     sys.exit(main())

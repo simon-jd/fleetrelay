@@ -294,14 +294,18 @@ class RuntimeMatrixTest(unittest.TestCase):
             raise matrix.SetupError("boom")
 
         matrix.prepare_bin = boom
+        tmp = tempfile.TemporaryDirectory()
+        out = pathlib.Path(tmp.name) / "out"
         try:
-            code = matrix.main(["--java", "none", "--label", "p2-unit-matrix"])
+            code = matrix.main(["--java", "none", "--label", "p2-unit-matrix", "--out", str(out),
+                                "--ledger", str(pathlib.Path(tmp.name) / "ledger.jsonl")])
+            result = json.loads((out / "result.json").read_text())
         finally:
             matrix.harness.cleanup = original_cleanup
             matrix.prepare_bin = original_prepare
+            tmp.cleanup()
         self.assertEqual(code, 2)
         self.assertGreaterEqual(calls.count("p2-unit-matrix"), 2)
-        result = json.loads((REPO / "build/runtime-matrix/p2-unit-matrix/result.json").read_text())
         self.assertEqual(result["exit_code"], 2)
         self.assertEqual(result["combination"], "none")
         self.assertFalse(result["started"])

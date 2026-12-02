@@ -1,0 +1,61 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from go-service.Dockerfile
+#1 transferring dockerfile: 767B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/alpine:3.22
+#2 DONE 0.2s
+
+#3 [internal] load metadata for docker.io/library/golang:1.26.8-alpine
+#3 DONE 0.2s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 181B done
+#4 DONE 0.0s
+
+#5 [stage-1 1/3] FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+#5 resolve docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f 0.0s done
+#5 DONE 0.0s
+
+#6 [build 1/7] FROM docker.io/library/golang:1.26.8-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c
+#6 resolve docker.io/library/golang:1.26.8-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c 0.0s done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 169.15kB 0.0s done
+#7 DONE 0.0s
+
+#8 [build 3/7] RUN apk add --no-cache ca-certificates git
+#8 CACHED
+
+#9 [build 4/7] COPY go.mod go.sum ./
+#9 CACHED
+
+#10 [build 2/7] WORKDIR /src
+#10 CACHED
+
+#11 [build 5/7] RUN go mod download
+#11 CACHED
+
+#12 [build 6/7] COPY . .
+#12 DONE 0.2s
+
+#13 [build 7/7] RUN test -n "device-sim" && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/service "./cmd/device-sim"
+#13 DONE 8.2s
+
+#14 [stage-1 2/3] RUN apk add --no-cache ca-certificates tzdata wget && addgroup -S fleetrelay && adduser -S -G fleetrelay fleetrelay     && mkdir -p /var/lib/fleetrelay && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#14 CACHED
+
+#15 [stage-1 3/3] COPY --from=build /out/service /usr/local/bin/fleetrelay
+#15 CACHED
+
+#16 exporting to image
+#16 exporting layers done
+#16 exporting manifest sha256:2d3f872daa478f6e59ba9a633ca1b7dcbb8e6e6284fe2dc536a312bcb480e64a done
+#16 exporting config sha256:0a386059709187cffd6fa8ada8456a99ffca909cfccfb97d64e6e98b18127e48 done
+#16 exporting attestation manifest sha256:e6c8c5a24f4394c990535adf87b862e7263242e72224fdae91c59e5370069fc7 0.0s done
+#16 exporting manifest list sha256:605a0b3852ba0915714069e7231427a966cf7f9f9c2ea265691826bba21364e5 0.0s done
+#16 naming to docker.io/library/fleetrelay-lab-device-sim:candidate done
+#16 unpacking to docker.io/library/fleetrelay-lab-device-sim:candidate done
+#16 DONE 0.1s

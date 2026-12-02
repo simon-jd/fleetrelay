@@ -8,6 +8,7 @@ Exit 0 when the traces match under the A3 rules. Exit 1 on a trace difference. E
 import argparse
 import hashlib
 import json
+import pathlib
 import re
 import subprocess
 import sys
@@ -698,10 +699,15 @@ def capture(label, java):
         reader.join(timeout=2)
         for pid in list(extra):
             harness.stop_pid(int(pid), grace=3)
-    out = harness.REPO / "build" / "hybrid" / f"{label}-monitor.txt"
+    out = monitor_path(label)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
     return lines
+
+
+def monitor_path(label, root=None):
+    """Where the Redis MONITOR transcript of one run goes: build/gateway-redis-diff/<label>/monitor.txt."""
+    return pathlib.Path(root or harness.REPO) / "build" / "gateway-redis-diff" / label / "monitor.txt"
 
 
 def main(argv=None):

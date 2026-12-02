@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""SIGKILL one stream gateway of the Docker lab under load and check exactly-once execution from the device journals.
+
+Usage: java/scripts/lab-failover --label L --gateway-a go|java --gateway-b go|java --rest go|java
+                                 [--interval-ms MS] [--move-timeout S] [--terminal-timeout S] [--build] [--out DIR]
+                                 [--lock PATH] [--lock-timeout S] [--ledger PATH]
+
+Starts tests/docker/compose.yml as compose project frj-L: gateway-a and gateway-b use the chosen image sets;
+control-api, dispatcher and the four lab devices use the --rest set. Image naming, --build, the refusal of an existing
+project, cleanup (`down -v --remove-orphans` on every exit path), the residual check, the host lock, the attempt
+record and the image provenance check are lab-run's.
+
+1. Waits until lab-device-1..4 are ONLINE, records each device's newest session (device_sessions) and reads every
+   device journal.
+2. Submits commands round-robin over the four devices as the lab does: a lease per device (the lab's fixture extends
+   expires_at by SQL; recorded), then POST /v1/commands with delivery_policy QUEUE_UNTIL. One submission every MS
+   milliseconds (default 250), measured from the start of the previous submission.
+3. After 20 accepted submissions it disables restart on the gateway that holds lab-device-1's newest session and
+   SIGKILLs it (`docker update --restart=no`, `docker kill --signal=KILL`), recording the kill time and the gateway.
+   It keeps submitting until every device whose newest session at the kill was on the killed gateway has a session on
+   the surviving gateway that started after the kill, then submits 20 more. That phase is bounded by --move-timeout
+   seconds after the kill (default 60); on expiry it stops, records every device's newest session, and fails.
+4. Waits at most --terminal-timeout seconds (default 180) until every accepted command is terminal, reads every
+   journal again and reads commands, command_attempts and device_sessions for this run's commands and devices.
+
+decide() is the pass decision, a pure function over the recorded JSON (decision-input.json); it passes only when every
+submission was accepted (2xx), every accepted command SUCCEEDED, at least one command crossed the failover (kind 1:
+accepted before the kill while its device's newest session was on the killed gateway, and either attempted on the
+killed gateway and then on the surviving one, or finished after its device's first session on the surviving gateway
+began; kind 2: accepted after the kill and before its device, which was on the killed gateway, started its first
+session on the surviving gateway), every device's newest session is on the surviving gateway, every command id is a
+key of its device's journal `executed` map, every device's simulated_effects grew by exactly the number of this run's
+distinct command ids it executed, and the provenance check passed. Exit 0 pass, 1 fail, 2 harness or setup error.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import pathlib
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+import harness
+import labkit
+
+lab_run = harness.load_script("lab-run")
+
+RUNNER = "lab-failover"
+TOKEN = "lab-operator-only"
+DEVICE_IDS = [f"lab-device-{n}" for n in range(1, 5)]
+GATEWAYS = ("gateway-a", "gateway-b")
+TERMINAL = {"SUCCEEDED", "FAILED", "EXPIRED", "CANCELLED", "REJECTED"}
+BEFORE_KILL = 20
+AFTER_MOVE = 20
+IMAGE_VARS = {"control-api": "CONTROL_API_IMAGE", "gateway-a": "GATEWAY_A_IMAGE", "gateway-b": "GATEWAY_B_IMAGE",
+              "dispatcher": "DISPATCHER_IMAGE", "device-sim": "DEVICE_SIM_IMAGE"}
+
+
+def canonical(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError):
+        return str(value)
+
+
+# --- the pass decision ------------------------------------------------------------------------------------------
+
+def _device_sessions(sessions, device):
+    return [s for s in sessions if s.get("device_id") == device]
+
+
+def newest_at(sessions, t):
+    """The session with the latest start at or before t (ties: the higher generation)."""
+    started = [s for s in sessions if s["started_epoch"] <= t]
+    return max(started, key=lambda s: (s["started_epoch"], s["session_generation"])) if started else None
+
+
+def newest(sessions):
+    return max(sessions, key=lambda s: s["session_generation"]) if sessions else None
+
+
+def first_on_after(sessions, gateway, t):
+    later = [s for s in sessions if s["gateway_id"] == gateway and s["started_epoch"] > t]
+    return min(later, key=lambda s: s["started_epoch"]) if later else None
+
+
+def classify(data):
+    """{'kind1': [ids], 'kind2': [ids]} of accepted commands that crossed the failover from the killed gateway."""
+    kill = data["kill"]
+    killed, surviving, kill_t = kill["gateway"], kill["surviving"], kill["epoch"]
+    at_kill = data.get("sessions_at_kill") or {}
+    kind1, kind2 = [], []
+    for sub in data["submissions"]:
+        if not sub.get("accepted"):
+            continue
+        cid = canonical(sub["command_id"])
+        sessions = _device_sessions(data["sessions"], sub["device"])
+        first_surv = first_on_after(sessions, surviving, kill_t)
+        if sub["accept_epoch"] < kill_t:
+            current = newest_at(sessions, sub["accept_epoch"])
+            if current is None or current["gateway_id"] != killed:
+                continue
+            attempts = sorted(data["attempts"].get(cid, []), key=lambda a: a["attempt"])
+            targets = [a["target_gateway_id"] for a in attempts]
+            moved = any(t == killed and surviving in targets[i + 1:] for i, t in enumerate(targets))
+            command = data["commands"].get(cid) or {}
+            late = first_surv is not None and command.get("updated_epoch", 0) > first_surv["started_epoch"]
+            if moved or late:
+                kind1.append(cid)
+        else:
+            was = at_kill.get(sub["device"]) or {}
+            if was.get("gateway_id") != killed:
+                continue
+            if first_surv is None or sub["accept_epoch"] < first_surv["started_epoch"]:
+                kind2.append(cid)
+    return {"kind1": kind1, "kind2": kind2}
+
+
+def _executed(journal):
+    return {canonical(k) for k in (journal or {}).get("executed", {}) or {}}
+
+
+def rebuild(run, submissions, sessions, sessions_at_kill, journals_before, journals_after):
+    """The decision input from the separate raw files (check.py uses this, not decision-input.json)."""
+    commands, attempts = {}, {}
+    for sub in submissions:
+        if sub.get("accepted"):
+            cid = canonical(sub["command_id"])
+            if sub.get("terminal_status") is not None or sub.get("updated_epoch") is not None:
+                commands[cid] = {"status": sub.get("terminal_status"), "updated_epoch": sub.get("updated_epoch"),
+                                 "created_epoch": sub.get("created_epoch")}
+            attempts[cid] = list(sub.get("attempts") or [])
+    prov = run.get("provenance") or {}
+    ids = {v["name"]: v["id"] for v in (run.get("images") or {}).values()}
+    mismatches = labkit.provenance_mismatches(ids, prov.get("tags_at_start"), prov.get("tags_before_cleanup"),
+                                              prov.get("containers"))
+    return {"n": run.get("n"), "submissions": submissions, "kill": run.get("kill"), "sessions_at_kill": sessions_at_kill,
+            "sessions": sessions, "commands": commands, "attempts": attempts, "journals_before": journals_before,
+            "journals_after": journals_after, "move": run.get("move") or {}, "provenance_mismatches": mismatches}
+
+
+def decide(data):
+    """Pure pass/fail over the recorded data. Returns {'problems': [...], 'kind1': n, 'kind2': n, ...}."""
+    problems = []
+    kill = data.get("kill")
+    if not kill:
+        return {"problems": ["no gateway was killed"], "kind1": 0, "kind2": 0}
+    if data.get("move", {}).get("timed_out"):
+        problems.append("move phase timed out: a device did not reach the surviving gateway")
+    subs = data["submissions"]
+    if len(subs) != data.get("n", len(subs)):
+        problems.append(f"N={data.get('n')} but {len(subs)} submissions recorded")
+    for sub in subs:
+        if not sub.get("accepted"):
+            problems.append(f"submission {sub.get('seq')} to {sub['device']} rejected: status {sub.get('status')} "
+                            f"{sub.get('error') or ''}".strip())
+    accepted = [s for s in subs if s.get("accepted")]
+    for sub in accepted:
+        command = data["commands"].get(canonical(sub["command_id"]))
+        status = (command or {}).get("status")
+        if status != "SUCCEEDED":
+            problems.append(f"command {sub['command_id']} is {status}")
+    crossed = classify(data)
+    if not crossed["kind1"] and not crossed["kind2"]:
+        problems.append("no command crossed the failover")
+    for device in DEVICE_IDS:
+        last = newest(_device_sessions(data["sessions"], device))
+        if last is None or last["gateway_id"] != kill["surviving"]:
+            problems.append(f"{device} newest session is on {last and last['gateway_id']}, not {kill['surviving']}")
+    before, after = data["journals_before"], data["journals_after"]
+    for sub in accepted:
+        if canonical(sub["command_id"]) not in _executed(after.get(sub["device"])):
+            problems.append(f"command {sub['command_id']} is not in the executed map of {sub['device']}")
+    for device in DEVICE_IDS:
+        ids = {canonical(s["command_id"]) for s in accepted if s["device"] == device}
+        executed = len(ids & (_executed(after.get(device)) - _executed(before.get(device))))
+        increase = (after.get(device) or {}).get("simulated_effects", 0) - (before.get(device) or {}).get(
+            "simulated_effects", 0)
+        if increase != executed:
+            problems.append(f"{device} simulated_effects grew by {increase} for {executed} distinct executed commands")
+    for p in data.get("provenance_mismatches") or []:
+        problems.append("provenance: " + json.dumps(p, sort_keys=True))
+    return {"problems": problems, "kind1": len(crossed["kind1"]), "kind2": len(crossed["kind2"]),
+            "kind1_ids": crossed["kind1"], "kind2_ids": crossed["kind2"]}
+
+
+# --- lab access -------------------------------------------------------------------------------------------------
+
+class Lab:
+    def __init__(self, project, root, env):
+        self.compose = lab_run.compose_base(project, root)
+        self.root = root
+        self.env = env
+        self.api = None
+
+    def run(self, *args, timeout=120):
+        code, out, err = labkit.capture(self.compose + list(args), cwd=self.root, timeout=timeout, env=self.env)
+        if code != 0:
+            raise labkit.SetupError(f"docker compose {' '.join(args[:3])} exited {code}: {err.strip()[-1500:]}")
+        return out
+
+    def psql(self, statement):
+        """psql in the PostgreSQL container through `docker exec` (resolved once; faster than compose exec)."""
+        if not getattr(self, "_pg", None):
+            self._pg = self.container("postgres")
+        code, out, err = labkit.capture(["docker", "exec", self._pg, "psql", "-X", "-U", "fleetrelay", "-d",
+                                         "fleetrelay", "-At", "--set", "ON_ERROR_STOP=1", "-c", statement],
+                                        cwd=self.root, timeout=60)
+        if code != 0:
+            raise labkit.SetupError(f"psql exited {code}: {err.strip()[-1500:]}")
+        return out
+
+    def sql_json(self, query):
+        wrapped = f"SELECT coalesce(json_agg(t), '[]'::json) FROM ({query}) t"
+        return json.loads(self.psql(wrapped).strip() or "[]")
+
+    def sql(self, statement):
+        return self.psql(statement).strip()
+
+    def endpoint(self, service, port):
+        return "http://" + self.run("port", service, str(port)).strip()
+
+    def container(self, service):
+        return self.run("ps", "-aq", service).strip()
+
+    def journal(self, number):
+        """The device journal. device-sim writes it on its first persisted command, so before any command it may not
+        exist: that is an empty journal (recorded as missing), as the lab treats the crash device's journal."""
+        path = f"/var/lib/fleetrelay/device-{number}.json"
+        code, out, err = labkit.capture(self.compose + ["exec", "-T", f"device-{number}", "cat", path], cwd=self.root,
+                                        timeout=60, env=self.env)
+        if code != 0 and "No such file" in err:
+            return {"executed": {}, "simulated_effects": 0, "missing": True}
+        if code != 0:
+            raise labkit.SetupError(f"reading {path} exited {code}: {err.strip()[-1000:]}")
+        return json.loads(out)
+
+
+def http(base, path, payload=None, timeout=5):
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + TOKEN}
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(base + path, data=data, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read()
+            return response.status, json.loads(body) if body else None
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode(errors="replace")
+
+
+def online(api):
+    code, result = http(api, "/v1/devices")
+    if code != 200 or not isinstance(result, dict):
+        return False
+    return set(DEVICE_IDS) <= {d["device_id"] for d in result.get("devices", []) if d.get("state") == "ONLINE"}
+
+
+SESSION_COLUMNS = ("device_id, gateway_id, session_generation, extract(epoch from started_at)::float8 AS started_epoch, "
+                   "to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, "
+                   "extract(epoch from ended_at)::float8 AS ended_epoch")
+
+
+def device_list():
+    return ",".join(f"'{d}'" for d in DEVICE_IDS)
+
+
+def newest_sessions(lab):
+    rows = lab.sql_json(f"SELECT DISTINCT ON (device_id) {SESSION_COLUMNS} FROM device_sessions "
+                        f"WHERE device_id IN ({device_list()}) ORDER BY device_id, session_generation DESC")
+    return {row["device_id"]: row for row in rows}
+
+
+def all_sessions(lab):
+    return lab.sql_json(f"SELECT {SESSION_COLUMNS} FROM device_sessions WHERE device_id IN ({device_list()}) "
+                        f"ORDER BY device_id, session_generation")
+
+
+def journals(lab):
+    return {f"lab-device-{n}": lab.journal(n) for n in range(1, 5)}
+
+
+def lease(lab, api, device):
+    code, result = http(api, "/v1/leases/acquire", {"device_id": device})
+    if code not in (200, 201):
+        raise labkit.SetupError(f"lease for {device}: {code} {result}")
+    lab.sql(f"UPDATE control_leases SET expires_at=now()+interval '1 hour' WHERE lease_id='{canonical(result['lease_id'])}'")
+    return result["lease_id"]
+
+
+def submit(api, device, lease_id, seq):
+    request = {"device_id": device, "lease_id": lease_id, "idempotency_key": str(uuid.uuid4()),
+               "command_type": "PAUSE_TASK", "payload": {"fixture": "lab-failover"}, "delivery_policy": "QUEUE_UNTIL",
+               "expires_at": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)).isoformat()}
+    record = {"seq": seq, "device": device, "submit_epoch": time.time(), "status": None, "command_id": None,
+              "accepted": False, "error": None}
+    try:
+        code, result = http(api, "/v1/commands", request)
+        record["status"] = code
+        if 200 <= code < 300 and isinstance(result, dict) and result.get("command_id"):
+            record["command_id"] = result["command_id"]
+            record["accepted"] = True
+        else:
+            record["error"] = str(result)[:500]
+    except (OSError, ValueError) as exc:
+        record["error"] = f"{type(exc).__name__}: {exc}"
+    record["accept_epoch"] = time.time()
+    return record
+
+
+def iso(epoch):
+    return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if epoch else None
+
+
+# --- the run ----------------------------------------------------------------------------------------------------
+
+def run(args, root=None):
+    root = pathlib.Path(root or harness.REPO)
+    label = harness.require_label(args.label)
+    selection = {"control-api": args.rest, "gateway-a": args.gateway_a, "gateway-b": args.gateway_b,
+                 "dispatcher": args.rest, "device-sim": args.rest}
+    images = lab_run.selected_images(selection)
+    out = pathlib.Path(args.out) if args.out else labkit.default_out(root, RUNNER, label)
+    if not out.is_absolute():
+        out = (root / out).resolve()
+    try:
+        ledger = labkit.resolve_ledger(label, args.ledger)
+        labkit.check_out_dir(root, RUNNER, label, out)
+    except labkit.SetupError as exc:
+        print(f"{RUNNER}: {exc}", file=sys.stderr)
+        return 2
+    project = labkit.project_name(label)
+    env = dict(os.environ, LAB_TAG="candidate", **{IMAGE_VARS[s]: images[s] for s in IMAGE_VARS})
+    lab = Lab(project, root, env)
+    attempt = labkit.Attempt(RUNNER, label, out, root, ledger, extra={
+        "services": selection, "build": bool(args.build), "interval_ms": args.interval_ms,
+        "move_timeout_s": args.move_timeout, "terminal_timeout_s": args.terminal_timeout,
+        "lease_fixture": "POST /v1/leases/acquire, then UPDATE control_leases SET expires_at=now()+interval '1 hour' "
+                         "(the lab's fixture)",
+        "command_template": {"command_type": "PAUSE_TASK", "delivery_policy": "QUEUE_UNTIL",
+                             "expires_at": "submission time + 2 minutes"},
+    })
+    attempt.owns_project = False
+
+    def body(attempt):
+        rec = attempt.record
+        with attempt.stage("refuse-existing-project"):
+            labkit.refuse_existing_project(project)
+        attempt.owns_project = True
+        with attempt.stage("host-state", out / "host-state.txt"):
+            if labkit.save_host_state(root, label, out / "host-state.txt") != 0:
+                raise labkit.SetupError("java/scripts/host-state failed")
+        rec["versions"] = labkit.tool_versions()
+        if args.build:
+            lab_run.build_images(attempt, root, lab_run.build_jobs(selection), out)
+        ids = lab_run.resolve_ids(attempt, images.values())
+        rec["images"] = {service: {"name": name, "id": ids[name]} for service, name in images.items()}
+        attempt.save()
+        up_log = out / "compose-up.log"
+        watch = labkit.TopologyWatch(project, ids).start()
+        try:
+            with attempt.stage("compose-up", up_log):
+                code = labkit.run_logged(lab.compose + ["up", "-d", "--wait"], up_log, root, env=env, timeout=900)
+                if code != 0:
+                    raise labkit.CheckFailed(f"docker compose up exited {code}")
+        finally:
+            watch.stop()
+        lab.api = lab.endpoint("control-api", 8080)
+        with attempt.stage("devices-online"):
+            deadline = time.monotonic() + 120
+            while not _safe(lambda: online(lab.api)):
+                if time.monotonic() > deadline:
+                    raise labkit.CheckFailed("the four lab devices were not ONLINE within 120 s")
+                time.sleep(0.25)
+        with attempt.stage("before"):
+            sessions_before = newest_sessions(lab)
+            journals_before = journals(lab)
+            labkit.write_json(out / "sessions-before.json", sessions_before)
+            labkit.write_json(out / "journals-before.json", journals_before)
+            leases = {device: lease(lab, lab.api, device) for device in DEVICE_IDS}
+            rec["leases"] = leases
+        subs, kill, move = [], None, {"timed_out": False, "moved_epoch": None}
+        sessions_at_kill = None
+        interval = args.interval_ms / 1000.0
+        with attempt.stage("submit", out / "submissions.json"):
+            next_start = time.monotonic()
+            after_move = 0
+            started = time.monotonic()
+            seq = 0
+            while True:
+                now = time.monotonic()
+                if now < next_start:
+                    time.sleep(next_start - now)
+                next_start = time.monotonic() + interval
+                device = DEVICE_IDS[seq % len(DEVICE_IDS)]
+                subs.append(submit(lab.api, device, leases[device], seq))
+                seq += 1
+                if move["moved_epoch"] is not None:
+                    after_move += 1
+                    if after_move >= AFTER_MOVE:
+                        break
+                    continue
+                if kill is None:
+                    if sum(1 for s in subs if s["accepted"]) >= BEFORE_KILL:
+                        with attempt.stage("kill"):
+                            sessions_at_kill = newest_sessions(lab)
+                            killed = sessions_at_kill["lab-device-1"]["gateway_id"]
+                            if killed not in GATEWAYS:
+                                raise labkit.SetupError(f"lab-device-1 is on {killed!r}")
+                            surviving = [g for g in GATEWAYS if g != killed][0]
+                            container = lab.container(killed)
+                            code, _, err = labkit.capture(["docker", "update", "--restart=no", container])
+                            if code != 0:
+                                raise labkit.SetupError(f"docker update --restart=no: {err.strip()}")
+                            kill_epoch = time.time()
+                            kill_mono = time.monotonic()
+                            code, _, err = labkit.capture(["docker", "kill", "--signal=KILL", container])
+                            if code != 0:
+                                raise labkit.SetupError(f"docker kill: {err.strip()}")
+                            kill = {"epoch": kill_epoch, "at": iso(kill_epoch), "returned_epoch": time.time(),
+                                    "gateway": killed, "surviving": surviving, "after_accepted": BEFORE_KILL}
+                            rec["kill"] = kill
+                            labkit.write_json(out / "sessions-at-kill.json", sessions_at_kill)
+                            attempt.save()
+                    elif time.monotonic() - started > 120 or seq > 400:
+                        raise labkit.CheckFailed(f"{BEFORE_KILL} accepted submissions not reached")
+                    continue
+                must_move = [d for d, s in sessions_at_kill.items() if s["gateway_id"] == kill["gateway"]]
+                moved = {row["device_id"] for row in lab.sql_json(
+                    f"SELECT DISTINCT device_id FROM device_sessions WHERE gateway_id = '{kill['surviving']}' "
+                    f"AND started_at > to_timestamp({kill['epoch']!r}) AND device_id IN ({device_list()})")}
+                if set(must_move) <= moved:
+                    move["moved_epoch"] = time.time()
+                    move["must_move"] = must_move
+                    continue
+                if time.monotonic() - kill_mono > args.move_timeout:
+                    move["timed_out"] = True
+                    move["must_move"] = must_move
+                    move["newest_at_timeout"] = newest_sessions(lab)
+                    break
+            labkit.write_json(out / "submissions.json", subs)
+        rec["n"] = len(subs)
+        rec["move"] = move
+        accepted = [canonical(s["command_id"]) for s in subs if s["accepted"]]
+        id_list = ",".join(f"'{c}'" for c in accepted) or "NULL"
+        with attempt.stage("terminal-wait"):
+            deadline = time.monotonic() + args.terminal_timeout
+            while True:
+                rows = lab.sql_json(f"SELECT command_id, status FROM commands WHERE command_id IN ({id_list})")
+                if len(rows) == len(accepted) and all(r["status"] in TERMINAL for r in rows):
+                    break
+                if time.monotonic() > deadline:
+                    rec["terminal_timeout"] = True
+                    break
+                time.sleep(0.5)
+        with attempt.stage("after"):
+            journals_after = journals(lab)
+            commands = lab.sql_json(
+                "SELECT command_id, device_id, status, extract(epoch from created_at)::float8 AS created_epoch, "
+                "extract(epoch from updated_at)::float8 AS updated_epoch, "
+                "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, "
+                "to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at "
+                f"FROM commands WHERE command_id IN ({id_list})")
+            attempts = lab.sql_json(
+                "SELECT command_id, attempt, target_gateway_id, target_session_generation, "
+                "extract(epoch from routed_at)::float8 AS routed_epoch, "
+                "to_char(routed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS routed_at "
+                f"FROM command_attempts WHERE command_id IN ({id_list}) ORDER BY command_id, attempt")
+            sessions = all_sessions(lab)
+            labkit.write_json(out / "journals-after.json", journals_after)
+            labkit.write_json(out / "sessions-after.json", sessions)
+        by_cmd = {canonical(c["command_id"]): c for c in commands}
+        by_att = {}
+        for a in attempts:
+            by_att.setdefault(canonical(a["command_id"]), []).append(a)
+        for sub in subs:
+            if sub["accepted"]:
+                cid = canonical(sub["command_id"])
+                command = by_cmd.get(cid) or {}
+                sub.update(terminal_status=command.get("status"), created_at=command.get("created_at"),
+                           updated_at=command.get("updated_at"), created_epoch=command.get("created_epoch"),
+                           updated_epoch=command.get("updated_epoch"), attempts=by_att.get(cid, []))
+            sub["submit_at"], sub["accept_at"] = iso(sub["submit_epoch"]), iso(sub["accept_epoch"])
+        labkit.write_json(out / "submissions.json", subs)
+        mismatches = lab_run.observe_provenance(attempt, project, ids, watch)
+        data = {"n": len(subs), "submissions": subs, "kill": kill, "sessions_at_kill": sessions_at_kill,
+                "sessions": sessions, "commands": by_cmd, "attempts": by_att, "journals_before": journals_before,
+                "journals_after": journals_after, "move": move, "provenance_mismatches": mismatches,
+                "sessions_before": sessions_before}
+        labkit.write_json(out / "decision-input.json", data)
+        decision = decide(data)
+        rec["decision"] = {k: v for k, v in decision.items()}
+        rec["attempts_per_command"] = {cid: [a["target_gateway_id"] for a in rows] for cid, rows in by_att.items()}
+        attempt.save()
+        if decision["problems"]:
+            with attempt.stage("decide", out / "decision-input.json"):
+                raise labkit.CheckFailed("; ".join(decision["problems"][:20]))
+        return 0
+
+    cleanup = lab_run.make_cleanup(project, lab.compose, root, out)
+    code = labkit.run_attempt(attempt, body, cleanup, labkit.lock_path(args.lock), args.lock_timeout)
+    print(f"{RUNNER}: {label} exit {code} ({attempt.record.get('verdict')})")
+    return code
+
+
+def _safe(fn):
+    try:
+        return fn()
+    except (OSError, ValueError):
+        return False
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--label", required=True)
+    p.add_argument("--gateway-a", required=True, choices=["go", "java"])
+    p.add_argument("--gateway-b", required=True, choices=["go", "java"])
+    p.add_argument("--rest", required=True, choices=["go", "java"])
+    p.add_argument("--interval-ms", type=int, default=250)
+    p.add_argument("--move-timeout", type=float, default=60)
+    p.add_argument("--terminal-timeout", type=float, default=180)
+    p.add_argument("--build", action="store_true")
+    p.add_argument("--out", default=None)
+    p.add_argument("--lock", default=None)
+    p.add_argument("--lock-timeout", type=float, default=3600)
+    p.add_argument("--ledger", default=None)
+    return p
+
+
+def main(argv=None):
+    return run(parser().parse_args(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

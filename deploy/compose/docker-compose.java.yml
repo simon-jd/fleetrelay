@@ -1,0 +1,54 @@
+# Java images for the demo topology. Usage:
+#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.java.yml up --build
+# Every application service builds from deploy/docker/java-service.Dockerfile (build context: repository root) and is
+# tagged fleetrelay-java-<module>:candidate, the names scripts/build-docker-lab.py --image-set java gives. Ports,
+# environment and healthchecks come from docker-compose.yml unchanged.
+services:
+  control-api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/java-service.Dockerfile
+      args: { SERVICE: control-api }
+    image: fleetrelay-java-control-api:candidate
+
+  gateway-a:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/java-service.Dockerfile
+      args: { SERVICE: stream-gateway }
+    image: fleetrelay-java-stream-gateway:candidate
+
+  gateway-b:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/java-service.Dockerfile
+      args: { SERVICE: stream-gateway }
+    image: fleetrelay-java-stream-gateway:candidate
+
+  dispatcher:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/java-service.Dockerfile
+      args: { SERVICE: dispatcher }
+    image: fleetrelay-java-dispatcher:candidate
+
+  device-sim:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/java-service.Dockerfile
+      args: { SERVICE: device-sim }
+    image: fleetrelay-java-device-sim:candidate
+
+  device-sim-floor-2:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/java-service.Dockerfile
+      args: { SERVICE: device-sim }
+    image: fleetrelay-java-device-sim:candidate
+
+  device-sim-floor-3:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/java-service.Dockerfile
+      args: { SERVICE: device-sim }
+    image: fleetrelay-java-device-sim:candidate
