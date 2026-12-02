@@ -1,0 +1,74 @@
+Mutants of the fixed GoWire.java, each run with the whole HarnessLifecycleTest (26 tests) on a copy of the
+tree. Each diff applies to the fixed GoWire.java with patch -p1.
+
+m1   mutant-m1.diff   abort does not close the published body
+m2   mutant-m2.diff   the body subscriber's mapper does not publish the body
+m3   mutant-m3.diff   abort does not cancel the sendAsync future
+m23  mutant-m23.diff  m2 and m3 together
+w    mutant-w.diff    m2 and m3, and the exchange thread publishes response.body() once awaitSend returns
+                      (the caller can then close only a body that thread has already handed over)
+
+Command for each (from the worktree root, on the copy, with the mutant's GoWire.java in place):
+java/scripts/mvn -B -pl fleetrelay-it -am test -Dtest=HarnessLifecycleTest -Dsurefire.failIfNoSpecifiedTests=false
+
+== m1
+Exit: 1
+[ERROR] Tests run: 26, Failures: 0, Errors: 4, Skipped: 0, Time elapsed: 34.54 s <<< FAILURE! -- in dev.fleetrelay.it.HarnessLifecycleTest
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[1] 5.019 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[2] 5.012 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[3] 5.013 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[4] 5.010 s ERROR
+Causes: java.net.SocketTimeoutException: Read timed out
+Location: at dev.fleetrelay.it.HarnessLifecycleTest.heldCall(HarnessLifecycleTest.java:218)
+
+== m2
+Exit: 1
+[ERROR] Tests run: 26, Failures: 0, Errors: 4, Skipped: 0, Time elapsed: 34.66 s <<< FAILURE! -- in dev.fleetrelay.it.HarnessLifecycleTest
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[1] 5.032 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[2] 5.009 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[3] 5.009 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[4] 5.008 s ERROR
+Causes: java.net.SocketTimeoutException: Read timed out
+Location: at dev.fleetrelay.it.HarnessLifecycleTest.heldCall(HarnessLifecycleTest.java:218)
+
+== m3
+Exit: 1
+[ERROR] Tests run: 26, Failures: 0, Errors: 4, Skipped: 0, Time elapsed: 34.61 s <<< FAILURE! -- in dev.fleetrelay.it.HarnessLifecycleTest
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[1] 5.011 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[2] 5.008 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[3] 5.008 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[4] 5.008 s ERROR
+Causes: java.net.SocketTimeoutException: Read timed out
+Location: at dev.fleetrelay.it.HarnessLifecycleTest.heldCall(HarnessLifecycleTest.java:218)
+
+== m23
+Exit: 1
+[ERROR] Tests run: 26, Failures: 0, Errors: 12, Skipped: 0, Time elapsed: 70.64 s <<< FAILURE! -- in dev.fleetrelay.it.HarnessLifecycleTest
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[1] 5.020 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[2] 5.006 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[3] 5.009 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(Read, boolean)[4] 5.008 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[1] 5.011 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[2] 5.010 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[3] 5.008 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[4] 5.008 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[1] 7.022 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[2] 5.028 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[3] 7.023 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[4] 5.030 s ERROR
+Causes: java.net.SocketTimeoutException: Read timed out
+Location: at dev.fleetrelay.it.HarnessLifecycleTest.heldCall(HarnessLifecycleTest.java:218)
+
+== w
+Exit: 1
+[ERROR] Tests run: 26, Failures: 0, Errors: 8, Skipped: 0, Time elapsed: 54.67 s <<< FAILURE! -- in dev.fleetrelay.it.HarnessLifecycleTest
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[1] 5.010 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[2] 5.008 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[3] 5.007 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(Read, boolean)[4] 5.008 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[1] 7.024 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[2] 5.028 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[3] 7.025 s ERROR
+dev.fleetrelay.it.HarnessLifecycleTest.responseCompletingInTheInterruptedSendWindowIsClosed(Read, boolean)[4] 5.028 s ERROR
+Causes: java.net.SocketTimeoutException: Read timed out
+Location: at dev.fleetrelay.it.HarnessLifecycleTest.heldCall(HarnessLifecycleTest.java:218)

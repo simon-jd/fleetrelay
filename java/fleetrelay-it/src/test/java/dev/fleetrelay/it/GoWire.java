@@ -7,10 +7,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.math.BigInteger;
+import java.net.ConnectException;
+import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,11 +24,16 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamReadConstraints;
@@ -42,7 +51,9 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>{@link #request}: Go's {@code request} helper. GET without a body, POST with one; {@code Content-Type:
  *       application/json} and {@code Authorization: Bearer dev-operator-token} on both; a 2 s bound for the whole
  *       exchange ({@code http.Client{Timeout: 2 * time.Second}}); any status of 300 or more is an error carrying the
- *       path, the status and the body. HTTP/1.1, as Go's client speaks to an {@code http://} URL.</li>
+ *       path, the status and the body. When that bound fires, or the calling thread is interrupted, the calling
+ *       thread cancels the exchange and closes the response body; it does not wait for the reader thread to notice
+ *       an interrupt. HTTP/1.1, as Go's client speaks to an {@code http://} URL.</li>
  *   <li>{@link #decode}: {@code json.NewDecoder(resp.Body).Decode(&x)} into the Go struct the test declares
  *       ({@code control.Command}, {@code control.Lease}, or the {@code {Devices []control.Device}} envelope). The Go
  *       test fails when that decode fails, so a body Go would reject is an error here too: a top-level value that is
@@ -172,10 +183,162 @@ final class GoWire {
         }
     }
 
+    /** The places where a {@link Hold} can stop the exchange thread. */
+    enum Point {
+        /** In {@code awaitSend}, after the request is handed to the client and before the wait for the headers. */
+        AWAIT,
+        /**
+         * In {@code awaitSend}, after the wait for the headers threw {@code InterruptedException} and before the
+         * response future is cancelled: the step where {@code HttpClient.send} cancels and rethrows.
+         */
+        INTERRUPTED,
+        /** After {@code awaitSend} returned the response and before the body is read. */
+        BODY
+    }
+
+    /** Test hook. Null (the default) does nothing. The tests of this module run one at a time. */
+    static volatile Hold hold;
+
+    /**
+     * Stops the exchange thread at one {@link Point} until the test releases it. A held thread ignores interrupts
+     * and sets its interrupt status again when released, so a hold only delays the thread; it does not change what
+     * the thread does afterwards.
+     */
+    static final class Hold {
+        private final Point point;
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private volatile CompletableFuture<?> response;
+
+        Hold(Point point) {
+            this.point = point;
+        }
+
+        boolean awaitEntered(long timeout, TimeUnit unit) throws InterruptedException {
+            return entered.await(timeout, unit);
+        }
+
+        /** Waits until the response future of the held exchange completes with a response, not with an error. */
+        boolean awaitResponse(long timeout, TimeUnit unit) throws InterruptedException {
+            try {
+                response.get(timeout, unit);
+                return true;
+            } catch (ExecutionException | CancellationException | TimeoutException e) {
+                return false;
+            }
+        }
+
+        void release() {
+            release.countDown();
+        }
+
+        private void at(Point here, CompletableFuture<?> pending) {
+            if (here != point) {
+                return;
+            }
+            response = pending;
+            entered.countDown();
+            boolean interrupted = false;
+            while (true) {
+                try {
+                    release.await();
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static void holdAt(Point point, CompletableFuture<?> pending) {
+        Hold current = hold;
+        if (current != null) {
+            current.at(point, pending);
+        }
+    }
+
+    /** The response body and the exchange future, so the caller can close both. */
+    private static final class Inflight {
+        private InputStream body;
+        private CompletableFuture<?> pending;
+        private boolean aborted;
+
+        void attach(CompletableFuture<?> exchange) {
+            boolean cancelNow;
+            synchronized (this) {
+                pending = exchange;
+                cancelNow = aborted;
+            }
+            if (cancelNow) {
+                exchange.cancel(true);
+            }
+        }
+
+        /** May run on the HTTP client's selector thread, so it does not close the stream itself. */
+        void accept(InputStream stream) {
+            boolean closeNow;
+            synchronized (this) {
+                if (body == null) {
+                    body = stream;
+                }
+                closeNow = aborted;
+            }
+            if (closeNow) {
+                Thread.ofVirtual().start(() -> closeQuietly(stream));
+            }
+        }
+
+        void abort() {
+            CompletableFuture<?> exchange;
+            InputStream stream;
+            synchronized (this) {
+                aborted = true;
+                exchange = pending;
+                stream = body;
+            }
+            if (exchange != null) {
+                exchange.cancel(true);
+            }
+            closeQuietly(stream);
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream == null) {
+            return;
+        }
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // The caller is already leaving the exchange.
+        }
+    }
+
     private static Reply send(HttpRequest request, String what, Read read) throws RequestException {
         var errorBody = new AtomicReference<ErrorBody>();
+        var inflight = new Inflight();
         var exchange = new FutureTask<>(() -> {
-            var response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            // Same early check as HttpClient.send: an interrupt before the exchange starts
+            // fails the call without opening a connection.
+            if (Thread.interrupted()) {
+                throw new InterruptedException();
+            }
+            CompletableFuture<HttpResponse<InputStream>> pending = HTTP.sendAsync(request, info -> {
+                var upstream = HttpResponse.BodyHandlers.ofInputStream().apply(info);
+                return HttpResponse.BodySubscribers.mapping(upstream, stream -> {
+                    // Published before the response future completes, so the caller can see it
+                    // once that future is done and also while it is still completing. This is the
+                    // only place the body is published.
+                    inflight.accept(stream);
+                    return stream;
+                });
+            });
+            inflight.attach(pending);
+            HttpResponse<InputStream> response = awaitSend(pending);
+            holdAt(Point.BODY, pending);
             try (InputStream body = response.body()) {
                 int status = response.statusCode();
                 if (read != Read.ALL && status >= 300) {
@@ -200,18 +363,70 @@ final class GoWire {
         try {
             return exchange.get(CLIENT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
+            inflight.abort();
             exchange.cancel(true);
             Thread.currentThread().interrupt();
             throw new RequestException(what + ": interrupted", e);
         } catch (ExecutionException e) {
             throw new RequestException(what + ": " + e.getCause(), e.getCause());
         } catch (TimeoutException e) {
+            inflight.abort();
             exchange.cancel(true);
             ErrorBody error = errorBody.get();
             if (error != null) {
                 return error.reply();
             }
             throw new RequestException(what + ": timeout after " + CLIENT_TIMEOUT, e);
+        }
+    }
+
+    /**
+     * The wait of {@code HttpClient.send} (JDK 25.0.5 {@code HttpClientImpl.send}): {@code get}; on
+     * {@code InterruptedException} cancel and rethrow; on {@code ExecutionException} the same exception wrappers.
+     * Body-read failures are not wrapped: they are thrown later, from the read, as with {@code send}. One difference:
+     * {@code send} waits on the client's internal future, while the public {@code sendAsync} future completes one
+     * {@code whenCompleteAsync} hop later on {@code CompletableFuture}'s default executor. Cancelling it still reaches
+     * the exchange, and no caller sees the hop: the response, the exceptions and the messages are the same.
+     */
+    private static HttpResponse<InputStream> awaitSend(CompletableFuture<HttpResponse<InputStream>> pending)
+            throws IOException, InterruptedException {
+        holdAt(Point.AWAIT, pending);
+        try {
+            return pending.get();
+        } catch (InterruptedException ie) {
+            holdAt(Point.INTERRUPTED, pending);
+            pending.cancel(true);
+            throw ie;
+        } catch (ExecutionException e) {
+            Throwable throwable = e.getCause();
+            String msg = throwable.getMessage();
+            if (throwable instanceof IllegalArgumentException) {
+                throw new IllegalArgumentException(msg, throwable);
+            } else if (throwable instanceof SecurityException) {
+                throw new SecurityException(msg, throwable);
+            } else if (throwable instanceof HttpConnectTimeoutException) {
+                var wrapped = new HttpConnectTimeoutException(msg);
+                wrapped.initCause(throwable);
+                throw wrapped;
+            } else if (throwable instanceof HttpTimeoutException) {
+                throw new HttpTimeoutException(msg);
+            } else if (throwable instanceof ConnectException) {
+                var wrapped = new ConnectException(msg);
+                wrapped.initCause(throwable);
+                throw wrapped;
+            } else if (throwable instanceof SSLHandshakeException) {
+                throw new SSLHandshakeException(msg, throwable);
+            } else if (throwable instanceof SSLException) {
+                throw new SSLException(msg, throwable);
+            } else if (throwable instanceof ProtocolException) {
+                var wrapped = new ProtocolException(msg);
+                wrapped.initCause(throwable);
+                throw wrapped;
+            } else if (throwable instanceof IOException) {
+                throw new IOException(msg, throwable);
+            } else {
+                throw new IOException(msg, throwable);
+            }
         }
     }
 

@@ -1,0 +1,235 @@
+RegParent and RstChild (in this directory), run with JDK 25.0.5 against two builds of GoWire.java: base is the
+file of afb5619 as it is (no base copy), fix is this package's file. RstChild drives GoWire as the interrupt rows
+of hangingResponseIsClosedOnTimeoutOrInterrupt do (ALL: GoWire.get; JSON: GoWire.request with Read.JSON).
+
+hold now     the selector thread is suspended at the first resumeReadEvent, so the client's read registration
+             is not applied; the server writes the headers and one body byte and interrupts the caller at once
+             (the test before awaitClientRead)
+control now  the same breakpoint, nothing suspended, interrupt at once
+hold await   as hold now, but the server waits until the client socket's rx_queue is 0 before it interrupts:
+             it reports the unread bytes 1 s after the write with the selector still suspended, has the
+             selector resumed, waits for 0, then interrupts (the test with awaitClientRead)
+
+An attempt whose child reports 'eof in request headers' stopped the selector before the client had sent its
+request (the first resumeReadEvent came before the request write); the client then times out after 2 s and the
+probe state was never reached. Such attempts are kept below and the case is run again.
+
+Commands (from the worktree root; DEPS is java/fleetrelay-core/target/classes plus the jackson-core 3.1.8,
+jackson-databind 3.1.8 and jackson-annotations 2.21 jars from the local Maven repository):
+java -m jdk.compiler/com.sun.tools.javac.Main -d OUT -cp DEPS GoWire.java docs/evidence/2026-12-02-phase3-gowire-cancel/RstChild.java
+java -m jdk.compiler/com.sun.tools.javac.Main -d PARENT docs/evidence/2026-12-02-phase3-gowire-cancel/RegParent.java
+java -cp PARENT RegParent OUT:DEPS ALL|JSON hold|control now|await
+
+== base ALL hold now
+Exit: 0
+  | Listening for transport dt_socket at address: 47643
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: http://127.0.0.1:35987/metrics: interrupted
+  | RESULT interrupted while the read registration was not applied: PEER java.net.SocketException: Connection reset after 1 ms
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== base ALL control now
+Exit: 0
+  | Listening for transport dt_socket at address: 35091
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT control: nothing suspended
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: http://127.0.0.1:33979/metrics: interrupted
+  | RESULT interrupted at once: PEER EOF after 1 ms
+  | RESUME
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== base ALL hold await
+Exit: 0
+  | Listening for transport dt_socket at address: 49705
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD unread bytes in the client socket 1 s after the write: 42
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+  | CHILD unread bytes reached 0 after 6 ms
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: http://127.0.0.1:36707/metrics: interrupted
+  | RESULT interrupted after the client read the response bytes: PEER EOF after 1 ms
+PARENT child exit 0
+
+== base JSON hold now
+Exit: 0
+  | Listening for transport dt_socket at address: 33297
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: /v1/commands/c: interrupted
+  | RESULT interrupted while the read registration was not applied: PEER java.net.SocketException: Connection reset after 1 ms
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== base JSON control now
+Exit: 0
+  | Listening for transport dt_socket at address: 57773
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT control: nothing suspended
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: /v1/commands/c: interrupted
+  | RESULT interrupted at once: PEER EOF after 1 ms
+  | RESUME
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== base JSON hold await
+Exit: 0
+  | Listening for transport dt_socket at address: 45729
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD unread bytes in the client socket 1 s after the write: 42
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+  | CHILD unread bytes reached 0 after 6 ms
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: /v1/commands/c: interrupted
+  | RESULT interrupted after the client read the response bytes: PEER EOF after 1 ms
+PARENT child exit 0
+
+== fix ALL hold now
+Exit: 0
+  | Listening for transport dt_socket at address: 42975
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+  | REQUEST READ
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: http://127.0.0.1:36931/metrics: interrupted
+  | RESULT interrupted while the read registration was not applied: PEER java.net.SocketException: Connection reset after 3 ms
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== fix ALL control now
+Exit: 0
+  | Listening for transport dt_socket at address: 40873
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT control: nothing suspended
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: http://127.0.0.1:38469/metrics: interrupted
+  | RESULT interrupted at once: PEER EOF after 2 ms
+  | RESUME
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== fix ALL hold await
+Exit: 0
+  | Listening for transport dt_socket at address: 40245
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+  | REQUEST READ
+  | CHILD parent said: GO
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | CHILD unread bytes in the client socket 1 s after the write: 42
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+  | CHILD unread bytes reached 0 after 6 ms
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: http://127.0.0.1:46541/metrics: interrupted
+  | RESULT interrupted after the client read the response bytes: PEER EOF after 2 ms
+PARENT child exit 0
+
+== fix JSON hold now
+Exit: 0
+  | Listening for transport dt_socket at address: 56857
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-0
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: /v1/commands/c: interrupted
+  | RESULT interrupted while the read registration was not applied: PEER java.net.SocketException: Connection reset after 6 ms
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== fix JSON control now
+Exit: 0
+  | Listening for transport dt_socket at address: 36987
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-0
+PARENT control: nothing suspended
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: /v1/commands/c: interrupted
+  | RESULT interrupted at once: PEER EOF after 3 ms
+  | RESUME
+  | CHILD parent said: RESUMED
+PARENT child exit 0
+
+== fix JSON hold await attempt 1
+Exit: 1
+  | Listening for transport dt_socket at address: 41155
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | Exception in thread "main" java.lang.IllegalStateException: eof in request headers
+  | 	at dev.fleetrelay.it.RstChild.main(RstChild.java:60)
+PARENT child never read the request
+PARENT child never asked to resume
+Exception in thread "main" com.sun.jdi.VMDisconnectedException: connection is closed
+	at jdk.jdi/com.sun.tools.jdi.TargetVM.send(TargetVM.java:294)
+	at jdk.jdi/com.sun.tools.jdi.VirtualMachineImpl.sendToTarget(VirtualMachineImpl.java:1171)
+	at jdk.jdi/com.sun.tools.jdi.PacketStream.send(PacketStream.java:79)
+	at jdk.jdi/com.sun.tools.jdi.JDWP$ThreadReference$Resume.enqueueCommand(JDWP.java:5292)
+	at jdk.jdi/com.sun.tools.jdi.ThreadReferenceImpl.resume(ThreadReferenceImpl.java:238)
+	at RegParent.main(RegParent.java:131)
+
+== fix JSON hold await attempt 2
+Exit: 0
+  | Listening for transport dt_socket at address: 50607
+PARENT breakpoint set at jdk.internal.net.http.SocketTube$InternalReadPublisher$InternalReadSubscription:783
+PARENT resumeReadEvent hit on thread HttpClient-1-Worker-1
+PARENT suspended thread HttpClient-1-SelectorManager before the read registration is applied
+  | REQUEST READ
+  | CHILD parent said: GO
+  | CHILD unread bytes in the client socket 1 s after the write: 42
+  | RESUME
+PARENT resumed thread HttpClient-1-SelectorManager
+  | CHILD parent said: RESUMED
+  | CHILD unread bytes reached 0 after 9 ms
+  | CHILD caller interrupted
+  | CHILD caller joined=true failure=dev.fleetrelay.it.GoWire$RequestException: /v1/commands/c: interrupted
+  | RESULT interrupted after the client read the response bytes: PEER EOF after 2 ms
+PARENT child exit 0

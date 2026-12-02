@@ -1,0 +1,36 @@
+Control for responseCompletingInTheInterruptedSendWindowIsClosed on the same base copy. The test was
+changed as below: the hold is released as soon as the exchange thread enters it, and the server writes
+no response. The base code then cancels a response future that is not done yet, and the connection
+closes. So in the reproduction it is the response completing inside the window that leaves the
+connection open, not the hold.
+Parameters of each test, in CsvSource order: [1] ALL, false; [2] ALL, true; [3] JSON, false; [4] JSON, true.
+
+Test change (not committed; applied only for this run):
+--- a/java/fleetrelay-it/src/test/java/dev/fleetrelay/it/HarnessLifecycleTest.java
++++ b/java/fleetrelay-it/src/test/java/dev/fleetrelay/it/HarnessLifecycleTest.java
+@@ -139,10 +139,6 @@
+                 caller.interrupt();
+             }
+             if (enteredBeforeEof(hold, peer)) {
+-                writePartialResponse(peer);
+-                assertThat(hold.awaitResponse(5, TimeUnit.SECONDS))
+-                        .as("response completed while the exchange thread is in the window")
+-                        .isTrue();
+                 hold.release();
+             }
+         });
+
+Command (from the worktree root, on a copy of the tree with the base copy and the changed test in place):
+java/scripts/mvn -B -pl fleetrelay-it -am test -Dtest=HarnessLifecycleTest#responseCompletingInTheInterruptedSendWindowIsClosed -Dsurefire.failIfNoSpecifiedTests=false
+
+Exit: 0
+
+[INFO] -------------------------------------------------------
+[INFO]  T E S T S
+[INFO] -------------------------------------------------------
+[INFO] Running dev.fleetrelay.it.HarnessLifecycleTest
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 4.300 s -- in dev.fleetrelay.it.HarnessLifecycleTest
+[INFO] 
+[INFO] Results:
+[INFO] 
+[INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0

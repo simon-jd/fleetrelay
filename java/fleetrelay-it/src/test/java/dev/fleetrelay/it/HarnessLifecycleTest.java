@@ -8,6 +8,7 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -111,6 +112,7 @@ class HarnessLifecycleTest {
                 InputStream input = peer.getInputStream();
                 peer.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{")
                         .getBytes(StandardCharsets.US_ASCII));
+                awaitClientRead(peer);
                 if (interrupt) {
                     caller.interrupt();
                 }
@@ -121,6 +123,187 @@ class HarnessLifecycleTest {
                 caller.interrupt();
             }
         }
+    }
+
+    /**
+     * The window of {@code HttpClient.send}: the exchange thread's wait for the headers was interrupted, the response
+     * future is not cancelled yet, and the response completes right then. Code that relies on that thread to cancel
+     * the exchange drops the response with its connection open. The fixed caller cancels the exchange itself before
+     * it interrupts the exchange thread, so that thread never reaches the window and the hold stays unused.
+     */
+    @ParameterizedTest
+    @CsvSource({"ALL, false", "ALL, true", "JSON, false", "JSON, true"})
+    void responseCompletingInTheInterruptedSendWindowIsClosed(GoWire.Read read, boolean interrupt) throws Exception {
+        var hold = new GoWire.Hold(GoWire.Point.INTERRUPTED);
+        heldCall(hold, read, interrupt, (peer, caller) -> {
+            if (interrupt) {
+                caller.interrupt();
+            }
+            if (enteredBeforeEof(hold, peer)) {
+                writePartialResponse(peer);
+                assertThat(hold.awaitResponse(5, TimeUnit.SECONDS))
+                        .as("response completed while the exchange thread is in the window")
+                        .isTrue();
+                hold.release();
+            }
+        });
+    }
+
+    /**
+     * The exchange thread is held before it waits for the headers, and the server sends nothing. Interrupting that
+     * thread changes nothing until it moves on, so the caller has to cancel the exchange itself.
+     */
+    @ParameterizedTest
+    @CsvSource({"ALL, false", "ALL, true", "JSON, false", "JSON, true"})
+    void abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders(GoWire.Read read, boolean interrupt)
+            throws Exception {
+        var hold = new GoWire.Hold(GoWire.Point.AWAIT);
+        heldCall(hold, read, interrupt, (peer, caller) -> {
+            assertThat(hold.awaitEntered(5, TimeUnit.SECONDS)).as("exchange thread held before the wait").isTrue();
+            if (interrupt) {
+                caller.interrupt();
+            }
+        });
+    }
+
+    /**
+     * The exchange thread is held after it has the response and before it reads the body. Interrupting that thread
+     * changes nothing until it reaches the read, so the caller has to close the body itself.
+     */
+    @ParameterizedTest
+    @CsvSource({"ALL, false", "ALL, true", "JSON, false", "JSON, true"})
+    void abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead(GoWire.Read read, boolean interrupt)
+            throws Exception {
+        var hold = new GoWire.Hold(GoWire.Point.BODY);
+        heldCall(hold, read, interrupt, (peer, caller) -> {
+            writePartialResponse(peer);
+            assertThat(hold.awaitEntered(5, TimeUnit.SECONDS)).as("exchange thread held before the read").isTrue();
+            if (interrupt) {
+                caller.interrupt();
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface FakeServer {
+        void serve(Socket peer, Thread caller) throws Exception;
+    }
+
+    /**
+     * One call with {@code hold} set, against a server that has read the request and then runs {@code server}.
+     * Afterwards the peer must read EOF within its 5 s timeout, and the call must have failed with "interrupted" or
+     * "timeout". A hold that {@code server} did not release is released only after these checks.
+     */
+    private static void heldCall(GoWire.Hold hold, GoWire.Read read, boolean interrupt, FakeServer server)
+            throws Exception {
+        GoWire.hold = hold;
+        try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5000);
+            var failure = new AtomicReference<Throwable>();
+            Thread caller = Thread.ofVirtual().start(() -> {
+                try {
+                    String base = "http://127.0.0.1:" + listener.getLocalPort();
+                    if (read == GoWire.Read.JSON) {
+                        GoWire.request(base, "/v1/commands/c", null, read);
+                    } else {
+                        GoWire.get(base + "/metrics");
+                    }
+                } catch (GoWire.RequestException e) {
+                    failure.set(e);
+                }
+            });
+            try (Socket peer = listener.accept()) {
+                readHeaders(peer);
+                server.serve(peer, caller);
+                assertThat(peer.getInputStream().read()).as("peer observes the aborted HTTP exchange").isEqualTo(-1);
+                assertThat(caller.join(Duration.ofSeconds(5))).isTrue();
+                assertThat(failure.get()).hasMessageContaining(interrupt ? "interrupted" : "timeout");
+            } finally {
+                hold.release();
+                caller.interrupt();
+                caller.join(Duration.ofSeconds(5));
+            }
+        } finally {
+            GoWire.hold = null;
+        }
+    }
+
+    private static void writePartialResponse(Socket peer) throws IOException {
+        peer.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{")
+                .getBytes(StandardCharsets.US_ASCII));
+        peer.getOutputStream().flush();
+    }
+
+    /**
+     * Waits up to 5 s until the exchange thread enters {@code hold} (true) or the peer reads EOF (false). The client
+     * sends nothing after the request, so any byte fails the test.
+     */
+    private static boolean enteredBeforeEof(GoWire.Hold hold, Socket peer) throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        peer.setSoTimeout(20);
+        try {
+            while (System.nanoTime() < deadline) {
+                if (hold.awaitEntered(0, TimeUnit.MILLISECONDS)) {
+                    return true;
+                }
+                try {
+                    assertThat(peer.getInputStream().read()).as("client sends nothing after the request").isEqualTo(-1);
+                    return false;
+                } catch (SocketTimeoutException notYet) {
+                    // Neither yet.
+                }
+            }
+            throw new AssertionError("neither the hold nor EOF within 5 s");
+        } finally {
+            peer.setSoTimeout(5000);
+        }
+    }
+
+    /**
+     * Waits up to 5 s until the client's end of {@code peer} holds no unread bytes, so that a close by the client sends
+     * FIN and the peer reads EOF. Linux answers the close of a socket that still holds unread bytes with RST, and the
+     * JDK client closes its socket at once, without shutting down output first, when that socket is not registered
+     * with the client's selector: between a read that found nothing and the selector applying the next read
+     * registration. A caller that aborts in that gap, after the server has written, makes the peer read
+     * "Connection reset" instead of EOF, with the base GoWire as with this one. The client's unread byte count is the
+     * rx_queue column of its row in /proc/net/tcp or /proc/net/tcp6.
+     */
+    private static void awaitClientRead(Socket peer) throws IOException, InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            long unread = clientUnread(peer.getPort(), peer.getLocalPort());
+            if (unread == 0) {
+                return;
+            }
+            if (System.nanoTime() - deadline > 0) {
+                throw new AssertionError("the client left " + unread + " bytes unread for 5 s");
+            }
+            Thread.sleep(1);
+        }
+    }
+
+    /** The rx_queue of the TCP socket from {@code clientPort} to {@code serverPort} on this host. */
+    private static long clientUnread(int clientPort, int serverPort) throws IOException {
+        for (String table : List.of("/proc/net/tcp", "/proc/net/tcp6")) {
+            List<String> rows;
+            try {
+                rows = Files.readAllLines(Path.of(table));
+            } catch (NoSuchFileException noIpv6) {
+                continue;
+            }
+            for (String row : rows.subList(1, rows.size())) {
+                // sl, local_address, rem_address, st, tx_queue:rx_queue, ...; addresses end in :<hex port>
+                String[] f = row.trim().split("\\s+");
+                if (hexPort(f[1]) == clientPort && hexPort(f[2]) == serverPort) {
+                    return Long.parseLong(f[4].substring(f[4].indexOf(':') + 1), 16);
+                }
+            }
+        }
+        throw new AssertionError("no TCP socket from port " + clientPort + " to port " + serverPort);
+    }
+
+    private static int hexPort(String address) {
+        return Integer.parseInt(address.substring(address.lastIndexOf(':') + 1), 16);
     }
 
     @ParameterizedTest

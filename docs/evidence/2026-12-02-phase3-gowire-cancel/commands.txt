@@ -1,0 +1,40 @@
+All commands run from the worktree root. The base copy, the window control and the mutants ran on a copy of the
+tree, so the worktree kept the fixed sources.
+
+Base copy (GoWire.java of afb5619 plus base-copy.diff):
+git show afb5619caf3c55bb00006a52891249b27c77d05b:java/fleetrelay-it/src/test/java/dev/fleetrelay/it/GoWire.java > java/fleetrelay-it/src/test/java/dev/fleetrelay/it/GoWire.java
+patch -p1 < docs/evidence/2026-12-02-phase3-gowire-cancel/base-copy.diff
+
+Base reproduction (exit 1, tests 12, failures 0, errors 12, skipped 0):
+java/scripts/mvn -B -pl fleetrelay-it -am test -Dtest=HarnessLifecycleTest#responseCompletingInTheInterruptedSendWindowIsClosed+abortCancelsTheExchangeWhileTheExchangeThreadIsHeldBeforeTheHeaders+abortClosesTheBodyWhileTheExchangeThreadIsHeldBeforeTheRead -Dsurefire.failIfNoSpecifiedTests=false
+
+Window control (base copy, plus the test change shown in window-control.txt; exit 0, tests 4, failures 0, errors 0, skipped 0):
+java/scripts/mvn -B -pl fleetrelay-it -am test -Dtest=HarnessLifecycleTest#responseCompletingInTheInterruptedSendWindowIsClosed -Dsurefire.failIfNoSpecifiedTests=false
+
+Mutants (the fixed GoWire.java, then for NAME in m1 m2 m3 m23 w; each exit 1):
+patch -p1 < docs/evidence/2026-12-02-phase3-gowire-cancel/mutant-NAME.diff
+java/scripts/mvn -B -pl fleetrelay-it -am test -Dtest=HarnessLifecycleTest -Dsurefire.failIfNoSpecifiedTests=false
+
+Reset probe (rst-probe.txt; DEPS is java/fleetrelay-core/target/classes plus the jackson-core 3.1.8,
+jackson-databind 3.1.8 and jackson-annotations 2.21 jars from the local Maven repository; GoWire.java is the base
+file of afb5619 or the fixed one, compiled into its own OUT):
+java -m jdk.compiler/com.sun.tools.javac.Main -d OUT -cp DEPS GoWire.java docs/evidence/2026-12-02-phase3-gowire-cancel/RstChild.java
+java -m jdk.compiler/com.sun.tools.javac.Main -d PARENT docs/evidence/2026-12-02-phase3-gowire-cancel/RegParent.java
+java -cp PARENT RegParent OUT:DEPS ALL|JSON hold|control now|await
+
+Fix reproduction (the fixed sources; exit 0, tests 32, failures 0, errors 0, skipped 0):
+java/scripts/mvn -B -pl fleetrelay-it -am test -Dtest=HarnessLifecycleTest,GoWireTest -Dsurefire.failIfNoSpecifiedTests=false
+
+Each of the 30 focused runs, after deleting java/fleetrelay-it/target/surefire-reports/TEST-dev.fleetrelay.it.HarnessLifecycleTest.xml:
+java/scripts/mvn -B -pl fleetrelay-it -am test -Dtest=HarnessLifecycleTest -Dsurefire.failIfNoSpecifiedTests=false
+java/scripts/require-tests fleetrelay-it HarnessLifecycleTest
+
+Machine record:
+java/scripts/host-state p3-12
+
+Strict clean verify (acceptance commands 1 and 2, exit 0):
+FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B clean verify
+java/scripts/require-tests fleetrelay-it HarnessLifecycleTest GoWireTest
+
+Evidence check:
+python3 -B docs/evidence/2026-12-02-phase3-gowire-cancel/check.py

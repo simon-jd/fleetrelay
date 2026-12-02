@@ -1,0 +1,192 @@
+--- a/java/fleetrelay-it/src/test/java/dev/fleetrelay/it/GoWire.java
++++ b/java/fleetrelay-it/src/test/java/dev/fleetrelay/it/GoWire.java
+@@ -7,10 +7,14 @@
+ import java.io.InputStream;
+ import java.io.InputStreamReader;
+ import java.math.BigInteger;
++import java.net.ConnectException;
++import java.net.ProtocolException;
+ import java.net.URI;
+ import java.net.http.HttpClient;
++import java.net.http.HttpConnectTimeoutException;
+ import java.net.http.HttpRequest;
+ import java.net.http.HttpResponse;
++import java.net.http.HttpTimeoutException;
+ import java.nio.charset.StandardCharsets;
+ import java.time.Duration;
+ import java.time.Instant;
+@@ -20,11 +24,16 @@
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.concurrent.CancellationException;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.CountDownLatch;
+ import java.util.concurrent.ExecutionException;
+ import java.util.concurrent.FutureTask;
+ import java.util.concurrent.TimeUnit;
+ import java.util.concurrent.TimeoutException;
+ import java.util.concurrent.atomic.AtomicReference;
++import javax.net.ssl.SSLException;
++import javax.net.ssl.SSLHandshakeException;
+ import tools.jackson.core.JsonParser;
+ import tools.jackson.core.JsonToken;
+ import tools.jackson.core.StreamReadConstraints;
+@@ -172,10 +181,88 @@
+         }
+     }
+ 
++    /** The places where a {@link Hold} can stop the exchange thread. */
++    enum Point {
++        /** In {@code awaitSend}, after the request is handed to the client and before the wait for the headers. */
++        AWAIT,
++        /**
++         * In {@code awaitSend}, after the wait for the headers threw {@code InterruptedException} and before the
++         * response future is cancelled: the step where {@code HttpClient.send} cancels and rethrows.
++         */
++        INTERRUPTED,
++        /** After {@code awaitSend} returned the response and before the body is read. */
++        BODY
++    }
++
++    /** Test hook. Null (the default) does nothing. The tests of this module run one at a time. */
++    static volatile Hold hold;
++
++    /**
++     * Stops the exchange thread at one {@link Point} until the test releases it. A held thread ignores interrupts
++     * and sets its interrupt status again when released, so a hold only delays the thread; it does not change what
++     * the thread does afterwards.
++     */
++    static final class Hold {
++        private final Point point;
++        private final CountDownLatch entered = new CountDownLatch(1);
++        private final CountDownLatch release = new CountDownLatch(1);
++        private volatile CompletableFuture<?> response;
++
++        Hold(Point point) {
++            this.point = point;
++        }
++
++        boolean awaitEntered(long timeout, TimeUnit unit) throws InterruptedException {
++            return entered.await(timeout, unit);
++        }
++
++        /** Waits until the response future of the held exchange completes with a response, not with an error. */
++        boolean awaitResponse(long timeout, TimeUnit unit) throws InterruptedException {
++            try {
++                response.get(timeout, unit);
++                return true;
++            } catch (ExecutionException | CancellationException | TimeoutException e) {
++                return false;
++            }
++        }
++
++        void release() {
++            release.countDown();
++        }
++
++        private void at(Point here, CompletableFuture<?> pending) {
++            if (here != point) {
++                return;
++            }
++            response = pending;
++            entered.countDown();
++            boolean interrupted = false;
++            while (true) {
++                try {
++                    release.await();
++                    break;
++                } catch (InterruptedException e) {
++                    interrupted = true;
++                }
++            }
++            if (interrupted) {
++                Thread.currentThread().interrupt();
++            }
++        }
++    }
++
++    private static void holdAt(Point point, CompletableFuture<?> pending) {
++        Hold current = hold;
++        if (current != null) {
++            current.at(point, pending);
++        }
++    }
++
+     private static Reply send(HttpRequest request, String what, Read read) throws RequestException {
+         var errorBody = new AtomicReference<ErrorBody>();
+         var exchange = new FutureTask<>(() -> {
+-            var response = HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
++            var response = jdkSend(request);
++            holdAt(Point.BODY, null);
+             try (InputStream body = response.body()) {
+                 int status = response.statusCode();
+                 if (read != Read.ALL && status >= 300) {
+@@ -215,6 +302,67 @@
+         }
+     }
+ 
++    /**
++     * {@code HTTP.send(request, BodyHandlers.ofInputStream())} written out as JDK 25.0.5 {@code HttpClientImpl.send}
++     * runs it, so that the hold points exist: the early interrupt check, {@code sendAsync}, then {@link #awaitSend}.
++     */
++    private static HttpResponse<InputStream> jdkSend(HttpRequest request) throws IOException, InterruptedException {
++        if (Thread.interrupted()) {
++            throw new InterruptedException();
++        }
++        return awaitSend(HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream()));
++    }
++
++    /**
++     * The wait of {@code HttpClient.send} (JDK 25.0.5 {@code HttpClientImpl.send}): {@code get}; on
++     * {@code InterruptedException} cancel and rethrow; on {@code ExecutionException} the same exception wrappers.
++     * Body-read failures are not wrapped: they are thrown later, from the read, as with {@code send}. One difference:
++     * {@code send} waits on the client's internal future, while the public {@code sendAsync} future completes one
++     * {@code whenCompleteAsync} hop later on {@code CompletableFuture}'s default executor. Cancelling it still reaches
++     * the exchange, and no caller sees the hop: the response, the exceptions and the messages are the same.
++     */
++    private static HttpResponse<InputStream> awaitSend(CompletableFuture<HttpResponse<InputStream>> pending)
++            throws IOException, InterruptedException {
++        holdAt(Point.AWAIT, pending);
++        try {
++            return pending.get();
++        } catch (InterruptedException ie) {
++            holdAt(Point.INTERRUPTED, pending);
++            pending.cancel(true);
++            throw ie;
++        } catch (ExecutionException e) {
++            Throwable throwable = e.getCause();
++            String msg = throwable.getMessage();
++            if (throwable instanceof IllegalArgumentException) {
++                throw new IllegalArgumentException(msg, throwable);
++            } else if (throwable instanceof SecurityException) {
++                throw new SecurityException(msg, throwable);
++            } else if (throwable instanceof HttpConnectTimeoutException) {
++                var wrapped = new HttpConnectTimeoutException(msg);
++                wrapped.initCause(throwable);
++                throw wrapped;
++            } else if (throwable instanceof HttpTimeoutException) {
++                throw new HttpTimeoutException(msg);
++            } else if (throwable instanceof ConnectException) {
++                var wrapped = new ConnectException(msg);
++                wrapped.initCause(throwable);
++                throw wrapped;
++            } else if (throwable instanceof SSLHandshakeException) {
++                throw new SSLHandshakeException(msg, throwable);
++            } else if (throwable instanceof SSLException) {
++                throw new SSLException(msg, throwable);
++            } else if (throwable instanceof ProtocolException) {
++                var wrapped = new ProtocolException(msg);
++                wrapped.initCause(throwable);
++                throw wrapped;
++            } else if (throwable instanceof IOException) {
++                throw new IOException(msg, throwable);
++            } else {
++                throw new IOException(msg, throwable);
++            }
++        }
++    }
++
+     /** Locate one value without waiting for EOF. One framing character per byte preserves the original bytes
+      * for decode(), including raw timestamp escapes and ill-formed UTF-8 inside strings. */
+     static byte[] firstJsonValue(InputStream input) throws IOException {
