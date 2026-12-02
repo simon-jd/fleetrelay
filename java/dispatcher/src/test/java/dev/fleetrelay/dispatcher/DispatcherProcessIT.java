@@ -161,6 +161,36 @@ class DispatcherProcessIT {
         }
     }
 
+    /** Keyword/value {@code DATABASE_URL} with {@code PGPASSWORD} reaches {@code /readyz}. */
+    @Test
+    void keywordValueDsnWithPgPassword() throws Exception {
+        try (PrivateDb db = PrivateDb.open(); PrivateRedis redis = PrivateRedis.start()) {
+            URI uri = URI.create(db.dsn);
+            String[] userInfo = uri.getUserInfo().split(":", 2);
+            String dbName = uri.getPath().substring(1);
+            String keyword = "host=" + uri.getHost() + " port=" + uri.getPort() + " user=" + userInfo[0] + " dbname="
+                    + dbName + " sslmode=disable";
+            int port = FreePort.ephemeral();
+            Map<String, String> env = new HashMap<>();
+            // An empty PG* value is unset for pgconn and PgUrl; this keeps the build machine's PG* out of the child.
+            for (String name : new String[] {"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSFILE", "PGAPPNAME", "PGCONNECT_TIMEOUT", "PGSSLMODE",
+                "PGSSLKEY", "PGSSLCERT", "PGSSLSNI", "PGSSLROOTCERT", "PGSSLPASSWORD", "PGSSLNEGOTIATION",
+                "PGTARGETSESSIONATTRS", "PGSERVICE", "PGSERVICEFILE", "PGTZ", "PGOPTIONS"}) {
+                env.put(name, "");
+            }
+            env.put("DATABASE_URL", keyword);
+            env.put("PGPASSWORD", userInfo[1]);
+            env.put("REDIS_ADDR", redis.address);
+            env.put("METRICS_ADDR", "127.0.0.1:" + port);
+            ManagedProcess process = ManagedProcess.start(Support.launcher(), env);
+            try {
+                process.awaitHttp200(url(port, "/readyz"), Duration.ofSeconds(20));
+            } finally {
+                process.close();
+            }
+        }
+    }
+
     private static void assertWhole(String body, long pending, long waiting) {
         assertThat(body).matches(Support.metricsAgePattern(pending, waiting));
     }

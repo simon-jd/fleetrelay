@@ -109,7 +109,15 @@ public final class PostgresStore implements Store, AutoCloseable {
         cfg.setJdbcUrl(url.jdbcUrl());
         cfg.setDataSourceProperties(url.properties());
         cfg.setMaximumPoolSize(url.maxPoolSize());
-        cfg.setMinimumIdle(Math.min(url.minPoolSize(), url.maxPoolSize()));
+        // pgxpool accepts a negative pool_min_conns and keeps no idle connections for it; Hikari rejects a negative.
+        cfg.setMinimumIdle(Math.max(0, Math.min(url.minPoolSize(), url.maxPoolSize())));
+        // 0 keeps Hikari's default. A pgx duration Hikari cannot express (below its minimum, or 0) stays 0.
+        if (url.maxLifetimeMs() > 0) {
+            cfg.setMaxLifetime(url.maxLifetimeMs());
+        }
+        if (url.idleTimeoutMs() > 0) {
+            cfg.setIdleTimeout(url.idleTimeoutMs());
+        }
         HikariDataSource ds = new HikariDataSource(cfg);
         PostgresStore store = new PostgresStore(ds, ds, url);
         try {

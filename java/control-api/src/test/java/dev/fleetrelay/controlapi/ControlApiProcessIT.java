@@ -370,42 +370,31 @@ class ControlApiProcessIT {
     }
 
     /**
-     * D-22 (AM13 c): DATABASE_URL forms pgx accepts and the frozen PgUrl does not. Without REDIS_ADDR, Go opens the
-     * database and then exits 1 with the REDIS_ADDR message; Java exits 1 with "postgres unavailable" and the reason.
+     * A keyword/value {@code DATABASE_URL} plus {@code PGPASSWORD} opens the fixture database. {@code /readyz} is 200
+     * with Redis up.
      */
     @Test
-    void databaseUrlFormsPgxAcceptsAndPgUrlRejects() throws Exception {
-        try (PostgresFixture db = PostgresFixture.open()) {
+    void keywordValueDsnWithPgPassword() throws Exception {
+        try (PostgresFixture db = PostgresFixture.open();
+                dev.fleetrelay.testsupport.RedisFixture redis = dev.fleetrelay.testsupport.RedisFixture.open()) {
             java.net.URI uri = java.net.URI.create(db.dsn);
             String[] userInfo = uri.getUserInfo().split(":", 2);
             String dbName = uri.getPath().substring(1);
-            String keyword = "host=" + uri.getHost() + " port=" + uri.getPort() + " user=" + userInfo[0] + " password="
-                    + userInfo[1] + " dbname=" + dbName + " sslmode=disable";
-            String noPassword = "postgres://" + userInfo[0] + "@" + uri.getHost() + ":" + uri.getPort() + "/" + dbName
-                    + "?sslmode=disable";
-            Object[][] forms = {{keyword, null, "unsupported database URL"}, {noPassword, userInfo[1], "password"}};
-            for (Object[] form : forms) {
-                for (Path binary : both()) {
-                    Map<String, String> env = env("127.0.0.1:0");
-                    env.put("DATABASE_URL", (String) form[0]);
-                    if (form[1] != null) {
-                        env.put("PGPASSWORD", (String) form[1]);
-                    }
-                    try (ManagedProcess p = ManagedProcess.start(binary, env)) {
-                        assertThat(awaitExit(p)).as(side(binary)).isEqualTo(1);
-                        String log = log(p);
-                        evidence("D-22 " + side(binary) + " " + (form[1] == null ? "keyword/value DSN" : "PGPASSWORD")
-                                + " exit=" + p.exitCode() + " log=" + log.replace('\n', ' '));
-                        if (binary.equals(goBinary)) {
-                            assertThat(log).as("Go opened the database")
-                                    .contains("REDIS_ADDR is required with durable mode to enforce REQUIRE_ONLINE")
-                                    .doesNotContain("postgres unavailable");
-                        } else {
-                            assertThat(log).contains("\"msg\":\"postgres unavailable\"")
-                                    .containsIgnoringCase((String) form[2]);
-                        }
-                    }
-                }
+            String keyword = "host=" + uri.getHost() + " port=" + uri.getPort() + " user=" + userInfo[0] + " dbname="
+                    + dbName + " sslmode=disable";
+            Map<String, String> env = env("127.0.0.1:0");
+            // An empty PG* value is unset for pgconn and PgUrl; this keeps the build machine's PG* out of the child.
+            for (String name : new String[] {"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSFILE", "PGAPPNAME", "PGCONNECT_TIMEOUT", "PGSSLMODE",
+                "PGSSLKEY", "PGSSLCERT", "PGSSLSNI", "PGSSLROOTCERT", "PGSSLPASSWORD", "PGSSLNEGOTIATION",
+                "PGTARGETSESSIONATTRS", "PGSERVICE", "PGSERVICEFILE", "PGTZ", "PGOPTIONS"}) {
+                env.put(name, "");
+            }
+            env.put("DATABASE_URL", keyword);
+            env.put("PGPASSWORD", userInfo[1]);
+            env.put("REDIS_ADDR", redis.address);
+            try (ManagedProcess p = ManagedProcess.start(javaLauncher, env)) {
+                int port = listeningPort(p.pid());
+                assertThat(get("127.0.0.1", port, "/readyz").status()).isEqualTo(200);
             }
         }
     }

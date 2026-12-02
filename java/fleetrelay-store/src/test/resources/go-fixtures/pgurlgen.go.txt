@@ -1,0 +1,918 @@
+// Generator for the pgx v5.7.6 connection-string golden. check-go-goldens copies this file to
+// build/_pgurlgen/main.go and runs: go run . <out-dir>
+//
+// The golden records each input and pgxpool.ParseConfig's result. It never prints the account
+// name, the home directory, the host name, or a /home/ path. A row with no user prints user=os-user
+// after checking the resolved user is the process user. A default host prints default-socket-dir or
+// localhost, never the directory.
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net/url"
+	"os"
+	"os/user"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	serviceFile = "/tmp/fleetrelay-p3-2-service.conf"
+	rootCA      = "/tmp/fleetrelay-p3-2-root.crt"
+	notCert     = "/tmp/fleetrelay-p3-2-notcert.crt"
+	clientCert  = "/tmp/fleetrelay-p3-2-client.crt"
+	clientKey   = "/tmp/fleetrelay-p3-2-client.key"
+	missingRoot = "/tmp/fleetrelay-p3-2-no-such-root.crt"
+	missingCert = "/tmp/fleetrelay-p3-2-no-such.crt"
+	missingKey  = "/tmp/fleetrelay-p3-2-no-such.key"
+	lockFile    = "/tmp/fleetrelay-p3-2.lock"
+)
+
+// tempFiles are written before the table runs and removed on every exit, die included, but only by
+// the run that holds the lock.
+var tempFiles = []string{serviceFile, rootCA, notCert, clientCert, clientKey}
+
+// lockHandle keeps the lock's descriptor open (and out of the garbage collector) until the process exits.
+var lockHandle *os.File
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Stderr.WriteString("usage: pgurlgen <out-dir>\n")
+		os.Exit(2)
+	}
+	lockTempFiles()
+	refuseMachineFiles()
+	for _, f := range []string{missingRoot, missingCert, missingKey} {
+		if _, err := os.Stat(f); err == nil {
+			die("a file the table expects to be missing exists")
+		}
+	}
+	writeServiceFile()
+	writeTLSFiles()
+	defer cleanup()
+
+	var b strings.Builder
+	table := rows()
+	b.WriteString("count:")
+	b.WriteString(strconv.Itoa(len(table)))
+	b.WriteByte('\n')
+	seen := map[string]bool{}
+	for _, row := range table {
+		if seen[row.id] {
+			die("duplicate row")
+		}
+		seen[row.id] = true
+		if strings.Contains(row.dsn, "\n") {
+			die("dsn has a newline")
+		}
+		writeRow(&b, row)
+	}
+	guard([]byte(b.String()))
+	if err := os.WriteFile(filepath.Join(os.Args[1], "pgurl.txt"), []byte(b.String()), 0o644); err != nil {
+		die("cannot write golden")
+	}
+}
+
+type row struct {
+	id       string
+	dsn      string
+	java     string
+	maskUser bool
+	classify bool
+	env      [][2]string
+}
+
+func rows() []row {
+	same := "same"
+	app := "user=pgurl_app password=pgurl_pw host=db.example dbname=fleet sslmode=disable"
+	return []row{
+		{id: "url-user-password-host-port-db", dsn: "postgres://pgurl_app:pgurl_pw@db.example:6543/fleet?sslmode=disable", java: same},
+		{id: "url-postgresql-scheme", dsn: "postgresql://pgurl_app:pgurl_pw@db.example:5432/fleet?sslmode=disable", java: same},
+		{id: "url-no-port", dsn: "postgres://pgurl_app@db.example/fleet", java: same},
+		{id: "url-no-password", dsn: "postgres://pgurl_app@db.example:5432/fleet", java: same},
+		{id: "url-no-user", dsn: "postgres://db.example:5432/fleet", java: same, maskUser: true},
+		{id: "url-no-database", dsn: "postgres://pgurl_app@db.example:5432", java: same},
+		{id: "url-empty-host", dsn: "postgres:///fleetdb", classify: true, maskUser: true},
+		{id: "url-percent-encoding", dsn: "postgres://pgurl_app:p%40ss@db.example:5432/fleet%31", java: same},
+		{id: "url-plus-userinfo", dsn: "postgres://pgurl_app:a+b@db.example/fleet", java: same},
+		{id: "url-plus-query", dsn: "postgres://db.example/fleet?password=a+b", java: same, maskUser: true},
+		{id: "url-query-overrides-user", dsn: "postgres://old:oldpw@db.example/fleet?user=pgurl_app&password=pgurl_pw", java: same},
+		{id: "url-query-database", dsn: "postgres://db.example/ignored?database=fleet", java: same, maskUser: true},
+		{id: "url-query-dbname", dsn: "postgres://db.example/ignored?dbname=fleet", java: same, maskUser: true},
+		{id: "url-query-repeated-key", dsn: "postgres://db.example/fleet?application_name=first&application_name=second", java: same, maskUser: true},
+		{id: "url-query-repeated-host", dsn: "postgres://h0/fleet?host=first.example&host=second.example&port=5433&port=5434", java: same, maskUser: true},
+		{id: "url-query-host", dsn: "postgres://h1/db?host=h1:5433,h2", java: "reject:host", maskUser: true},
+		{id: "url-query-port", dsn: "postgres://h1,h2/db?port=5433", java: "reject:host", maskUser: true},
+		{id: "url-multi-shared-port", dsn: "postgres://h1,h2:5433/db", java: "reject:host", maskUser: true},
+		{id: "url-multi-each-port", dsn: "postgres://h1:5432,h2:5433/db", java: "reject:host", maskUser: true},
+		{id: "url-multi-port-fill", dsn: "postgres://h1:1,h2,h3:3/db", java: "reject:host", maskUser: true},
+		{id: "url-trailing-comma-host", dsn: "postgres://h1,/db", java: same, maskUser: true},
+		{id: "url-underscore-host", dsn: "postgres://pg_primary/fleet", java: same, maskUser: true},
+		{id: "url-ipv6", dsn: "postgres://[::1]/fleet", java: same, maskUser: true},
+		{id: "url-bare-colon-port", dsn: "postgres://localhost:/db", java: same, maskUser: true},
+		{id: "url-ipv6-bare-colon", dsn: "postgres://[::1]:/db", java: same, maskUser: true},
+		{id: "url-password-at", dsn: "postgres://pgurl_app:p@ss@db.example/fleet", java: same},
+		{id: "url-runtime-space", dsn: "postgres://db.example/fleet?my_param=a%20b", java: same, maskUser: true},
+		{id: "url-options-and-timeout", dsn: "postgres://db.example/db?sslmode=require&sslnegotiation=direct&channel_binding=require&min_read_buffer_size=8192&options=-c%20foo%3Dbar&statement_timeout=5000&target_session_attrs=read-write", java: same, maskUser: true},
+		{id: "url-search-path-app", dsn: "postgres://db.example/fleet?search_path=test_1&application_name=dispatcher&statement_timeout=5000", java: same, maskUser: true},
+		{id: "url-sslmode-disable", dsn: "postgres://db.example/fleet?sslmode=disable", java: same, maskUser: true},
+		{id: "url-sslmode-allow", dsn: "postgres://db.example/fleet?sslmode=allow", java: same, maskUser: true},
+		{id: "url-sslmode-prefer", dsn: "postgres://db.example/fleet?sslmode=prefer", java: same, maskUser: true},
+		{id: "url-sslmode-require", dsn: "postgres://db.example/fleet?sslmode=require", java: same, maskUser: true},
+		{id: "url-sslmode-verify-ca", dsn: "postgres://db.example/fleet?sslmode=verify-ca", java: "reject:sslrootcert", maskUser: true},
+		{id: "url-sslmode-verify-full", dsn: "postgres://db.example/fleet?sslmode=verify-full", java: "reject:sslrootcert", maskUser: true},
+		{id: "url-ssl-direct", dsn: "postgres://db.example/fleet?sslnegotiation=direct", java: same, maskUser: true},
+		{id: "url-target-any", dsn: "postgres://db.example/fleet?target_session_attrs=any", java: same, maskUser: true},
+		{id: "url-target-primary", dsn: "postgres://db.example/fleet?target_session_attrs=primary", java: "reject:target_session_attrs", maskUser: true},
+		{id: "url-target-read-write", dsn: "postgres://db.example/fleet?target_session_attrs=read-write", java: same, maskUser: true},
+		{id: "url-target-read-only", dsn: "postgres://db.example/fleet?target_session_attrs=read-only", java: same, maskUser: true},
+		{id: "url-target-standby", dsn: "postgres://db.example/fleet?target_session_attrs=standby", java: "reject:target_session_attrs", maskUser: true},
+		{id: "url-target-prefer-standby", dsn: "postgres://db.example/fleet?target_session_attrs=prefer-standby", java: "reject:target_session_attrs", maskUser: true},
+		{id: "url-channel-binding", dsn: "postgres://db.example/fleet?channel_binding=require", java: same, maskUser: true},
+		{id: "url-connect-timeout", dsn: "postgres://db.example/fleet?connect_timeout=5", java: same, maskUser: true},
+		{id: "url-connect-timeout-zero", dsn: "postgres://db.example/fleet?connect_timeout=0", java: same, maskUser: true},
+		{id: "url-connect-timeout-max", dsn: "postgres://db.example/fleet?connect_timeout=2147483", java: same, maskUser: true},
+		{id: "url-query-empty-value", dsn: "postgres://db.example/fleet?application_name=&foo=", java: same, maskUser: true},
+		{id: "url-fragment", dsn: "postgres://db.example/fleet#x?host=evil.example", java: same, maskUser: true},
+		{id: "url-fragment-after-query", dsn: "postgres://db.example/fleet?sslmode=disable#frag", java: same, maskUser: true},
+		{id: "url-fragment-non-utf8", dsn: "postgres://pgurl_app@db.example/fleet#%E9", java: same},
+		{id: "url-userinfo-escaped-colon", dsn: "postgres://a%3Ab:pgurl_pw@db.example/fleet", java: same},
+		{id: "url-query-semicolon", dsn: "postgres://db.example/fleet?password=a;b&application_name=app", java: same, maskUser: true},
+		{id: "url-query-bad-escape", dsn: "postgres://db.example/fleet?application_name=%zz&statement_timeout=1", java: same, maskUser: true},
+		{id: "url-db-plus", dsn: "postgres://db.example/a+b", java: same, maskUser: true},
+		{id: "url-db-escaped-question", dsn: "postgres://db.example/fle%3Fet", java: same, maskUser: true},
+		{id: "url-db-space", dsn: "postgres://db.example/fle%20et", java: same, maskUser: true},
+		{id: "url-host-escape-nonascii", dsn: "postgres://h%C3%A9.example/fleet", java: same, maskUser: true},
+		{id: "url-ipv4-mapped-bracket", dsn: "postgres://[::ffff:10.0.0.1]/fleet", java: same, maskUser: true},
+		{id: "url-port-leading-zero", dsn: "postgres://db.example:005432/fleet", java: same, maskUser: true},
+		{id: "url-runtime-backslash", dsn: "postgres://db.example/fleet?fleetrev.p=a%5Cb", java: same, maskUser: true},
+		{id: "url-runtime-tab", dsn: "postgres://db.example/fleet?fleetrev.p=a%09b", java: same, maskUser: true},
+		{id: "url-options-precedence", dsn: "postgres://db.example/fleet?statement_timeout=5000&options=-c%20statement_timeout%3D1", java: same, maskUser: true},
+		{id: "url-options-appname-explicit", dsn: "postgres://db.example/fleet?application_name=app&options=-c%20application_name%3Dother", java: same, maskUser: true},
+		{id: "url-rootcert-require", dsn: "postgres://db.example/fleet?sslmode=require&sslrootcert=" + rootCA, java: same, maskUser: true},
+		{id: "url-rootcert-prefer", dsn: "postgres://db.example/fleet?sslrootcert=" + rootCA, java: same, maskUser: true},
+		{id: "url-rootcert-verify-full", dsn: "postgres://db.example/fleet?sslmode=verify-full&sslrootcert=" + rootCA, java: same, maskUser: true},
+		{id: "url-rootcert-verify-ca", dsn: "postgres://db.example/fleet?sslmode=verify-ca&sslrootcert=" + rootCA, java: same, maskUser: true},
+		{id: "url-rootcert-disable", dsn: "postgres://db.example/fleet?sslmode=disable&sslrootcert=" + rootCA, java: same, maskUser: true},
+		{id: "url-direct-rootcert", dsn: "postgres://db.example/fleet?sslnegotiation=direct&sslrootcert=" + rootCA, java: same, maskUser: true},
+		{id: "url-cert-key-disable", dsn: "postgres://db.example/fleet?sslmode=disable&sslcert=" + missingCert + "&sslkey=" + missingKey, java: same, maskUser: true},
+
+		{id: "kv-basic", dsn: app, java: same},
+		{id: "kv-quotes", dsn: "host=db.example user=pgurl_app password='sec ret' dbname=fleet sslmode=disable", java: same},
+		{id: "kv-backslash-quote", dsn: "host=db.example user=pgurl_app password=it\\'s dbname=fleet", java: same},
+		{id: "kv-backslash-backslash", dsn: "host=db.example user=pgurl_app password=a\\\\b dbname=fleet", java: same},
+		{id: "kv-spaces-around-eq", dsn: "host = db.example user = pgurl_app port = 5432 dbname = fleet", java: same},
+		{id: "kv-empty-value", dsn: "host=db.example dbname=fleet application_name=", java: same, maskUser: true},
+		{id: "kv-dbname", dsn: "dbname=fleet host=db.example user=pgurl_app", java: same},
+		{id: "kv-quoted-space", dsn: "user='pgurl app' host=db.example dbname=fleet", java: same},
+		{id: "kv-host-list", dsn: "host=h1,h2 port=5433 dbname=db", java: "reject:host", maskUser: true},
+		{id: "kv-order-runtime", dsn: "host=db.example dbname=fleet statement_timeout=5000 options='-c foo=bar'", java: same, maskUser: true},
+		{id: "kv-no-host", dsn: "dbname=fleet", classify: true, maskUser: true},
+
+		{id: "env-all", dsn: "", java: same, env: pairs("PGHOST", "db.example", "PGPORT", "5433", "PGDATABASE", "fleet", "PGUSER", "pgurl_app", "PGPASSWORD", "pgurl_pw", "PGAPPNAME", "dispatcher", "PGCONNECT_TIMEOUT", "5", "PGSSLMODE", "disable", "PGOPTIONS", "-c statement_timeout=5000")},
+		{id: "env-url-empty-host-with-pghost", dsn: "postgres:///fleetdb", java: same, maskUser: true, env: pairs("PGHOST", "db.example")},
+		{id: "env-url-wins", dsn: "postgres://pgurl_app:pgurl_pw@db.example:5432/fleet?sslmode=require", java: same, env: pairs("PGHOST", "other.example", "PGPORT", "1", "PGUSER", "pgurl_other", "PGPASSWORD", "otherpw", "PGDATABASE", "otherdb", "PGSSLMODE", "disable")},
+		{id: "env-keyword-wins", dsn: "host=db.example port=5432 user=pgurl_app password=pgurl_pw dbname=fleet sslmode=require", java: same, env: pairs("PGHOST", "other.example", "PGUSER", "pgurl_other", "PGPASSWORD", "otherpw", "PGSSLMODE", "disable")},
+		{id: "env-pgport-only", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGPORT", "5433")},
+		{id: "env-pgdatabase", dsn: "postgres://db.example", java: same, maskUser: true, env: pairs("PGDATABASE", "fleet")},
+		{id: "env-pgappname", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGAPPNAME", "dispatcher")},
+		{id: "env-pgconnect", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGCONNECT_TIMEOUT", "8")},
+		{id: "env-pgsslmode", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGSSLMODE", "require")},
+		{id: "env-pgtz", dsn: "postgres://db.example/fleet", java: "reject:timezone", maskUser: true, env: pairs("PGTZ", "UTC")},
+		{id: "env-pgoptions", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGOPTIONS", "-c foo=bar")},
+		{id: "env-pgpassword-on-url", dsn: "postgres://pgurl_app@db.example/fleet", java: same, env: pairs("PGPASSWORD", "pgurl_pw")},
+		{id: "env-empty-dsn", dsn: "", java: same, env: pairs("PGHOST", "db.example", "PGUSER", "pgurl_app", "PGDATABASE", "fleet", "PGSSLMODE", "disable")},
+		{id: "env-empty-no-host", dsn: "", classify: true, maskUser: true},
+		{id: "env-sslnegotiation", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGSSLNEGOTIATION", "direct")},
+		{id: "env-target", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGTARGETSESSIONATTRS", "read-write")},
+		{id: "env-url-empty-host-with-pghost-pgport", dsn: "postgres:///fleetdb", java: same, maskUser: true, env: pairs("PGHOST", "db.example", "PGPORT", "5433")},
+		{id: "env-pgsslrootcert", dsn: "postgres://db.example/fleet", java: same, maskUser: true, env: pairs("PGSSLMODE", "require", "PGSSLROOTCERT", rootCA)},
+
+		{id: "pool-max-7", dsn: "postgres://db.example/fleet?pool_max_conns=7", java: same, maskUser: true},
+		{id: "pool-max-1", dsn: "postgres://db.example/fleet?pool_max_conns=1", java: same, maskUser: true},
+		{id: "pool-max-0", dsn: "postgres://db.example/fleet?pool_max_conns=0", java: same, maskUser: true},
+		{id: "pool-max-neg", dsn: "postgres://db.example/fleet?pool_max_conns=-1", java: same, maskUser: true},
+		{id: "pool-max-bad", dsn: "postgres://db.example/fleet?pool_max_conns=abc", java: same, maskUser: true},
+		{id: "pool-max-overflow", dsn: "postgres://db.example/fleet?pool_max_conns=2147483648", java: same, maskUser: true},
+		{id: "pool-max-int32", dsn: "postgres://db.example/fleet?pool_max_conns=2147483647", java: same, maskUser: true},
+		{id: "pool-max-plus", dsn: "postgres://db.example/fleet?pool_max_conns=%2B5", java: same, maskUser: true},
+		{id: "pool-max-zeropad", dsn: "postgres://db.example/fleet?pool_max_conns=04", java: same, maskUser: true},
+		{id: "pool-min-0", dsn: "postgres://db.example/fleet?pool_min_conns=0", java: same, maskUser: true},
+		{id: "pool-min-2", dsn: "postgres://db.example/fleet?pool_min_conns=2", java: same, maskUser: true},
+		{id: "pool-min-neg", dsn: "postgres://db.example/fleet?pool_min_conns=-1", java: same, maskUser: true},
+		{id: "pool-min-bad", dsn: "postgres://db.example/fleet?pool_min_conns=abc", java: same, maskUser: true},
+		{id: "pool-idle-4", dsn: "postgres://db.example/fleet?pool_min_idle_conns=4", java: same, maskUser: true},
+		{id: "pool-idle-0", dsn: "postgres://db.example/fleet?pool_min_idle_conns=0", java: same, maskUser: true},
+		{id: "pool-idle-bad", dsn: "postgres://db.example/fleet?pool_min_idle_conns=abc", java: same, maskUser: true},
+		{id: "pool-life-1h30m", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=1h30m", java: same, maskUser: true},
+		{id: "pool-life-30s", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=30s", java: same, maskUser: true},
+		{id: "pool-life-1s", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=1s", java: same, maskUser: true},
+		{id: "pool-life-0", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=0", java: same, maskUser: true},
+		{id: "pool-life-neg", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=-1s", java: same, maskUser: true},
+		{id: "pool-life-bad", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=nope", java: same, maskUser: true},
+		{id: "pool-idle-time-30m", dsn: "postgres://db.example/fleet?pool_max_conn_idle_time=30m", java: same, maskUser: true},
+		{id: "pool-idle-time-10s", dsn: "postgres://db.example/fleet?pool_max_conn_idle_time=10s", java: same, maskUser: true},
+		{id: "pool-idle-time-1s", dsn: "postgres://db.example/fleet?pool_max_conn_idle_time=1s", java: same, maskUser: true},
+		{id: "pool-idle-time-bad", dsn: "postgres://db.example/fleet?pool_max_conn_idle_time=nope", java: same, maskUser: true},
+		{id: "pool-health-1m", dsn: "postgres://db.example/fleet?pool_health_check_period=1m", java: same, maskUser: true},
+		{id: "pool-health-500ms", dsn: "postgres://db.example/fleet?pool_health_check_period=500ms", java: same, maskUser: true},
+		{id: "pool-health-bad", dsn: "postgres://db.example/fleet?pool_health_check_period=nope", java: same, maskUser: true},
+		{id: "pool-jitter-5s", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime_jitter=5s", java: same, maskUser: true},
+		{id: "pool-jitter-0", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime_jitter=0", java: same, maskUser: true},
+		{id: "pool-jitter-bad", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime_jitter=nope", java: same, maskUser: true},
+		{id: "pool-unknown-runtime", dsn: "postgres://db.example/fleet?pool_foo=bar", java: same, maskUser: true},
+		{id: "pool-fraction-1.5s", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=1.5s", java: same, maskUser: true},
+		{id: "pool-fraction-long", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=0.33333333333333333333s", java: same, maskUser: true},
+		{id: "pool-duration-mixed", dsn: "postgres://db.example/fleet?pool_max_conn_lifetime=1h2m3.5s4ms5us6ns", java: same, maskUser: true},
+		{id: "pool-duration-micro", dsn: "host=db.example dbname=fleet pool_max_conn_idle_time=7\u00b5s", java: same, maskUser: true},
+
+		{id: "pgx-stmt-256", dsn: "postgres://db.example/fleet?statement_cache_capacity=256", java: "reject:statement_cache_capacity", maskUser: true},
+		{id: "pgx-stmt-0", dsn: "postgres://db.example/fleet?statement_cache_capacity=0", java: "reject:statement_cache_capacity", maskUser: true},
+		{id: "pgx-stmt-neg", dsn: "postgres://db.example/fleet?statement_cache_capacity=-1", java: "reject:statement_cache_capacity", maskUser: true},
+		{id: "pgx-stmt-maxint", dsn: "postgres://db.example/fleet?statement_cache_capacity=2147483647", java: "reject:statement_cache_capacity", maskUser: true},
+		{id: "pgx-stmt-overflow", dsn: "postgres://db.example/fleet?statement_cache_capacity=2147483648", java: same, maskUser: true},
+		{id: "pgx-stmt-bad", dsn: "postgres://db.example/fleet?statement_cache_capacity=abc", java: same, maskUser: true},
+		{id: "pgx-desc-128", dsn: "postgres://db.example/fleet?description_cache_capacity=128", java: "reject:description_cache_capacity", maskUser: true},
+		{id: "pgx-desc-0", dsn: "postgres://db.example/fleet?description_cache_capacity=0", java: "reject:description_cache_capacity", maskUser: true},
+		{id: "pgx-desc-bad", dsn: "postgres://db.example/fleet?description_cache_capacity=abc", java: same, maskUser: true},
+		{id: "pgx-mode-cache-statement", dsn: "postgres://db.example/fleet?default_query_exec_mode=cache_statement", java: "reject:default_query_exec_mode", maskUser: true},
+		{id: "pgx-mode-cache-describe", dsn: "postgres://db.example/fleet?default_query_exec_mode=cache_describe", java: "reject:default_query_exec_mode", maskUser: true},
+		{id: "pgx-mode-describe-exec", dsn: "postgres://db.example/fleet?default_query_exec_mode=describe_exec", java: "reject:default_query_exec_mode", maskUser: true},
+		{id: "pgx-mode-exec", dsn: "postgres://db.example/fleet?default_query_exec_mode=exec", java: "reject:default_query_exec_mode", maskUser: true},
+		{id: "pgx-mode-simple", dsn: "postgres://db.example/fleet?default_query_exec_mode=simple_protocol", java: "reject:default_query_exec_mode", maskUser: true},
+		{id: "pgx-mode-bad", dsn: "postgres://db.example/fleet?default_query_exec_mode=nope", java: same, maskUser: true},
+
+		{id: "closed-socket-tmp", dsn: "host=/tmp user=pgurl_app dbname=fleet", java: "reject:host"},
+		{id: "closed-socket-debian", dsn: "host=/var/run/postgresql user=pgurl_app dbname=fleet", java: "reject:host"},
+		{id: "closed-passfile", dsn: "host=db.example user=pgurl_app dbname=fleet passfile=/tmp/fleetrelay-p3-2-no-such-pgpass", java: "reject:passfile"},
+		{id: "closed-pgpassfile", dsn: "host=db.example user=pgurl_app dbname=fleet sslmode=disable", java: "reject:passfile", env: pairs("PGPASSFILE", "/tmp/fleetrelay-p3-2-no-such-pgpass")},
+		{id: "closed-service-file", dsn: "service=fleet", java: "reject:service", env: pairs("PGSERVICEFILE", serviceFile)},
+		{id: "closed-sslsni", dsn: "host=db.example dbname=fleet sslsni=0", java: "reject:sslsni", maskUser: true},
+		{id: "closed-krbspn", dsn: "host=db.example dbname=fleet krbspn=x", java: "reject:krbspn", maskUser: true},
+		{id: "closed-krbsrvname", dsn: "host=db.example dbname=fleet krbsrvname=x", java: "reject:krbsrvname", maskUser: true},
+		{id: "closed-servicefile-only", dsn: "host=db.example dbname=fleet servicefile=" + serviceFile, java: "reject:servicefile", maskUser: true},
+		{id: "closed-host-slash", dsn: "host=a/b dbname=fleet", java: "reject:host", maskUser: true},
+		{id: "closed-empty-user", dsn: "postgres://@db.example/fleet", java: "reject:user"},
+		{id: "closed-runtime-dash-key", dsn: "postgres://db.example/fleet?my-param=x", java: "reject:my-param", maskUser: true},
+		{id: "closed-runtime-space-key", dsn: "postgres://db.example/fleet?a%20b=x", java: "reject:a b", maskUser: true},
+		{id: "closed-timezone", dsn: "postgres://db.example/fleet?timezone=UTC", java: "reject:timezone", maskUser: true},
+		{id: "closed-client-encoding", dsn: "postgres://db.example/fleet?client_encoding=UTF8", java: "reject:client_encoding", maskUser: true},
+		{id: "closed-datestyle", dsn: "postgres://db.example/fleet?DateStyle=ISO", java: "reject:DateStyle", maskUser: true},
+		{id: "closed-options-timezone", dsn: "postgres://db.example/fleet?options=-c%20TimeZone%3DUTC", java: "reject:options", maskUser: true},
+		{id: "closed-options-appname", dsn: "postgres://db.example/fleet?options=-c%20application_name%3Dx", java: "reject:options", maskUser: true},
+		{id: "closed-sslrootcert-system", dsn: "postgres://db.example/fleet?sslrootcert=system", java: "reject:sslrootcert", maskUser: true},
+		{id: "closed-sslrootcert-system-require", dsn: "postgres://db.example/fleet?sslmode=require&sslrootcert=system", java: "reject:sslrootcert", maskUser: true},
+		{id: "closed-direct-verify-full-no-rootcert", dsn: "postgres://db.example/fleet?sslnegotiation=direct&sslmode=verify-full", java: "reject:sslrootcert", maskUser: true},
+		{id: "closed-env-verify-ca-no-rootcert", dsn: "postgres://db.example/fleet", java: "reject:sslrootcert", maskUser: true, env: pairs("PGSSLMODE", "verify-ca")},
+		{id: "closed-connect-timeout-overflow", dsn: "postgres://db.example/fleet?connect_timeout=2147484", java: "reject:connect_timeout", maskUser: true},
+		{id: "closed-cert-key", dsn: "postgres://db.example/fleet?sslmode=require&sslcert=" + clientCert + "&sslkey=" + clientKey, java: "reject:sslcert", maskUser: true},
+		{id: "closed-cert-key-prefer", dsn: "postgres://db.example/fleet?sslcert=" + clientCert + "&sslkey=" + clientKey, java: "reject:sslcert", maskUser: true},
+		{id: "closed-jdbc-url", dsn: "jdbc:postgresql://db.example:5432/fleet", java: "extension"},
+
+		{id: "bad-mysql", dsn: "mysql://h/d", java: same},
+		{id: "bad-port-0", dsn: "postgres://h:0/db", java: same, maskUser: true},
+		{id: "bad-port-65536", dsn: "postgres://h:65536/db", java: same, maskUser: true},
+		{id: "bad-port-text", dsn: "postgres://h:notaport/db", java: same, maskUser: true},
+		{id: "bad-port-query-0", dsn: "postgres://h/db?port=0", java: same, maskUser: true},
+		{id: "bad-port-query-text", dsn: "postgres://h/db?port=notaport", java: same, maskUser: true},
+		{id: "bad-host-list", dsn: "postgres://h1:5433,h2/db", java: same, maskUser: true},
+		{id: "bad-ipv6-list", dsn: "postgres://[::1],[::2]/db", java: same, maskUser: true},
+		{id: "bad-bracket", dsn: "postgres://[::1/db", java: same, maskUser: true},
+		{id: "bad-keyword", dsn: "this is not", java: same},
+		{id: "bad-keyword-quote", dsn: "host='unterminated", java: same},
+		{id: "bad-keyword-backslash", dsn: "host=abc\\", java: same},
+		{id: "bad-keyword-empty-key", dsn: "=value", java: same},
+		{id: "bad-keyword-spaces", dsn: "   ", java: same},
+		{id: "bad-connect-neg", dsn: "postgres://db.example/fleet?connect_timeout=-1", java: same, maskUser: true},
+		{id: "bad-connect-text", dsn: "postgres://db.example/fleet?connect_timeout=abc", java: same, maskUser: true},
+		{id: "bad-target", dsn: "postgres://db.example/fleet?target_session_attrs=nope", java: same, maskUser: true},
+		{id: "bad-sslmode", dsn: "postgres://db.example/fleet?sslmode=nope", java: same, maskUser: true},
+		{id: "bad-service-missing", dsn: "service=nosuch host=db.example", java: same, maskUser: true},
+		{id: "bad-ssl-pair", dsn: "postgres://db.example/fleet?sslmode=require&sslcert=c", java: same, maskUser: true},
+		{id: "bad-fragment-escape", dsn: "postgres://db.example/fleet#%zz", java: same, maskUser: true},
+		{id: "bad-host-escape-comma", dsn: "postgres://h%2Cevil.example/fleet", java: same, maskUser: true},
+		{id: "bad-host-escape-colon", dsn: "postgres://h%3A5433/fleet", java: same, maskUser: true},
+		{id: "bad-host-char", dsn: "postgres://h{x}/fleet", java: same, maskUser: true},
+		{id: "bad-userinfo-space", dsn: "postgres://us er:pw@db.example/fleet", java: same, maskUser: true},
+		{id: "bad-userinfo-hash", dsn: "postgres://pgurl_app:pa#ss@db.example/fleet", java: same, maskUser: true},
+		{id: "bad-url-control", dsn: "postgres://db.example/fle\tet", java: same, maskUser: true},
+		{id: "bad-ipv4-bracket", dsn: "postgres://[10.0.0.1]/fleet", java: same, maskUser: true},
+		{id: "bad-ipv6-zone-no-port", dsn: "postgres://[fe80::1%25en0]/fleet", java: same, maskUser: true},
+		{id: "bad-rootcert-missing-require", dsn: "postgres://db.example/fleet?sslmode=require&sslrootcert=" + missingRoot, java: same, maskUser: true},
+		{id: "bad-rootcert-missing-prefer", dsn: "postgres://db.example/fleet?sslrootcert=" + missingRoot, java: same, maskUser: true},
+		{id: "bad-rootcert-missing-disable", dsn: "postgres://db.example/fleet?sslmode=disable&sslrootcert=" + missingRoot, java: same, maskUser: true},
+		{id: "bad-rootcert-not-pem", dsn: "postgres://db.example/fleet?sslrootcert=" + notCert, java: same, maskUser: true},
+		{id: "bad-rootcert-before-sslmode", dsn: "postgres://db.example/fleet?sslmode=nope&sslrootcert=" + missingRoot, java: same, maskUser: true},
+		{id: "bad-cert-key-missing", dsn: "postgres://db.example/fleet?sslmode=require&sslcert=" + missingCert + "&sslkey=" + missingKey, java: same, maskUser: true},
+	}
+}
+
+func pairs(kv ...string) [][2]string {
+	if len(kv)%2 != 0 {
+		die("odd env")
+	}
+	out := make([][2]string, 0, len(kv)/2)
+	for i := 0; i < len(kv); i += 2 {
+		out = append(out, [2]string{kv[i], kv[i+1]})
+	}
+	return out
+}
+
+func writeRow(b *strings.Builder, row row) {
+	clearPG()
+	env := map[string]string{}
+	for _, p := range row.env {
+		env[p[0]] = p[1]
+		os.Setenv(p[0], p[1])
+	}
+	cfg, err := pgxpool.ParseConfig(row.dsn)
+	java := row.java
+	hostDirs := ""
+	var body string
+	if err != nil {
+		if row.classify {
+			die("classify row rejected: " + row.id)
+		}
+		class := classify(err)
+		if class == "other" {
+			die("unclassified error for " + row.id)
+		}
+		body = "reject\nclass=" + class + "\n"
+	} else {
+		body, java, hostDirs = successBody(row, cfg, env)
+	}
+	if java == "" {
+		die("row has no java result: " + row.id)
+	}
+	b.WriteString("ROW\n")
+	b.WriteString("id:" + row.id + "\n")
+	b.WriteString("host_dirs:" + hostDirs + "\n")
+	b.WriteString("java:" + java + "\n")
+	b.WriteString("dsn:" + row.dsn + "\n")
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		b.WriteString("env:" + k + "=" + env[k] + "\n")
+	}
+	b.WriteString("GO\n")
+	b.WriteString(body)
+	b.WriteString("END\n")
+}
+
+func successBody(row row, cfg *pgxpool.Config, env map[string]string) (body, java, hostDirs string) {
+	cc := cfg.ConnConfig
+	hosts, ports := logical(&cc.Config)
+	java = row.java
+	if row.classify {
+		dir, ok := firstExisting()
+		if ok {
+			if len(hosts) != 1 || hosts[0] != dir {
+				die("default host mismatch for " + row.id)
+			}
+			hosts[0] = "default-socket-dir"
+			java = "reject:host"
+			hostDirs = "/var/run/postgresql"
+		} else {
+			if len(hosts) != 1 || hosts[0] != "localhost" {
+				die("default host mismatch for " + row.id)
+			}
+			java = "same"
+		}
+	}
+	userText := cc.User
+	current, err := user.Current()
+	if err != nil {
+		die("cannot resolve the process user")
+	}
+	if row.maskUser {
+		if cc.User != current.Username {
+			die("default user mismatch for " + row.id)
+		}
+		userText = "os-user"
+	} else if cc.User == current.Username {
+		die("row user equals the process user for " + row.id)
+	}
+	mode := effectiveSSL(row.dsn, env)
+	if !strings.HasPrefix(cc.Host, "/") {
+		got := tlsClass(&cc.Config)
+		service := strings.Contains(row.dsn, "service=") || env["PGSERVICE"] != ""
+		if got != mode && !service {
+			die("sslmode shape mismatch for " + row.id + " " + got + " " + mode)
+		}
+		if got != "other" {
+			mode = got
+		}
+	}
+	if !hasKey(row.dsn, "pool_max_conns") {
+		want := int32(4)
+		if n := int32(runtime.NumCPU()); n > want {
+			want = n
+		}
+		if cfg.MaxConns != want {
+			die("pool default mismatch for " + row.id)
+		}
+	}
+	set, sum := passwordFields(cc.Password)
+	var b strings.Builder
+	line(&b, "host", strings.Join(hosts, ","))
+	line(&b, "port", strings.Join(ports, ","))
+	line(&b, "database", cc.Database)
+	line(&b, "user", userText)
+	line(&b, "password_set", set)
+	line(&b, "password_sha256", sum)
+	line(&b, "sslmode", mode)
+	line(&b, "tls_roots", rootsClass(&cc.Config))
+	line(&b, "connect_timeout_s", strconv.FormatInt(int64(cc.ConnectTimeout/time.Second), 10))
+	line(&b, "application_name", cc.RuntimeParams["application_name"])
+	line(&b, "target_session_attrs", sessionAttrs(cc.ValidateConnect))
+	if hasKey(row.dsn, "pool_max_conns") {
+		line(&b, "pool_max_conns", strconv.FormatInt(int64(cfg.MaxConns), 10))
+	} else {
+		line(&b, "pool_max_conns", "default")
+	}
+	line(&b, "pool_min_conns", strconv.FormatInt(int64(cfg.MinConns), 10))
+	line(&b, "pool_min_idle_conns", strconv.FormatInt(int64(cfg.MinIdleConns), 10))
+	line(&b, "pool_max_conn_lifetime_ns", strconv.FormatInt(cfg.MaxConnLifetime.Nanoseconds(), 10))
+	line(&b, "pool_max_conn_idle_time_ns", strconv.FormatInt(cfg.MaxConnIdleTime.Nanoseconds(), 10))
+	line(&b, "pool_health_check_period_ns", strconv.FormatInt(cfg.HealthCheckPeriod.Nanoseconds(), 10))
+	line(&b, "pool_max_conn_lifetime_jitter_ns", strconv.FormatInt(cfg.MaxConnLifetimeJitter.Nanoseconds(), 10))
+	line(&b, "statement_cache_capacity", strconv.Itoa(cc.StatementCacheCapacity))
+	line(&b, "description_cache_capacity", strconv.Itoa(cc.DescriptionCacheCapacity))
+	line(&b, "default_query_exec_mode", modeToken(cc.DefaultQueryExecMode))
+	var rk []string
+	for k := range cc.RuntimeParams {
+		if k == "application_name" {
+			continue
+		}
+		rk = append(rk, k)
+	}
+	sort.Strings(rk)
+	for _, k := range rk {
+		b.WriteString("runtime " + k + "=" + cc.RuntimeParams[k] + "\n")
+	}
+	return b.String(), java, hostDirs
+}
+
+func line(b *strings.Builder, key, value string) {
+	b.WriteString(key)
+	b.WriteByte('=')
+	b.WriteString(value)
+	b.WriteByte('\n')
+}
+
+func logical(c *pgconn.Config) (hosts, ports []string) {
+	type hp struct {
+		h string
+		p uint16
+	}
+	all := []hp{{c.Host, c.Port}}
+	for _, f := range c.Fallbacks {
+		all = append(all, hp{f.Host, f.Port})
+	}
+	var out []hp
+	for _, item := range all {
+		if n := len(out); n > 0 && out[n-1].h == item.h && out[n-1].p == item.p {
+			continue
+		}
+		out = append(out, item)
+	}
+	for _, item := range out {
+		hosts = append(hosts, item.h)
+		ports = append(ports, strconv.Itoa(int(item.p)))
+	}
+	return hosts, ports
+}
+
+func passwordFields(p string) (set, sum string) {
+	if p == "" {
+		return "false", ""
+	}
+	d := sha256.Sum256([]byte(p))
+	return "true", hex.EncodeToString(d[:])
+}
+
+func sessionAttrs(fn pgconn.ValidateConnectFunc) string {
+	switch {
+	case fn == nil:
+		return "any"
+	case sameFn(fn, pgconn.ValidateConnectTargetSessionAttrsReadWrite):
+		return "read-write"
+	case sameFn(fn, pgconn.ValidateConnectTargetSessionAttrsPrimary):
+		return "primary"
+	case sameFn(fn, pgconn.ValidateConnectTargetSessionAttrsReadOnly):
+		return "read-only"
+	case sameFn(fn, pgconn.ValidateConnectTargetSessionAttrsStandby):
+		return "standby"
+	case sameFn(fn, pgconn.ValidateConnectTargetSessionAttrsPreferStandby):
+		return "prefer-standby"
+	default:
+		die("unknown target_session_attrs")
+		return ""
+	}
+}
+
+func sameFn(a, b pgconn.ValidateConnectFunc) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
+}
+
+func modeToken(m pgx.QueryExecMode) string {
+	switch m {
+	case pgx.QueryExecModeCacheStatement:
+		return "cache_statement"
+	case pgx.QueryExecModeCacheDescribe:
+		return "cache_describe"
+	case pgx.QueryExecModeDescribeExec:
+		return "describe_exec"
+	case pgx.QueryExecModeExec:
+		return "exec"
+	case pgx.QueryExecModeSimpleProtocol:
+		return "simple_protocol"
+	default:
+		die("unknown query exec mode")
+		return ""
+	}
+}
+
+func effectiveSSL(dsn string, env map[string]string) string {
+	o := overlay(dsn)
+	mode := env["PGSSLMODE"]
+	if v, ok := o["sslmode"]; ok {
+		mode = v
+	}
+	nego := env["PGSSLNEGOTIATION"]
+	if v, ok := o["sslnegotiation"]; ok {
+		nego = v
+	}
+	root := env["PGSSLROOTCERT"]
+	if v, ok := o["sslrootcert"]; ok {
+		root = v
+	}
+	if mode == "" {
+		mode = "prefer"
+	}
+	if nego == "direct" && mode == "prefer" {
+		mode = "require"
+	}
+	if root == "system" {
+		mode = "verify-full"
+	} else if root != "" && mode == "require" {
+		mode = "verify-ca"
+	}
+	return mode
+}
+
+func hasKey(dsn, key string) bool {
+	_, ok := overlay(dsn)[key]
+	return ok
+}
+
+func overlay(dsn string) map[string]string {
+	if dsn == "" {
+		return map[string]string{}
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return map[string]string{}
+		}
+		m := map[string]string{}
+		for k, v := range u.Query() {
+			if len(v) == 0 {
+				continue
+			}
+			if k == "dbname" {
+				k = "database"
+			}
+			m[k] = v[0]
+		}
+		return m
+	}
+	m, err := keywordSettings(dsn)
+	if err != nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func keywordSettings(s string) (map[string]string, error) {
+	settings := map[string]string{}
+	for len(s) > 0 {
+		eq := strings.IndexRune(s, '=')
+		if eq < 0 {
+			return nil, errors.New("invalid keyword/value")
+		}
+		key := strings.Trim(s[:eq], " \t\n\r\v\f")
+		s = strings.TrimLeft(s[eq+1:], " \t\n\r\v\f")
+		var val string
+		if len(s) == 0 {
+		} else if s[0] != '\'' {
+			end := 0
+			for ; end < len(s); end++ {
+				if asciiSpace(s[end]) {
+					break
+				}
+				if s[end] == '\\' {
+					end++
+					if end == len(s) {
+						return nil, errors.New("invalid backslash")
+					}
+				}
+			}
+			val = strings.ReplaceAll(strings.ReplaceAll(s[:end], `\\`, `\`), `\'`, `'`)
+			if end == len(s) {
+				s = ""
+			} else {
+				s = s[end+1:]
+			}
+		} else {
+			s = s[1:]
+			end := 0
+			for ; end < len(s); end++ {
+				if s[end] == '\'' {
+					break
+				}
+				if s[end] == '\\' {
+					end++
+				}
+			}
+			if end >= len(s) {
+				return nil, errors.New("unterminated")
+			}
+			val = strings.ReplaceAll(strings.ReplaceAll(s[:end], `\\`, `\`), `\'`, `'`)
+			s = s[end+1:]
+		}
+		if key == "dbname" {
+			key = "database"
+		}
+		if key == "" {
+			return nil, errors.New("invalid keyword/value")
+		}
+		settings[key] = val
+	}
+	return settings, nil
+}
+
+func asciiSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'
+}
+
+func tlsClass(c *pgconn.Config) string {
+	nils := []bool{c.TLSConfig == nil}
+	for _, f := range c.Fallbacks {
+		if f.Host != c.Host || f.Port != c.Port {
+			break
+		}
+		nils = append(nils, f.TLSConfig == nil)
+	}
+	if len(nils) == 1 && nils[0] {
+		return "disable"
+	}
+	if len(nils) >= 2 && nils[0] && !nils[1] {
+		return "allow"
+	}
+	if len(nils) >= 2 && !nils[0] && nils[1] {
+		return "prefer"
+	}
+	if len(nils) == 1 && !nils[0] {
+		if c.TLSConfig.VerifyPeerCertificate != nil {
+			return "verify-ca"
+		}
+		if !c.TLSConfig.InsecureSkipVerify {
+			return "verify-full"
+		}
+		return "require"
+	}
+	return "other"
+}
+
+// rootsClass is the trust anchor that verifies the server certificate on the first host: none when no
+// attempt verifies it, file when RootCAs came from sslrootcert, system when Go's system pool does
+// (RootCAs left nil, or sslrootcert=system).
+func rootsClass(c *pgconn.Config) string {
+	configs := []*tls.Config{c.TLSConfig}
+	for _, f := range c.Fallbacks {
+		if f.Host != c.Host || f.Port != c.Port {
+			break
+		}
+		configs = append(configs, f.TLSConfig)
+	}
+	class := "none"
+	for _, t := range configs {
+		if t == nil || (t.InsecureSkipVerify && t.VerifyPeerCertificate == nil) {
+			continue
+		}
+		got := "file"
+		if t.RootCAs == nil {
+			got = "system"
+		} else if sys, err := x509.SystemCertPool(); err == nil && t.RootCAs.Equal(sys) {
+			got = "system"
+		}
+		if class != "none" && class != got {
+			die("attempts with different trust anchors")
+		}
+		class = got
+	}
+	return class
+}
+
+func classify(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "failed to parse as URL"):
+		return "url"
+	case strings.Contains(msg, "failed to parse as keyword/value"):
+		return "keyword"
+	case strings.Contains(msg, "sslmode is invalid"):
+		return "sslmode"
+	case strings.Contains(msg, "both \"sslcert\" and \"sslkey\""):
+		return "tls"
+	case strings.Contains(msg, "failed to configure TLS"):
+		return "tls"
+	case strings.Contains(msg, "unknown target_session_attrs"):
+		return "target-session-attrs"
+	case strings.Contains(msg, "pool_max_conns too small"):
+		return "pool-max-conns-small"
+	case strings.Contains(msg, "cannot parse pool_max_conns"):
+		return "pool-max-conns-parse"
+	case strings.Contains(msg, "cannot parse pool_min_idle_conns"):
+		return "pool-min-idle-parse"
+	case strings.Contains(msg, "cannot parse pool_min_conns"):
+		return "pool-min-conns-parse"
+	case strings.Contains(msg, "cannot parse pool_max_conn_lifetime_jitter"):
+		return "pool-jitter-parse"
+	case strings.Contains(msg, "cannot parse pool_max_conn_lifetime"):
+		return "pool-lifetime-parse"
+	case strings.Contains(msg, "cannot parse pool_max_conn_idle_time"):
+		return "pool-idle-parse"
+	case strings.Contains(msg, "cannot parse pool_health_check_period"):
+		return "pool-health-parse"
+	case strings.Contains(msg, "cannot parse statement_cache_capacity"):
+		return "statement-cache-parse"
+	case strings.Contains(msg, "cannot parse description_cache_capacity"):
+		return "description-cache-parse"
+	case strings.Contains(msg, "invalid default_query_exec_mode"):
+		return "query-exec-mode"
+	case strings.Contains(msg, "invalid connect_timeout"):
+		return "connect-timeout"
+	case strings.Contains(msg, "invalid port"):
+		return "port"
+	case strings.Contains(msg, "failed to read service"):
+		return "service"
+	default:
+		return "other"
+	}
+}
+
+func clearPG() {
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "PG") {
+			k, _, _ := strings.Cut(e, "=")
+			os.Unsetenv(k)
+		}
+	}
+}
+
+func firstExisting() (string, bool) {
+	for _, p := range []string{"/var/run/postgresql", "/private/tmp", "/tmp"} {
+		if _, err := os.Stat(p); err == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+func writeServiceFile() {
+	body := "[fleet]\nhost=svc.example\nport=5432\ndbname=svcdb\nuser=pgurl_svc\npassword=pgurl_pw\nsslmode=disable\n"
+	if err := os.WriteFile(serviceFile, []byte(body), 0o644); err != nil {
+		die("cannot write service file")
+	}
+}
+
+// writeTLSFiles writes a self-signed CA (also used as the client certificate), its key and a file
+// that holds no certificate. The golden records only the paths.
+func writeTLSFiles() {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		die("cannot generate a key")
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "fleetrelay-pgurl-test"},
+		NotBefore:             time.Unix(0, 0),
+		NotAfter:              time.Unix(0, 0).Add(100 * 365 * 24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		die("cannot create a certificate")
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		die("cannot encode the key")
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	for path, body := range map[string][]byte{rootCA: certPEM, clientCert: certPEM, clientKey: keyPEM, notCert: []byte("not a certificate\n")} {
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			die("cannot write a TLS file")
+		}
+	}
+}
+
+func refuseMachineFiles() {
+	u, err := user.Current()
+	if err != nil {
+		die("cannot resolve the process user")
+	}
+	for _, name := range []string{".pgpass", ".pg_service.conf"} {
+		if _, err := os.Stat(filepath.Join(u.HomeDir, name)); err == nil {
+			die("a default postgres file exists in the home directory; refusing a machine-dependent golden")
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(u.HomeDir, ".postgresql"))
+	if err == nil && len(entries) > 0 {
+		die("the default postgres directory in the home directory is not empty; refusing a machine-dependent golden")
+	}
+}
+
+func guard(buf []byte) {
+	s := string(buf)
+	if strings.Contains(s, "/home/") {
+		die("golden would contain a home path")
+	}
+	u, err := user.Current()
+	if err == nil {
+		if u.Username != "" && strings.Contains(s, u.Username) {
+			die("golden would contain a local identity")
+		}
+		if u.HomeDir != "" && strings.Contains(s, u.HomeDir) {
+			die("golden would contain a home path")
+		}
+	}
+	h, err := os.Hostname()
+	if err != nil || h == "" || strings.EqualFold(h, "localhost") || len(h) < 4 {
+		return
+	}
+	if strings.Contains(strings.ToLower(s), strings.ToLower(h)) {
+		die("golden would contain the machine name")
+	}
+}
+
+// lockTempFiles serialises helpers that share the fixed /tmp paths, for example two checkouts running
+// check-go-goldens at the same time: a second run waits here until the first has removed its files and
+// exited. The lock file itself stays.
+func lockTempFiles() {
+	f, err := os.OpenFile(lockFile, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		die("cannot open the lock file")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		die("cannot lock the lock file")
+	}
+	lockHandle = f
+}
+
+func cleanup() {
+	if lockHandle == nil {
+		// Another run may own the files.
+		return
+	}
+	for _, f := range tempFiles {
+		os.Remove(f)
+	}
+}
+
+func die(msg string) {
+	cleanup()
+	os.Stderr.WriteString(msg + "\n")
+	os.Exit(1)
+}
