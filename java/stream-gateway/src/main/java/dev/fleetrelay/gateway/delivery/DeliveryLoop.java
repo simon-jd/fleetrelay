@@ -18,11 +18,12 @@ import dev.fleetrelay.runtime.Ctx;
 import fleetrelay.v1.Relay;
 import io.lettuce.core.StreamMessage;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
-import tools.jackson.databind.JsonNode;
 
 /** {@code XREADGROUP} / {@code XAUTOCLAIM} loop. Consumer name is the gateway id. */
 @Component
@@ -61,9 +62,7 @@ public class DeliveryLoop {
         while (root.err() == null) {
             boolean readFailed = false;
             try {
-                for (StreamMessage<String, String> message : redis.readGroup(stream, env.gatewayId)) {
-                    route(root, stream, message);
-                }
+                routeEach(redis.readGroup(stream, env.gatewayId), message -> route(root, stream, message));
                 backoffMs = 100;
             } catch (RuntimeException failure) {
                 if (root.err() != null) {
@@ -86,11 +85,24 @@ public class DeliveryLoop {
                 return;
             }
             try {
-                for (StreamMessage<String, String> message : redis.autoClaim(stream, env.gatewayId)) {
-                    route(root, stream, message);
-                }
+                routeEach(redis.autoClaim(stream, env.gatewayId), message -> route(root, stream, message));
             } catch (RuntimeException ignored) {
                 // Claim errors are ignored. The next pass starts again at 0-0.
+            }
+        }
+    }
+
+    /**
+     * Routes every entry of one {@code XREADGROUP} or {@code XAUTOCLAIM} reply. Go's {@code routeMessage} cannot
+     * fail, so one entry never stops the rest (main.go:248-257). Here an entry whose routing throws, including a
+     * stack overflow, is logged and left pending (no ack), and the next entry is routed.
+     */
+    static void routeEach(List<StreamMessage<String, String>> batch, Consumer<StreamMessage<String, String>> route) {
+        for (StreamMessage<String, String> message : batch) {
+            try {
+                route.accept(message);
+            } catch (RuntimeException | StackOverflowError failure) {
+                log.warn("delivery remains pending {}: {}", message.getId(), failure.toString());
             }
         }
     }
@@ -109,6 +121,11 @@ public class DeliveryLoop {
                 log.warn("discard malformed delivery {}", message.getId());
             }
             return;
+        }
+        // encoding/json unmarshals JSON null into a struct as the zero value and returns no error
+        // (cmd/stream-gateway/main.go:263-265). GoJson.read returns null for that input.
+        if (command == null) {
+            command = new Command(null, null, null, null, 0, null, 0, null, null, null, null, null, null, null, null);
         }
         long generation = scanUint(sprint(values == null ? null : values.get("generation")));
         Relay.Command proto = Relay.Command.newBuilder()
@@ -197,50 +214,15 @@ public class DeliveryLoop {
         return value;
     }
 
+    /**
+     * {@code json.Unmarshal} into {@code map[string]any} (the error is ignored) then {@code structpb.NewStruct}
+     * (that error is ignored). See cmd/stream-gateway/main.go:273-275.
+     */
     static Struct structPayload(String json) {
         if (json == null || json.isBlank()) {
             return Struct.getDefaultInstance();
         }
-        try {
-            JsonNode node = GoJson.mapper().readTree(json);
-            if (node == null || !node.isObject()) {
-                return Struct.getDefaultInstance();
-            }
-            return structFrom(node);
-        } catch (RuntimeException ignored) {
-            return Struct.getDefaultInstance();
-        }
-    }
-
-    private static Struct structFrom(JsonNode node) {
-        Struct.Builder builder = Struct.newBuilder();
-        node.properties().forEach(entry -> builder.putFields(entry.getKey(), valueFrom(entry.getValue())));
-        return builder.build();
-    }
-
-    private static com.google.protobuf.Value valueFrom(JsonNode node) {
-        com.google.protobuf.Value.Builder builder = com.google.protobuf.Value.newBuilder();
-        if (node == null || node.isNull()) {
-            return builder.setNullValue(com.google.protobuf.NullValue.NULL_VALUE).build();
-        }
-        if (node.isBoolean()) {
-            return builder.setBoolValue(node.booleanValue()).build();
-        }
-        if (node.isNumber()) {
-            return builder.setNumberValue(node.doubleValue()).build();
-        }
-        if (node.isTextual()) {
-            return builder.setStringValue(node.stringValue()).build();
-        }
-        if (node.isArray()) {
-            com.google.protobuf.ListValue.Builder list = com.google.protobuf.ListValue.newBuilder();
-            node.forEach(child -> list.addValues(valueFrom(child)));
-            return builder.setListValue(list).build();
-        }
-        if (node.isObject()) {
-            return builder.setStructValue(structFrom(node)).build();
-        }
-        return builder.setNullValue(com.google.protobuf.NullValue.NULL_VALUE).build();
+        return GoPayloadStruct.convert(json);
     }
 
     private static Timestamp timestamp(GoTime.Value value) {

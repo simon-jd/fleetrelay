@@ -54,6 +54,34 @@ public final class RedisOps implements AutoCloseable {
         return connection.sync().xadd(stream, body);
     }
 
+    /** {@code MULTI}/{@code EXEC} so every entry is visible to one {@code XREADGROUP}. */
+    public List<String> xaddAll(String stream, List<Map<String, String>> bodies) {
+        var commands = connection.sync();
+        commands.multi();
+        try {
+            for (Map<String, String> body : bodies) {
+                commands.xadd(stream, body);
+            }
+            io.lettuce.core.TransactionResult result = commands.exec();
+            if (result == null || result.wasDiscarded()) {
+                throw new IllegalStateException("xadd transaction discarded");
+            }
+            List<String> ids = new java.util.ArrayList<>();
+            for (int i = 0; i < result.size(); i++) {
+                Object id = result.get(i);
+                ids.add(id == null ? null : id.toString());
+            }
+            return ids;
+        } catch (RuntimeException failure) {
+            try {
+                commands.discard();
+            } catch (RuntimeException ignored) {
+                // Already executed, or the connection is closed.
+            }
+            throw failure;
+        }
+    }
+
     public List<StreamMessage<String, String>> xrange(String stream) {
         return connection.sync().xrange(stream, Range.unbounded());
     }

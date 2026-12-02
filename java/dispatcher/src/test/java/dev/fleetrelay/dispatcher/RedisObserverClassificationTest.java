@@ -236,8 +236,7 @@ class RedisObserverClassificationTest {
 
     @Test
     void otherConnectionFailuresFailTheObserver() {
-        // Lettuce's messages for a command on a connection it has closed or knows is disconnected: not outage forms.
-        assertThat(unavailability(new RedisException("Currently not connected. Commands are rejected."))).isNull();
+        // Lettuce's other messages for a command on a connection it has closed: still not outage forms.
         assertThat(unavailability(new RedisException("Connection is closed"))).isNull();
         assertThat(unavailability(new RedisException("Connection closed"))).isNull();
         // An interrupted wait ("Command interrupted") is not an outage either.
@@ -295,5 +294,69 @@ class RedisObserverClassificationTest {
         x.initCause(z);
         RedisException three = new RedisException("cycle", x);
         assertThat(assertTimeoutPreemptively(Duration.ofSeconds(5), () -> unavailability(three))).isNull();
+    }
+
+    @Test
+    void notConnectedRejectionIsUnavailable() {
+        RedisException rejected = new RedisException("Currently not connected. Commands are rejected.");
+        assertThat(unavailability(rejected)).isEqualTo("Currently not connected. Commands are rejected.");
+        // A longer or differently cased message is not that shape.
+        assertThat(unavailability(new RedisException("Currently not connected"))).isNull();
+        assertThat(unavailability(new RedisException("currently not connected. Commands are rejected."))).isNull();
+    }
+
+    @Test
+    void nativeResetIsUnavailable() throws Exception {
+        IOException reset = nativeIo("read(..) failed with error(-104): Connection reset by peer");
+        assertThat(reset.getClass().getName()).isEqualTo("io.netty.channel.unix.Errors$NativeIoException");
+        assertThat(unavailability(new RedisException("read failed", reset)))
+                .isEqualTo("RedisException(NativeIoException)");
+        IOException deeper = new IOException("wrapped", reset);
+        assertThat(unavailability(new RedisException(deeper))).isEqualTo("RedisException(NativeIoException)");
+        // The same words on a plain IOException, and a native failure that is not a reset, still fail the observer.
+        assertThat(unavailability(new RedisException(new IOException("Connection reset by peer")))).isNull();
+        assertThat(unavailability(new RedisException(nativeIo("write(..) failed with error(-32): Broken pipe"))))
+                .isNull();
+        RedisException suppressed = new RedisException("ERR syntax error");
+        suppressed.addSuppressed(reset);
+        assertThat(unavailability(suppressed)).isNull();
+    }
+
+    @Test
+    void outageOutsideARestartWindowFailsTheObserver() throws Exception {
+        long open = 1_000L;
+        long close = 2_000L;
+        java.util.List<long[]> windows = java.util.List.of(new long[] {open, close});
+        RedisException rejected = new RedisException("Currently not connected. Commands are rejected.");
+        RedisException closed = new RedisException(new ClosedChannelException());
+        RedisException reset = new RedisException(nativeIo("recvAddress(..) failed: Connection reset by peer"));
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(rejected, open, windows))
+                .isEqualTo("Currently not connected. Commands are rejected.");
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(closed, close, windows))
+                .isEqualTo("RedisException(ClosedChannelException)");
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(reset, 1_500L, windows))
+                .isEqualTo("RedisException(NativeIoException)");
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(rejected, open - 1, windows)).isNull();
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(closed, close + 1, windows)).isNull();
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(reset, 1_500L, java.util.List.of())).isNull();
+        // An unrelated failure inside the window still fails the observer.
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(
+                new RedisException("ERR syntax error"), 1_500L, windows)).isNull();
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(
+                new RedisException(new IOException("Connection reset by peer")), 1_500L, windows)).isNull();
+        assertThat(RedisReconnectIT.Samples.acceptedOutage(
+                new RedisException("Connection is closed"), 1_500L, windows)).isNull();
+    }
+
+    /** A real {@code NativeIoException} without loading the epoll JNI library. The constructor calls that library. */
+    private static IOException nativeIo(String detail) throws Exception {
+        Class<?> type = Class.forName("io.netty.channel.unix.Errors$NativeIoException");
+        java.lang.reflect.Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        sun.misc.Unsafe unsafe = (sun.misc.Unsafe) unsafeField.get(null);
+        Object instance = unsafe.allocateInstance(type);
+        java.lang.reflect.Field message = Throwable.class.getDeclaredField("detailMessage");
+        unsafe.putObject(instance, unsafe.objectFieldOffset(message), detail);
+        return (IOException) instance;
     }
 }

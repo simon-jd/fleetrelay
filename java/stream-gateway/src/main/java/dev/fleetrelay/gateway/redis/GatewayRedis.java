@@ -1,6 +1,7 @@
 package dev.fleetrelay.gateway.redis;
 
 import dev.fleetrelay.contract.RedisKeys;
+import dev.fleetrelay.runtime.Ctx;
 import io.lettuce.core.ClientOptions;
 import io.lettuce.core.Consumer;
 import io.lettuce.core.RedisClient;
@@ -20,6 +21,7 @@ import io.lettuce.core.models.stream.ClaimedMessages;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -79,15 +81,35 @@ public final class GatewayRedis implements AutoCloseable {
         }
     }
 
-    public boolean ping() {
+    /**
+     * {@code rdb.Ping(r.Context())} for {@code /readyz} (main.go:483). The PING goes on the shared connection, as
+     * Go's goes on an idle pooled connection, so a probe opens no connection. It ends within the shared URI's
+     * command timeout, the bound this PING had before, as Go's ends within the client's read timeout. Cancelling
+     * {@code ctx} stops the wait at once and returns false; the PING itself finishes or times out on the
+     * connection, which stays open.
+     */
+    public boolean ping(Ctx ctx) {
+        StatefulRedisConnection<String, String> connection = shared;
+        if (connection == null || ctx.err() != null) {
+            return false;
+        }
+        CompletableFuture<String> reply;
         try {
-            if (shared == null) {
-                return false;
-            }
-            return "PONG".equalsIgnoreCase(shared.sync().ping());
+            reply = connection.async().ping().toCompletableFuture();
         } catch (RuntimeException e) {
             return false;
         }
+        CompletableFuture<Void> gone = new CompletableFuture<>();
+        ctx.addListener(() -> gone.complete(null));
+        try {
+            CompletableFuture.anyOf(reply, gone).join();
+        } catch (RuntimeException e) {
+            return false;
+        }
+        if (!reply.isDone() || reply.isCompletedExceptionally()) {
+            return false;
+        }
+        return "PONG".equalsIgnoreCase(reply.join());
     }
 
     public long sharedClientId() {
@@ -252,7 +274,14 @@ public final class GatewayRedis implements AutoCloseable {
         throw new RedisCommandExecutionException("script result " + result);
     }
 
-    private static RedisURI uri(String address, Duration timeout) {
+    /**
+     * An address that starts with {@code /} is a unix socket, as go-redis does for {@code Options.Addr}
+     * (options.go:469-475). The timeout is the one the caller already uses for TCP.
+     */
+    static RedisURI uri(String address, Duration timeout) {
+        if (address.startsWith("/")) {
+            return RedisURI.Builder.socket(address).withTimeout(timeout).build();
+        }
         int colon = address.lastIndexOf(':');
         if (colon <= 0 || colon == address.length() - 1) {
             throw new IllegalArgumentException("redis address must be host:port, got " + address);

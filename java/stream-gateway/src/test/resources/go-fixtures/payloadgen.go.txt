@@ -1,0 +1,345 @@
+// payloadgen: Go goldens for the command-payload Struct conversion in cmd/stream-gateway.
+//
+// check-go-goldens copies this file to build/_payloadgen/main.go and runs `go run . <outdir>`
+// inside the repository module. The single output, named in payloadgen.files, is payloadgen.txt.
+// Each line is:
+//
+//	id \t spec \t hex
+//
+// hex is proto.MarshalOptions{Deterministic: true} of the Struct routeMessage builds
+// (main.go:273-275): payload starts as map[string]any{}, json.Unmarshal into it (the error is
+// ignored), then structpb.NewStruct (that error is ignored). An empty hex is an empty Struct.
+//
+// spec is expanded by this generator and by DeliveryStructPayloadDiffTest with the same rules.
+// None of the forms contain a tab or a newline.
+//
+//	json:<text>       the payload bytes are <text> (empty when nothing follows the colon)
+//	spaces            three ASCII spaces
+//	nines:<N>         {"k": followed by N nines and }
+//	nines:<N>:beside  {"a":1,"b": followed by N nines, then ,"c":"z"}
+//	lead1:<N>         {"k":1 followed by N-1 zeros and }
+//	mib               {"": followed by (1<<20)-5 nines and }, so the payload is 1 MiB
+//	half:<Z>          {"k": followed by 1+2^-53 written out exactly, Z zeros, a 1, and }
+//	depth:<N>         {"k": followed by N-1 [, a 1, N-1 ], and }, so N containers are open at the 1
+//	lit:<pieces>      {"k": followed by the pieces joined, and }. Pieces are separated by |. A piece D*N is
+//	                  the digit D written N times; any other piece is copied as is
+//	rnd:<seed>        {"k": followed by random(seed), and }
+//
+// The rnd rows and the lit rows with ids mid-<i> are generated from fixed seeds with splitmix64, so the file is
+// the same on every run. They exist for strconv's path choice: a literal with more than 800 integer digits gets
+// the true value when the Eisel-Lemire fast path decides it, and the decimal's capped decimal point when Go falls
+// back to the decimal. The mid rows put a float64 midpoint into a long integer part, so the fast path cannot
+// decide and the fallback is taken.
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"math"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+func main() {
+	out := "."
+	if len(os.Args) > 1 {
+		out = os.Args[1]
+	}
+	rows := []struct{ id, spec string }{
+		{"int", `json:{"k":1}`},
+		{"neg", `json:{"k":-42}`},
+		{"zero", `json:{"k":0}`},
+		{"zero-dot", `json:{"k":0.0}`},
+		{"fraction", `json:{"k":1.5}`},
+		{"tenth", `json:{"k":0.1}`},
+		{"sci", `json:{"k":-1.25e-2}`},
+		{"pow53", `json:{"k":9007199254740992}`},
+		{"pow53p1", `json:{"k":9007199254740993}`},
+		{"e308", `json:{"k":1e308}`},
+		{"e400", `json:{"k":1e400}`},
+		{"nege309", `json:{"k":-1e309}`},
+		{"em400", `json:{"k":1e-400}`},
+		{"neg0", `json:{"k":-0}`},
+		{"neg0dot", `json:{"k":-0.0}`},
+		{"neg1em400", `json:{"k":-1e-400}`},
+		{"maxfinite", `json:{"k":1.7976931348623157e308}`},
+		{"justover", `json:{"k":1.7976931348623159e308}`},
+		{"nines309", "nines:309"},
+		{"nines309beside", "nines:309:beside"},
+		{"lead309", "lead1:309"},
+		{"lead310", "lead1:310"},
+		{"nines310", "nines:310"},
+		{"nines311", "nines:311"},
+		{"nines400", "nines:400"},
+		{"nines400beside", "nines:400:beside"},
+		{"nines10001", "nines:10001"},
+		{"mib", "mib"},
+		{"nested", `json:{"ok":1,"bad":1e400,"s":"x","arr":[1,1e400,"y",{"inner":-1e309,"keep":true,"inner":0}],"tail":false}`},
+		{"deep", `json:{"a":{"b":[0,{"c":1e400,"d":"z"}]}}`},
+		{"repeat", `json:{"k":1,"k":"last"}`},
+		{"repeat-null", `json:{"k":1,"k":1e400}`},
+		{"repeat-back", `json:{"k":1e400,"k":2}`},
+		{"nested-repeat", `json:{"o":{"k":1,"k":2}}`},
+		{"array", "json:[]"},
+		{"str", `json:"x"`},
+		{"num", "json:1"},
+		{"true", "json:true"},
+		{"false", "json:false"},
+		{"null", "json:null"},
+		{"invalid", "json:{"},
+		{"invalid-word", "json:not json"},
+		{"trailing", `json:{"a":1} x`},
+		{"spaces", "spaces"},
+		{"empty", "json:"},
+		{"emptyobj", "json:{}"},
+		{"nullkey", `json:{"k":null}`},
+		{"bools", `json:{"t":true,"f":false}`},
+		{"esc", `json:{"s":"say \"hi\"\n"}`},
+		{"unicode", `json:{"é":1,"s":"你好"}`},
+		{"ws", `json:  { "k" : -0 }  `},
+		{"lone-high", `json:{"s":"\ud800x"}`},
+		{"lone-low-key", `json:{"\udc00":1}`},
+		{"pair", `json:{"s":"\ud83d\ude00"}`},
+		{"high-high-low", `json:{"s":"\ud800\ud800\udc00"}`},
+		{"high-raw", "json:{\"s\":\"\\ud83d\U0001F600\"}"},
+		{"half-exact", "json:{\"k\":" + halfway + "}"},
+		{"half-up-755", "half:700"},
+		{"half-up-855", "half:800"},
+		{"lead-zeros-exp", `json:{"k":0.00001e313}`},
+		{"trailing-zeros-over", `json:{"k":100e308}`},
+		{"zero-huge-exp", `json:{"k":0e999999999999}`},
+		{"neg-zero-huge-exp", `json:{"k":-0.0e-999999999999}`},
+		{"huge-exp", `json:{"k":1e999999999999999999999}`},
+		{"tiny-exp", `json:{"k":-1e-999999999999999999999}`},
+		{"min-subnormal", `json:{"k":5e-324}`},
+		{"below-min-half", `json:{"k":2.4703282292062327e-324}`},
+		{"above-min-half", `json:{"k":2.4703282292062328e-324}`},
+		{"depth500", "depth:500"},
+		{"depth10001", "depth:10001"},
+		// Integer parts past the decimal's 800 digits. Go's value depends on the path strconv takes.
+		{"lead1-1000-em900", "lit:1|0*999|e-900"},
+		{"lead1-851-em800", "lit:1|0*850|e-800"},
+		{"nines900-frac-em600", "lit:9*900|.5e-600"},
+		{"lead1-800-em790", "lit:1|0*799|e-790"},
+		{"lead1-801-em790", "lit:1|0*800|e-790"},
+		{"lead1-802-em790", "lit:1|0*801|e-790"},
+		{"lead1-821-em790", "lit:1|0*820|e-790"},
+		{"lead1-1001-em600", "lit:1|0*1000|e-600"},
+		{"lead1-1001-em1005", "lit:1|0*1000|e-1005"},
+		{"half-int-854", "lit:" + strings.Replace(halfway, ".", "", 1) + "|0*800|1e-854"},
+	}
+	for i := 0; i < midRows; i++ {
+		rows = append(rows, struct{ id, spec string }{"mid-" + strconv.Itoa(i), "lit:" + midpoint(uint64(i))})
+	}
+	for i := 0; i < randomRows; i++ {
+		rows = append(rows, struct{ id, spec string }{"rnd-" + strconv.Itoa(i), "rnd:" + strconv.Itoa(i)})
+	}
+	opts := proto.MarshalOptions{Deterministic: true}
+	var b strings.Builder
+	for _, row := range rows {
+		payload := expand(row.spec)
+		m := map[string]any{}
+		_ = json.Unmarshal(payload, &m)
+		st, _ := structpb.NewStruct(m)
+		raw, err := opts.Marshal(st)
+		if err != nil {
+			panic(err)
+		}
+		b.WriteString(row.id)
+		b.WriteByte('\t')
+		b.WriteString(row.spec)
+		b.WriteByte('\t')
+		b.WriteString(hex.EncodeToString(raw))
+		b.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(out, "payloadgen.txt"), []byte(b.String()), 0o644); err != nil {
+		panic(err)
+	}
+}
+
+// expand applies the spec rules documented at the top of this file.
+func expand(spec string) []byte {
+	switch {
+	case spec == "spaces":
+		return []byte("   ")
+	case spec == "mib":
+		return object("", nines((1<<20)-5))
+	case strings.HasPrefix(spec, "json:"):
+		return []byte(spec[len("json:"):])
+	case strings.HasPrefix(spec, "nines:"):
+		rest := spec[len("nines:"):]
+		beside := false
+		if strings.HasSuffix(rest, ":beside") {
+			beside = true
+			rest = strings.TrimSuffix(rest, ":beside")
+		}
+		n, err := strconv.Atoi(rest)
+		if err != nil {
+			panic(spec)
+		}
+		digits := nines(n)
+		if beside {
+			body := make([]byte, 0, len(digits)+20)
+			body = append(body, `{"a":1,"b":`...)
+			body = append(body, digits...)
+			body = append(body, `,"c":"z"}`...)
+			return body
+		}
+		return object("k", digits)
+	case strings.HasPrefix(spec, "half:"):
+		z, err := strconv.Atoi(spec[len("half:"):])
+		if err != nil || z < 0 {
+			panic(spec)
+		}
+		return []byte(`{"k":` + halfway + strings.Repeat("0", z) + "1}")
+	case strings.HasPrefix(spec, "depth:"):
+		n, err := strconv.Atoi(spec[len("depth:"):])
+		if err != nil || n < 1 {
+			panic(spec)
+		}
+		return []byte(`{"k":` + strings.Repeat("[", n-1) + "1" + strings.Repeat("]", n-1) + "}")
+	case strings.HasPrefix(spec, "lead1:"):
+		n, err := strconv.Atoi(spec[len("lead1:"):])
+		if err != nil || n < 1 {
+			panic(spec)
+		}
+		digits := make([]byte, n)
+		digits[0] = '1'
+		for i := 1; i < n; i++ {
+			digits[i] = '0'
+		}
+		return object("k", digits)
+	case strings.HasPrefix(spec, "lit:"):
+		var number strings.Builder
+		for _, piece := range strings.Split(spec[len("lit:"):], "|") {
+			if len(piece) > 2 && piece[0] >= '0' && piece[0] <= '9' && piece[1] == '*' {
+				n, err := strconv.Atoi(piece[2:])
+				if err != nil || n < 0 {
+					panic(spec)
+				}
+				number.WriteString(strings.Repeat(piece[:1], n))
+				continue
+			}
+			number.WriteString(piece)
+		}
+		return object("k", []byte(number.String()))
+	case strings.HasPrefix(spec, "rnd:"):
+		seed, err := strconv.ParseUint(spec[len("rnd:"):], 10, 64)
+		if err != nil {
+			panic(spec)
+		}
+		return object("k", []byte(random(seed)))
+	default:
+		panic("unknown spec " + spec)
+	}
+}
+
+const (
+	midRows    = 200
+	randomRows = 1000
+)
+
+// splitmix is splitmix64. DeliveryStructPayloadDiffTest expands rnd rows with the same generator.
+type splitmix struct{ state uint64 }
+
+func (r *splitmix) next() uint64 {
+	r.state += 0x9E3779B97F4A7C15
+	z := r.state
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+	return z ^ (z >> 31)
+}
+
+func (r *splitmix) intn(n int) int {
+	return int((r.next() >> 1) % uint64(n))
+}
+
+// randomLengths are integer-part lengths around the 19-digit mantissa and the 800-digit decimal.
+var randomLengths = []int{1, 2, 5, 15, 17, 18, 19, 20, 21, 25, 40, 100, 309, 310, 400, 790, 799, 800, 801, 805, 820,
+	850, 900, 1000, 1200}
+
+// random is one JSON number: an optional minus, an integer part of a listed length (mostly zeros half the time),
+// an optional fraction of 1 to 30 digits, and an optional exponent that half the time brings the integer part back
+// near 1 and a third of the time is lowered further.
+func random(seed uint64) string {
+	r := splitmix{state: seed}
+	var s strings.Builder
+	if r.intn(2) == 0 {
+		s.WriteByte('-')
+	}
+	n := randomLengths[r.intn(len(randomLengths))]
+	zeros := r.intn(2) == 0
+	s.WriteByte(byte('1' + r.intn(9)))
+	for i := 1; i < n; i++ {
+		if zeros && r.intn(4) != 0 {
+			s.WriteByte('0')
+		} else {
+			s.WriteByte(byte('0' + r.intn(10)))
+		}
+	}
+	if r.intn(3) == 0 {
+		s.WriteByte('.')
+		f := 1 + r.intn(30)
+		for i := 0; i < f; i++ {
+			s.WriteByte(byte('0' + r.intn(10)))
+		}
+	}
+	if r.intn(4) != 0 {
+		var e int
+		if r.intn(2) == 0 {
+			e = -(n - 1) + r.intn(40) - 20
+		} else {
+			e = r.intn(1300) - 650
+		}
+		if r.intn(3) == 0 {
+			e -= r.intn(320)
+		}
+		s.WriteByte('e')
+		s.WriteString(strconv.Itoa(e))
+	}
+	return s.String()
+}
+
+// midpoint is the lit pieces of a number at, or just above, the exact midpoint between a random float64 x in
+// [1, 2^21) and the next float64, written with no decimal point: the midpoint's digits, then 0, 700, 760, 800 or
+// 900 zeros, then nothing or a 1, and an exponent that scales it back. More than 19 digits are always truncated
+// from the mantissa and the mantissa and the next one round apart, so Go uses the decimal.
+func midpoint(seed uint64) string {
+	r := splitmix{state: seed}
+	x := math.Ldexp(1+float64(r.next()>>12)/(1<<52), r.intn(21))
+	mid := new(big.Float).SetPrec(256).SetFloat64(x)
+	mid.Add(mid, new(big.Float).SetPrec(256).SetFloat64(math.Nextafter(x, math.Inf(1))))
+	mid.Quo(mid, new(big.Float).SetPrec(256).SetInt64(2))
+	whole, frac, _ := strings.Cut(strings.TrimRight(mid.Text('f', 120), "0"), ".")
+	zeros := []int{0, 700, 760, 800, 900}[r.intn(5)]
+	tail := []string{"", "1"}[r.intn(2)]
+	exp := -(len(frac) + zeros + len(tail))
+	return whole + frac + "|0*" + strconv.Itoa(zeros) + "|" + tail + "e" + strconv.Itoa(exp)
+}
+
+// halfway is 1+2^-53 written out exactly: the midpoint between 1 and the next float64.
+const halfway = "1.00000000000000011102230246251565404236316680908203125"
+
+func nines(n int) []byte {
+	digits := make([]byte, n)
+	for i := range digits {
+		digits[i] = '9'
+	}
+	return digits
+}
+
+func object(key string, number []byte) []byte {
+	body := make([]byte, 0, len(key)+len(number)+5)
+	body = append(body, '{', '"')
+	body = append(body, key...)
+	body = append(body, '"', ':')
+	body = append(body, number...)
+	body = append(body, '}')
+	return body
+}

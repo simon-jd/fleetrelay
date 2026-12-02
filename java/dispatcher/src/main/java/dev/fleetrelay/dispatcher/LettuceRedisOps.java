@@ -45,9 +45,8 @@ public final class LettuceRedisOps implements RedisOps {
     private StatefulRedisConnection<String, String> connection;
 
     public LettuceRedisOps(String address) {
-        HostPort hp = HostPort.parse(address);
         resources = DefaultClientResources.builder().ioThreadPoolSize(2).computationThreadPoolSize(2).build();
-        uri = RedisURI.Builder.redis(hp.host(), hp.port()).withTimeout(TIMEOUT).build();
+        uri = uri(address);
         TrackingClient created = new TrackingClient(resources, uri);
         client = created;
         client.setOptions(ClientOptions.builder()
@@ -299,6 +298,19 @@ public final class LettuceRedisOps implements RedisOps {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("redis: interrupted", e);
         }
+    }
+
+    /**
+     * An address that starts with {@code /} is a unix socket, as go-redis does for {@code Options.Addr}
+     * (options.go:469-475). {@link #TIMEOUT} is the same value the TCP URI, the socket connect timeout and the
+     * command timeout already use.
+     */
+    static RedisURI uri(String address) {
+        if (address.startsWith("/")) {
+            return RedisURI.Builder.socket(address).withTimeout(TIMEOUT).build();
+        }
+        HostPort hp = HostPort.parse(address);
+        return RedisURI.Builder.redis(hp.host(), hp.port()).withTimeout(TIMEOUT).build();
     }
 
     record HostPort(String host, int port) {

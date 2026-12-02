@@ -2,6 +2,7 @@ package dev.fleetrelay.gateway;
 
 import dev.fleetrelay.gateway.connect.ControlClient;
 import dev.fleetrelay.gateway.redis.GatewayRedis;
+import dev.fleetrelay.runtime.CloseWatch;
 import dev.fleetrelay.runtime.Ctx;
 import dev.fleetrelay.runtime.GoHttp;
 import jakarta.servlet.http.HttpServlet;
@@ -35,19 +36,31 @@ public class GatewayProbeServlet extends HttpServlet {
             return;
         }
         if (path.endsWith("/readyz")) {
-            if (!serving.ready() || !redis.ping()) {
+            // main.go:482-493 runs Ping and GET /readyz on the request context, so a client that leaves ends both.
+            readyz(request, response);
+            return;
+        }
+        GoHttp.error(response, "404 page not found", 404);
+    }
+
+    private void readyz(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        Ctx ctx = Ctx.background().withCancel();
+        CloseWatch watch = CloseWatch.start(request, ctx);
+        try {
+            if (!serving.ready() || !redis.ping(ctx)) {
                 GoHttp.error(response, "unavailable", 503);
                 return;
             }
             try {
-                control.getReady(Ctx.background());
+                control.getReady(ctx);
             } catch (RuntimeException failure) {
                 GoHttp.error(response, "unavailable", 503);
                 return;
             }
             response.getOutputStream().write("{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8));
-            return;
+        } finally {
+            watch.stop();
+            ctx.cancel();
         }
-        GoHttp.error(response, "404 page not found", 404);
     }
 }

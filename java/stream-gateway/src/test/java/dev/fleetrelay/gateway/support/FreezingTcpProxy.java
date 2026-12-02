@@ -57,6 +57,26 @@ public final class FreezingTcpProxy implements AutoCloseable {
         return sawClientEof;
     }
 
+    /** Sockets this proxy is holding, including ones the client has already closed. */
+    public int heldCount() {
+        synchronized (held) {
+            return held.size();
+        }
+    }
+
+    /** Held sockets that are still open. A client disconnect closes the socket and drops this count. */
+    public int openHeld() {
+        synchronized (held) {
+            int open = 0;
+            for (Socket socket : held) {
+                if (!socket.isClosed()) {
+                    open++;
+                }
+            }
+            return open;
+        }
+    }
+
     private void loop() {
         while (!closed) {
             Socket socket;

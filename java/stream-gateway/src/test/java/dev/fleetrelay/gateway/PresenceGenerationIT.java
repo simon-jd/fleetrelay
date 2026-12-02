@@ -1,6 +1,7 @@
 package dev.fleetrelay.gateway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.fleetrelay.contract.RedisKeys;
@@ -9,6 +10,7 @@ import dev.fleetrelay.gateway.support.DeviceStream;
 import dev.fleetrelay.gateway.support.GatewayLab;
 import dev.fleetrelay.gateway.support.HttpStub;
 import dev.fleetrelay.gateway.support.RedisOps;
+import dev.fleetrelay.gateway.support.ThreadFrames;
 import dev.fleetrelay.relay.Registry;
 import io.grpc.ManagedChannel;
 import java.time.Duration;
@@ -30,6 +32,9 @@ import org.springframework.test.context.ContextConfiguration;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @Timeout(60)
 class PresenceGenerationIT {
+
+    /** The gateway session's cleanup: hook, registry remove, then the generation-matched presence delete. */
+    private static final String CLEANUP = "dev.fleetrelay.gateway.connect.ConnectService$Session.cleanup(";
 
     @Autowired Registry registry;
     @Autowired GatewayEnvironment environment;
@@ -86,8 +91,14 @@ class PresenceGenerationIT {
             assertEquals(2L, generation);
             String owned = redis.get(RedisKeys.presence(device));
             assertTrue(owned.contains("\"generation\":2"));
+            // first.awaitStatus is not a barrier: the client's call ends when the client cancels, while the
+            // gateway's generation-1 session is still parked in the cleanup hook, before deleteIfMatch. Read
+            // presence only after that session has left cleanup (the P2-6 awaitStatus race).
+            assertTrue(ThreadFrames.count(CLEANUP) >= 1, "generation-1 cleanup visible in the thread dump");
             release.countDown();
-            first.awaitStatus(5);
+            GatewayLab.waitUntil(Duration.ofSeconds(5), () -> ThreadFrames.count(CLEANUP) == 0,
+                    "generation-1 cleanup finished");
+            assertNotNull(first.awaitStatus(5));
             String after = redis.get(RedisKeys.presence(device));
             assertEquals(owned, after);
             long ttl = redis.pttl(RedisKeys.presence(device));

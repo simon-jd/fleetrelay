@@ -48,6 +48,8 @@ class RedisReconnectIT {
         private final Events events;
         private final Probe probe;
         private final java.util.List<Reading> history = new java.util.concurrent.CopyOnWriteArrayList<>();
+        /** Inclusive {@code [open, close]} nanoTime pairs. A close of {@link Long#MAX_VALUE} is still open. */
+        private final java.util.List<long[]> outageWindows = new java.util.concurrent.CopyOnWriteArrayList<>();
         private final Thread worker;
         private volatile Throwable failure;
         private volatile boolean closed;
@@ -82,7 +84,7 @@ class RedisReconnectIT {
                             }
                         }
                     } catch (io.lettuce.core.RedisException e) {
-                        String unavailable = unavailability(e);
+                        String unavailable = acceptedOutage(e, start, outageWindows);
                         if (unavailable == null) {
                             throw e;
                         }
@@ -106,11 +108,36 @@ class RedisReconnectIT {
         }
 
         /**
+         * Margin around a recorded restart. The window opens this long before {@code stopOwned} is called, because a
+         * {@code CLIENT LIST} can fail while the stop is still in progress, and it closes this long after the first
+         * successful sample once Redis is back.
+         */
+        static final long OUTAGE_MARGIN_NS = Duration.ofSeconds(1).toNanos();
+
+        /** Opens an outage window at {@code fromInclusive}. The test closes it when Redis is back. */
+        void openOutage(long fromInclusive) {
+            outageWindows.add(new long[] {fromInclusive, Long.MAX_VALUE});
+        }
+
+        /** Closes the newest open window. An outage after this instant fails the observer. */
+        void closeOutage(long toInclusive) {
+            for (int i = outageWindows.size() - 1; i >= 0; i--) {
+                long[] window = outageWindows.get(i);
+                if (window[1] == Long.MAX_VALUE) {
+                    outageWindows.set(i, new long[] {window[0], toInclusive});
+                    return;
+                }
+            }
+        }
+
+        /**
          * The {@code unavailable} event text when an observer command failed because Redis was unavailable, or null
          * when the observer must fail. A connect failure or a command timeout counts. A command can also race the real
-         * shutdown after it obtains a connected handle: Lettuce then reports a "disconnected" message, or a
+         * shutdown after it obtains a connected handle: Lettuce then reports a "disconnected" message, a
          * RedisException caused by the closed channel (netty's StacklessClosedChannelException, a subclass of
-         * ClosedChannelException). Any other exception fails the observer.
+         * ClosedChannelException), the exact rejection {@code Currently not connected. Commands are rejected.}, or a
+         * RedisException caused by netty's {@code Errors$NativeIoException} whose message says {@code Connection reset}.
+         * Any other exception fails the observer.
          */
         static String unavailability(Throwable e) {
             if (e instanceof io.lettuce.core.RedisConnectionException
@@ -123,10 +150,39 @@ class RedisReconnectIT {
             if (e.getMessage() != null && e.getMessage().contains("disconnected")) {
                 return e.getMessage();
             }
+            if ("Currently not connected. Commands are rejected.".equals(e.getMessage())) {
+                return e.getMessage();
+            }
             var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
             for (Throwable cause = e.getCause(); cause != null && seen.add(cause); cause = cause.getCause()) {
-                if (cause instanceof java.nio.channels.ClosedChannelException) {
+                if (cause instanceof java.nio.channels.ClosedChannelException || nativeReset(cause)) {
                     return e.getClass().getSimpleName() + "(" + cause.getClass().getSimpleName() + ")";
+                }
+            }
+            return null;
+        }
+
+        /** Netty's unix reset, not a plain {@code IOException} with the same words. */
+        private static boolean nativeReset(Throwable cause) {
+            if (!"io.netty.channel.unix.Errors$NativeIoException".equals(cause.getClass().getName())) {
+                return false;
+            }
+            String message = cause.getMessage();
+            return message != null && message.contains("Connection reset");
+        }
+
+        /**
+         * {@link #unavailability} when {@code at} falls inside a recorded restart window, or null. An empty window
+         * list accepts nothing, so the frozen-command test still fails an outage Redis was not restarted for.
+         */
+        static String acceptedOutage(Throwable e, long at, java.util.List<long[]> windows) {
+            String text = unavailability(e);
+            if (text == null) {
+                return null;
+            }
+            for (long[] window : windows) {
+                if (at >= window[0] && at <= window[1]) {
+                    return text;
                 }
             }
             return null;
@@ -315,6 +371,7 @@ class RedisReconnectIT {
                     long initial = events.add("baseline-published", i, baseline, container);
                     until(initial + Duration.ofSeconds(5).toNanos(), "one client before stop", () ->
                             samples.since(initial).stream().anyMatch(s -> s.clients().dispatcherIds().size()==1));
+                    samples.openOutage(System.nanoTime() - Samples.OUTAGE_MARGIN_NS);
                     redis.stopOwned(container);
                     long stopped = events.add("stopped", i, container);
                     long outageLimit = stopped + Duration.ofSeconds(10).toNanos();
@@ -338,6 +395,7 @@ class RedisReconnectIT {
                         until(started + Duration.ofSeconds(10).toNanos(), "direct Redis readiness",
                                 () -> !samples.since(started).isEmpty());
                         long ready = samples.since(started).getFirst().end();
+                        samples.closeOutage(ready + Samples.OUTAGE_MARGIN_NS);
                         events.add("ready", i, row, ready);
                         ops.arm(i, row);
                         long publishLimit = ready + Duration.ofSeconds(15).toNanos();

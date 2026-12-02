@@ -81,6 +81,10 @@ public final class DeviceStream {
         return frame.getHello();
     }
 
+    public Relay.ConnectResponse poll() {
+        return inbox.poll();
+    }
+
     public Relay.ConnectResponse awaitFrame(long seconds) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
         while (System.nanoTime() < deadline) {
