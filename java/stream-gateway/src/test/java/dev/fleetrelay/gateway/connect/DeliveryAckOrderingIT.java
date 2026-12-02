@@ -144,8 +144,13 @@ class DeliveryAckOrderingIT {
         assertEquals(0, scripted.calls());
         assertFalse(dispatched(id));
         assertTrue(pending(id));
-        assertTrue(registry.lookup(device) == null || registry.lookup(device).generation() != generation);
+        GatewayLab.waitUntil(Duration.ofSeconds(2),
+                () -> !registeredAs(device, generation),
+                "unregistered");
         GatewayLab.waitUntil(Duration.ofSeconds(2), () -> redis.get(RedisKeys.presence(device)) == null, "presence");
+        assertEquals(0, scripted.calls());
+        assertFalse(dispatched(id));
+        assertTrue(pending(id));
     }
 
     @Test
@@ -177,11 +182,114 @@ class DeliveryAckOrderingIT {
         Status status = stream.awaitStatus(1);
         assertNotNull(status);
         assertEquals(1, ConnectHooks.currentServer.onNextCount());
-        assertTrue(ConnectHooks.cancelUnparks.sum() >= 1);
+        GatewayLab.waitUntil(Duration.ofSeconds(2), () -> ConnectHooks.cancelUnparks.sum() >= 1, "cancel unpark");
         assertFalse(dispatched(id));
         assertTrue(pending(id));
-        assertTrue(registry.lookup(device) == null || registry.lookup(device).generation() != generation);
+        GatewayLab.waitUntil(Duration.ofSeconds(2),
+                () -> !registeredAs(device, generation),
+                "unregistered");
         GatewayLab.waitUntil(Duration.ofSeconds(2), () -> redis.get(RedisKeys.presence(device)) == null, "presence");
+        assertEquals(1, ConnectHooks.currentServer.onNextCount());
+        assertFalse(dispatched(id));
+        assertTrue(pending(id));
+    }
+
+    /**
+     * A client cancel completes locally. The server unregisters only after it sees the cancel and leaves
+     * {@code cleanup}. Holding {@code beforeExitCleanup} keeps the session registered across that gap.
+     */
+    @Test
+    void cancelCleanupWindowIsAwaited() throws Exception {
+        ConnectHooks.beforeExitCleanup = () -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        ScriptedOutbound scripted = new ScriptedOutbound();
+        scripted.ready = false;
+        ConnectHooks.factory = server -> scripted;
+        String device = "dev-cleanup-window";
+        ManagedChannel channel = track(DeviceStream.netty(GatewayLab.current.grpcPort));
+        DeviceStream stream = DeviceStream.open(channel);
+        stream.hello(device);
+        GatewayLab.waitUntil(Duration.ofSeconds(5), () -> redis.get(RedisKeys.presence(device)) != null, "registered");
+        long generation = generationOf(redis.get(RedisKeys.presence(device)));
+        String id = xadd(device, generation, "cmd-cleanup-window");
+        GatewayLab.waitUntil(Duration.ofSeconds(3), () -> pending(id), "queued");
+        stream.cancel();
+        Status status = stream.awaitStatus(1);
+        assertNotNull(status);
+        assertTrue(registeredAs(device, generation),
+                "session still registered immediately after the client status");
+        assertEquals(0, scripted.calls());
+        assertFalse(dispatched(id));
+        assertTrue(pending(id));
+        GatewayLab.waitUntil(Duration.ofSeconds(2),
+                () -> !registeredAs(device, generation),
+                "unregistered");
+        GatewayLab.waitUntil(Duration.ofSeconds(2), () -> redis.get(RedisKeys.presence(device)) == null, "presence");
+        assertEquals(0, scripted.calls());
+        assertFalse(dispatched(id));
+        assertTrue(pending(id));
+    }
+
+    /**
+     * The registry wait must fail while cleanup is held, and the session must still leave once the hold ends.
+     */
+    @Test
+    void missingCleanupFailsTheWait() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        ConnectHooks.beforeExitCleanup = () -> {
+            try {
+                release.await();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        try {
+            ScriptedOutbound scripted = new ScriptedOutbound();
+            scripted.ready = false;
+            ConnectHooks.factory = server -> scripted;
+            String device = "dev-cleanup-blocked";
+            ManagedChannel channel = track(DeviceStream.netty(GatewayLab.current.grpcPort));
+            DeviceStream stream = DeviceStream.open(channel);
+            stream.hello(device);
+            GatewayLab.waitUntil(Duration.ofSeconds(5),
+                    () -> redis.get(RedisKeys.presence(device)) != null, "registered");
+            long generation = generationOf(redis.get(RedisKeys.presence(device)));
+            String id = xadd(device, generation, "cmd-cleanup-blocked");
+            GatewayLab.waitUntil(Duration.ofSeconds(3), () -> pending(id), "queued");
+            stream.cancel();
+            Status status = stream.awaitStatus(1);
+            assertNotNull(status);
+            AssertionError failure = null;
+            long started = System.nanoTime();
+            try {
+                GatewayLab.waitUntil(Duration.ofSeconds(2),
+                        () -> !registeredAs(device, generation),
+                        "unregistered");
+            } catch (AssertionError error) {
+                failure = error;
+            }
+            long elapsed = System.nanoTime() - started;
+            release.countDown();
+            assertNotNull(failure, "bounded registry wait returned");
+            assertEquals("unregistered", failure.getMessage());
+            assertTrue(elapsed >= Duration.ofSeconds(2).toNanos() && elapsed <= Duration.ofMillis(3000).toNanos(),
+                    "elapsed ms " + TimeUnit.NANOSECONDS.toMillis(elapsed));
+            GatewayLab.waitUntil(Duration.ofSeconds(2),
+                    () -> !registeredAs(device, generation),
+                    "unregistered after release");
+            GatewayLab.waitUntil(Duration.ofSeconds(2),
+                    () -> redis.get(RedisKeys.presence(device)) == null, "presence");
+            assertEquals(0, scripted.calls());
+            assertFalse(dispatched(id));
+            assertTrue(pending(id));
+        } finally {
+            release.countDown();
+        }
     }
 
     @Test
@@ -486,6 +594,12 @@ class DeliveryAckOrderingIT {
                 "command_id", commandId,
                 "command", command,
                 "generation", Long.toString(generation)));
+    }
+
+    /** One lookup per check: a second lookup could observe the server's concurrent remove in between. */
+    private boolean registeredAs(String device, long generation) {
+        var connection = registry.lookup(device);
+        return connection != null && connection.generation() == generation;
     }
 
     private boolean pending(String id) {
