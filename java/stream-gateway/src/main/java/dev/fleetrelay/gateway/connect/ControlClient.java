@@ -52,8 +52,12 @@ public final class ControlClient {
         post(ctx, "/v1/commands/" + commandId + "/ack", body, null, true);
     }
 
+    /**
+     * {@code g.get} of the command for retirement ({@code main.go:284-285}). A 2xx body is the first JSON value, read
+     * with no size cap, the same way {@code g.do} uses {@code json.Decoder} ({@code main.go:231-232}).
+     */
     public Command getCommand(Ctx ctx, String commandId) {
-        return get(ctx, "/v1/commands/" + commandId, Command.class, "Bearer " + operatorToken, false);
+        return get(ctx, "/v1/commands/" + commandId, Command.class, "Bearer " + operatorToken, false, true);
     }
 
     /**
