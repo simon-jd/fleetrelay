@@ -11,18 +11,29 @@
 //
 // A row decodes into one Go type (target). The table records whether Go accepts, Go's error text and
 // kind, and on success json.Marshal of the decoded value, which the Java test compares with GoJson.write.
+// A marshalled value longer than 4 KiB is recorded as its SHA-256 and length instead.
+//
+// The rest-* groups decode into copies of the anonymous request structs of internal/controlhttp/server.go
+// (session, lease, command, dispatch, ack), field for field and in order; RestDecodeDifferentialTest
+// asserts them. Rows too large to store as hex carry a spec that the Java test expands to the same bytes.
+// foldTable lists every rune that Go's decoder matches to a one-letter ASCII field name, found by decoding.
 package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/fleetrelay/fleetrelay/internal/control"
 )
 
 const journalLimit = 16 << 20
@@ -36,12 +47,81 @@ type probe struct {
 	Raw json.RawMessage   `json:"raw"`
 }
 
+// The request structs of internal/controlhttp/server.go, field for field.
+type sessionReq struct {
+	Device    control.Device `json:"device"`
+	GatewayID string         `json:"gateway_id"`
+}
+
+type leaseReq struct {
+	DeviceID   string `json:"device_id"`
+	TTLSeconds *int   `json:"ttl_seconds,omitempty"`
+}
+
+type commandReq struct {
+	DeviceID       string                 `json:"device_id"`
+	LeaseID        string                 `json:"lease_id"`
+	IdempotencyKey string                 `json:"idempotency_key"`
+	Type           string                 `json:"command_type"`
+	Payload        json.RawMessage        `json:"payload"`
+	DeliveryPolicy control.DeliveryPolicy `json:"delivery_policy"`
+	ExpiresAt      time.Time              `json:"expires_at"`
+}
+
+type dispatchReq struct {
+	DeviceID   string `json:"device_id"`
+	GatewayID  string `json:"gateway_id"`
+	Generation uint64 `json:"session_generation"`
+}
+
+type ackReq struct {
+	DeviceID       string                `json:"device_id"`
+	GatewayID      string                `json:"gateway_id"`
+	Generation     uint64                `json:"session_generation"`
+	LeaseEpoch     uint64                `json:"lease_epoch"`
+	DeviceSequence uint64                `json:"device_sequence"`
+	Result         control.CommandStatus `json:"result"`
+	Detail         string                `json:"detail"`
+}
+
+// letters has one field per ASCII letter; foldTable decodes a one-rune key into it.
+type letters struct {
+	A string `json:"a"`
+	B string `json:"b"`
+	C string `json:"c"`
+	D string `json:"d"`
+	E string `json:"e"`
+	F string `json:"f"`
+	G string `json:"g"`
+	H string `json:"h"`
+	I string `json:"i"`
+	J string `json:"j"`
+	K string `json:"k"`
+	L string `json:"l"`
+	M string `json:"m"`
+	N string `json:"n"`
+	O string `json:"o"`
+	P string `json:"p"`
+	Q string `json:"q"`
+	R string `json:"r"`
+	S string `json:"s"`
+	T string `json:"t"`
+	U string `json:"u"`
+	V string `json:"v"`
+	W string `json:"w"`
+	X string `json:"x"`
+	Y string `json:"y"`
+	Z string `json:"z"`
+}
+
 type result struct {
-	OK        bool   `json:"ok"`
-	Value     string `json:"value,omitempty"`
-	ValueHex  string `json:"valueHex,omitempty"`
-	Error     string `json:"error,omitempty"`
-	ErrorKind string `json:"errorKind,omitempty"`
+	OK          bool   `json:"ok"`
+	Value       string `json:"value,omitempty"`
+	ValueHex    string `json:"valueHex,omitempty"`
+	ValueSha256 string `json:"valueSha256,omitempty"`
+	ValueLength int    `json:"valueLength,omitempty"`
+	Error       string `json:"error,omitempty"`
+	ErrorKind   string `json:"errorKind,omitempty"`
 }
 
 type row struct {
@@ -66,6 +146,7 @@ type doc struct {
 	JournalLimit int          `json:"journalLimit"`
 	Rows         []row        `json:"rows"`
 	SingleBytes  []singleByte `json:"singleBytes"`
+	FoldTable    [][2]int     `json:"foldTable"`
 }
 
 func main() {
@@ -73,7 +154,8 @@ func main() {
 		os.Stderr.WriteString("usage: encodinggen <out-dir>\n")
 		os.Exit(2)
 	}
-	b, err := json.MarshalIndent(doc{JournalLimit: journalLimit, Rows: rows(), SingleBytes: singleBytes()}, "", "  ")
+	all := append(rows(), restRows()...)
+	b, err := json.MarshalIndent(doc{JournalLimit: journalLimit, Rows: all, SingleBytes: singleBytes(), FoldTable: foldTable()}, "", "  ")
 	if err != nil {
 		panic(err)
 	}
@@ -386,6 +468,16 @@ func singleBytes() []singleByte {
 
 func target(name string) any {
 	switch name {
+	case "session":
+		return new(sessionReq)
+	case "lease":
+		return new(leaseReq)
+	case "command":
+		return new(commandReq)
+	case "dispatch":
+		return new(dispatchReq)
+	case "ack":
+		return new(ackReq)
 	case "probe":
 		return new(probe)
 	case "strings":
@@ -423,6 +515,10 @@ func run(tgt string, fn func(any) error) result {
 	b, err := json.Marshal(v)
 	if err != nil {
 		panic(err)
+	}
+	if len(b) > 4096 {
+		sum := sha256.Sum256(b)
+		return result{OK: true, ValueSha256: hex.EncodeToString(sum[:]), ValueLength: len(b)}
 	}
 	if utf8.Valid(b) {
 		return result{OK: true, Value: string(b)}
@@ -462,4 +558,204 @@ func journalDecode(in []byte, v any) error {
 		return errors.New("trailing json")
 	}
 	return err
+}
+
+// digits returns n decimal digits: 1, 2, ..., 9, 1, 2, ... (no zeros, so no leading zero and no trailing-zero
+// shortcut can hide a cut).
+func digits(n int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte('1' + i%9)
+	}
+	return string(b)
+}
+
+// commandBody is the command request the number rows use; RestDecodeDifferentialTest and
+// CommandPathNumberLimitTest build the same bytes.
+func commandBody(number string) []byte {
+	return []byte(`{"device_id":"dev-1","lease_id":"lease-1","idempotency_key":"key-1","command_type":"PAUSE_TASK","payload":{"n":` + number + `}}`)
+}
+
+// expand turns a spec into its bytes. RestDecodeDifferentialTest has the same function.
+//
+//	cmd-number:int:N   commandBody(digits(N))
+//	cmd-number:neg:N   commandBody("-" + digits(N))
+//	cmd-number:frac:N  commandBody("0." + digits(N))
+//	cmd-fit:T          commandBody(digits(k)) with k chosen so that the body is exactly T bytes
+//	dispatch-number:N  {"device_id":"dev-1","gateway_id":"gw-1","session_generation":digits(N)}
+//	lease-number:N     {"device_id":"dev-1","ttl_seconds":digits(N)}
+//	unknown-number:N   {"device_id":"dev-1","zzz":digits(N)}
+func expand(spec string) []byte {
+	parts := strings.Split(spec, ":")
+	n, err := strconv.Atoi(parts[len(parts)-1])
+	if err != nil {
+		panic(spec)
+	}
+	switch {
+	case parts[0] == "cmd-number" && parts[1] == "int":
+		return commandBody(digits(n))
+	case parts[0] == "cmd-number" && parts[1] == "neg":
+		return commandBody("-" + digits(n))
+	case parts[0] == "cmd-number" && parts[1] == "frac":
+		return commandBody("0." + digits(n))
+	case parts[0] == "cmd-fit":
+		return commandBody(digits(n - len(commandBody(""))))
+	case parts[0] == "dispatch-number":
+		return []byte(`{"device_id":"dev-1","gateway_id":"gw-1","session_generation":` + digits(n) + `}`)
+	case parts[0] == "lease-number":
+		return []byte(`{"device_id":"dev-1","ttl_seconds":` + digits(n) + `}`)
+	case parts[0] == "unknown-number":
+		return []byte(`{"device_id":"dev-1","zzz":` + digits(n) + `}`)
+	}
+	panic("unknown spec " + spec)
+}
+
+// restRows are decoded into the request structs of server.go.
+func restRows() []row {
+	var out []row
+	add := func(group, name, target string, in []byte) {
+		out = append(out, decode(group, name, target, in, ""))
+	}
+	big := func(group, name, target, spec string) {
+		out = append(out, decode(group, name, target, expand(spec), spec))
+	}
+	ts := "2026-01-02T03:04:05Z"
+	longS := string(rune(0x017F))
+	kelvin := string(rune(0x212A))
+	dottedI := string(rune(0x0130))
+	dotlessI := string(rune(0x0131))
+
+	// Go's name matching: exact first, then foldName (ASCII case; U+017F as s and U+212A as k; nothing else).
+	add("rest-fold", "fold-ascii-upper-lease", "lease", s(`{"DEVICE_ID":"d","TTL_SECONDS":30}`))
+	add("rest-fold", "fold-ascii-mixed-command", "command", s(`{"Device_Id":"d","LEASE_ID":"l","Idempotency_Key":"k","COMMAND_TYPE":"PAUSE_TASK","Payload":{"a":1},"Delivery_Policy":"QUEUE_UNTIL","EXPIRES_AT":"`+ts+`"}`))
+	add("rest-fold", "fold-ascii-ack", "ack", s(`{"DEVICE_ID":"d","GATEWAY_ID":"g","SESSION_GENERATION":1,"LEASE_EPOCH":2,"DEVICE_SEQUENCE":3,"RESULT":"SUCCEEDED","DETAIL":"x"}`))
+	add("rest-fold", "fold-ascii-dispatch", "dispatch", s(`{"Device_ID":"d","Gateway_Id":"g","Session_Generation":7}`))
+	add("rest-fold", "fold-long-s-session", "session", s(`{"device":{"device_id":"d","`+longS+`tate":"ONLINE","capabilitie`+longS+`":["a"]},"gateway_id":"g"}`))
+	add("rest-fold", "fold-long-s-escaped", "session", s(`{"device":{"device_id":"d","`+u("017f")+`tate":"X"},"gateway_id":"g"}`))
+	add("rest-fold", "fold-long-s-upper-mix", "session", s(`{"DEVICE":{"`+longS+`TATE":"X","Di`+longS+`play_name":"n"}}`))
+	add("rest-fold", "fold-long-s-dispatch", "dispatch", s(`{"device_id":"d","`+longS+`ession_generation":5}`))
+	add("rest-fold", "fold-long-s-ack", "ack", s(`{"device_`+longS+`equence":4,"re`+longS+`ult":"FAILED","`+longS+`ession_generation":2}`))
+	add("rest-fold", "fold-kelvin-command", "command", s(`{"idempotency_`+kelvin+`ey":"k","device_id":"d"}`))
+	add("rest-fold", "fold-kelvin-escaped", "command", s(`{"idempotency_`+u("212a")+`ey":"k"}`))
+	add("rest-fold", "fold-dotted-capital-i-unknown", "lease", s(`{"dev`+dottedI+`ce_id":"d"}`))
+	add("rest-fold", "fold-dotless-i-unknown", "lease", s(`{"dev`+dotlessI+`ce_id":"d"}`))
+	add("rest-fold", "fold-dotted-capital-i-upper-unknown", "command", s(`{"DEV`+dottedI+`CE_ID":"d"}`))
+	add("rest-fold", "fold-upper-i-matches", "command", s(`{"DEVICE_ID":"x","IDEMPOTENCY_KEY":"k","LEASE_ID":"l"}`))
+	add("rest-fold", "fold-exact-then-folded", "lease", s(`{"device_id":"a","DEVICE_ID":"b"}`))
+	add("rest-fold", "fold-folded-then-exact", "lease", s(`{"DEVICE_ID":"b","device_id":"a"}`))
+	add("rest-fold", "fold-nested", "session", s(`{"DEVICE":{"DEVICE_ID":"d","CAPABILITIES":["x"],"LAST_SEEN_AT":"`+ts+`","Adapter_Type":"t"},"GATEWAY_ID":"g"}`))
+	add("rest-fold", "fold-key-invalid-byte", "session", cat(s(`{"device":{"`+longS+`tat`), raw(0xFF), s(`e":"x"}}`)))
+	add("rest-fold", "fold-sharp-s-unknown", "session", s(`{"device":{"device_id":"d","`+string(rune(0xDF))+`tate":"x"}}`))
+	add("rest-fold", "fold-unknown-then-known", "lease", s(`{"zzz":1,"device_id":"d"}`))
+
+	// Repeated keys: scalars last-wins, null a no-op for non-nillable kinds, structs decoded into again,
+	// []string decoded into the same backing array.
+	add("rest-repeat", "repeat-string", "lease", s(`{"device_id":"a","device_id":"b"}`))
+	add("rest-repeat", "repeat-string-null", "lease", s(`{"device_id":"a","device_id":null}`))
+	add("rest-repeat", "repeat-ptr-int", "lease", s(`{"ttl_seconds":30,"ttl_seconds":60}`))
+	add("rest-repeat", "repeat-ptr-int-null", "lease", s(`{"device_id":"d","ttl_seconds":30,"ttl_seconds":null}`))
+	add("rest-repeat", "repeat-uint64-null", "dispatch", s(`{"session_generation":5,"session_generation":null}`))
+	add("rest-repeat", "repeat-payload", "command", s(`{"payload":{"a":1},"payload":[2]}`))
+	add("rest-repeat", "repeat-payload-null", "command", s(`{"payload":{"a":1},"payload":null}`))
+	add("rest-repeat", "repeat-expires-null", "command", s(`{"expires_at":"`+ts+`","expires_at":null}`))
+	add("rest-repeat", "repeat-result-null", "ack", s(`{"result":"FAILED","result":null}`))
+	add("rest-repeat", "repeat-device-merge", "session", s(`{"device":{"device_id":"a","state":"s"},"device":{"display_name":"n"}}`))
+	add("rest-repeat", "repeat-device-null", "session", s(`{"device":{"device_id":"a"},"device":null}`))
+	add("rest-repeat", "repeat-device-string", "session", s(`{"device":{"device_id":"a"},"device":"x"}`))
+	add("rest-repeat", "repeat-device-array", "session", s(`{"device":{"device_id":"a"},"device":[]}`))
+	add("rest-repeat", "repeat-device-number", "session", s(`{"device":{"device_id":"a"},"device":5}`))
+	add("rest-repeat", "repeat-device-bool", "session", s(`{"device":{"device_id":"a"},"device":true}`))
+	add("rest-repeat", "repeat-device-string-first", "session", s(`{"device":"x"}`))
+	add("rest-repeat", "repeat-device-through-fold", "session", s(`{"device":{"device_id":"a"},"DEVICE":{"`+longS+`tate":"s"}}`))
+	add("rest-repeat", "repeat-caps-null-element", "session", s(`{"device":{"capabilities":["a","b"]},"device":{"capabilities":[null]}}`))
+	add("rest-repeat", "repeat-caps-three", "session", s(`{"device":{"capabilities":["a","b","c"]},"device":{"capabilities":["x"]},"device":{"capabilities":[null,null,null]}}`))
+	add("rest-repeat", "repeat-caps-empty-clears", "session", s(`{"device":{"capabilities":["a","b"]},"device":{"capabilities":[]},"device":{"capabilities":[null,null]}}`))
+	add("rest-repeat", "repeat-caps-null-clears", "session", s(`{"device":{"capabilities":["a","b"]},"device":{"capabilities":null},"device":{"capabilities":[null,null]}}`))
+	add("rest-repeat", "repeat-caps-same-object", "session", s(`{"device":{"capabilities":["a","b"],"capabilities":[null]}}`))
+	add("rest-repeat", "repeat-caps-grow", "session", s(`{"device":{"capabilities":["a","b","c"]},"device":{"capabilities":["x"]},"device":{"capabilities":[null,null,null,null,null]}}`))
+	// null for every member of each request struct, after a value where the field is not an identity: a no-op for
+	// strings, integers, structs and time.Time; nil for the slice and the pointer; the text null for RawMessage.
+	// The control-api script sends these after a complete request too (decodehttpgen), where every kept value shows.
+	add("rest-repeat", "repeat-null-every-field-session", "session", s(`{"device":{"display_name":"n","adapter_type":"t","capabilities":["c"],"last_seen_at":"`+ts+`","state":"s"},"device":{"device_id":null,"display_name":null,"adapter_type":null,"capabilities":null,"last_seen_at":null,"state":null},"gateway_id":null}`))
+	add("rest-repeat", "repeat-null-every-field-lease", "lease", s(`{"ttl_seconds":30,"device_id":null,"ttl_seconds":null}`))
+	add("rest-repeat", "repeat-null-every-field-command", "command", s(`{"command_type":"PAUSE_TASK","payload":{"a":1},"delivery_policy":"QUEUE_UNTIL","expires_at":"`+ts+`","device_id":null,"lease_id":null,"idempotency_key":null,"command_type":null,"payload":null,"delivery_policy":null,"expires_at":null}`))
+	add("rest-repeat", "repeat-null-every-field-dispatch", "dispatch", s(`{"session_generation":1,"device_id":null,"gateway_id":null,"session_generation":null}`))
+	add("rest-repeat", "repeat-null-every-field-ack", "ack", s(`{"session_generation":1,"lease_epoch":1,"result":"SUCCEEDED","detail":"d","device_id":null,"gateway_id":null,"session_generation":null,"lease_epoch":null,"device_sequence":null,"result":null,"detail":null}`))
+
+	// Ill-formed UTF-8: U+FFFD per byte in strings, an unknown struct key, raw bytes kept in payload.
+	add("rest-utf8", "utf8-device-id-ff", "lease", cat(s(`{"device_id":"a`), raw(0xFF), s(`b"}`)))
+	add("rest-utf8", "utf8-device-id-c0af", "lease", cat(s(`{"device_id":"`), raw(0xC0, 0xAF), s(`"}`)))
+	add("rest-utf8", "utf8-device-id-eda080", "lease", cat(s(`{"device_id":"`), raw(0xED, 0xA0, 0x80), s(`"}`)))
+	add("rest-utf8", "utf8-device-id-f4908080", "lease", cat(s(`{"device_id":"`), raw(0xF4, 0x90, 0x80, 0x80), s(`"}`)))
+	add("rest-utf8", "utf8-gateway-id", "dispatch", cat(s(`{"gateway_id":"g`), raw(0xFF), s(`"}`)))
+	add("rest-utf8", "utf8-capability", "session", cat(s(`{"device":{"capabilities":["`), raw(0xFF), s(`a","b`), raw(0xC0, 0xAF), s(`"]}}`)))
+	add("rest-utf8", "utf8-state", "session", cat(s(`{"device":{"state":"`), raw(0xED, 0xBF, 0xBF), s(`"}}`)))
+	add("rest-utf8", "utf8-detail-truncated-then-ascii", "ack", cat(s(`{"detail":"`), raw(0xE2, 0x82), s(`x"}`)))
+	add("rest-utf8", "utf8-struct-key", "lease", cat(s(`{"device_id`), raw(0xFF), s(`":"d"}`)))
+	add("rest-utf8", "utf8-expires-at", "command", cat(s(`{"expires_at":"2026-01-02T03:04:05`), raw(0xFF), s(`Z"}`)))
+	add("rest-utf8", "utf8-unknown-key", "lease", cat(s(`{"zz`), raw(0xFF), s(`":"v"}`)))
+	add("rest-utf8", "utf8-unknown-value", "lease", cat(s(`{"device_id":"d","zz":"`), raw(0xFF), s(`"}`)))
+	add("rest-utf8", "utf8-payload-string", "command", cat(s(`{"device_id":"d","payload":{"s":"a`), raw(0xFF), s(`b"}}`)))
+	add("rest-utf8", "utf8-payload-key", "command", cat(s(`{"payload":{"k`), raw(0xC0, 0xB2), s(`":1}}`)))
+	add("rest-utf8", "utf8-payload-repeated-clean-last", "command", cat(s(`{"payload":{"s":"`), raw(0xFF), s(`"},"payload":{"s":"ok"}}`)))
+
+	// Number lengths. Go's decoder has no limit; jsonb's limits only apply with the PostgreSQL store.
+	for _, n := range []int{10000, 10001, 131072, 131073, 1000000, 1048576, 1048577} {
+		big("rest-number", "number-int-"+strconv.Itoa(n), "command", "cmd-number:int:"+strconv.Itoa(n))
+	}
+	big("rest-number", "number-neg-10001", "command", "cmd-number:neg:10001")
+	for _, n := range []int{16383, 16384, 20000} {
+		big("rest-number", "number-frac-"+strconv.Itoa(n), "command", "cmd-number:frac:"+strconv.Itoa(n))
+	}
+	for _, e := range []string{"1e131071", "1e131072", "1e10000", "1e-16383", "1e-16384", "1E+400"} {
+		add("rest-number", "number-exp-"+strings.NewReplacer("+", "p", "-", "m").Replace(e), "command", commandBody(e))
+	}
+	big("rest-number", "number-fit-1048576", "command", "cmd-fit:1048576")
+	big("rest-number", "number-uint64-10001", "dispatch", "dispatch-number:10001")
+	add("rest-number", "number-uint64-20-digits", "dispatch", s(`{"session_generation":99999999999999999999}`))
+	big("rest-number", "number-ptr-int-10001", "lease", "lease-number:10001")
+	big("rest-number", "number-unknown-1000000", "lease", "unknown-number:1000000")
+
+	// type-binding-coercion, REST part: []string elements.
+	for _, c := range []struct{ name, caps string }{
+		{"coerce-nested-array", `[["a"]]`},
+		{"coerce-object-element", `[{}]`},
+		{"coerce-number-element", `[1]`},
+		{"coerce-bool-element", `[true]`},
+		{"coerce-string-not-array", `"a"`},
+		{"coerce-object-not-array", `{}`},
+		{"coerce-null-element", `[null]`},
+		{"coerce-null-after-value", `["a",null]`},
+		{"coerce-empty", `[]`},
+		{"coerce-null", `null`},
+	} {
+		add("rest-coercion", c.name, "session", s(`{"device":{"device_id":"d","capabilities":`+c.caps+`}}`))
+	}
+	return out
+}
+
+// foldTable decodes {"<r>":"v"} into letters for every rune r and records the field that took the value: the
+// ASCII letter Go's decoder folds r onto. Surrogate code points are not runes and are skipped.
+func foldTable() [][2]int {
+	var out [][2]int
+	for r := rune(0); r <= 0x10FFFF; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		key, err := json.Marshal(string(r))
+		if err != nil {
+			panic(err)
+		}
+		var v letters
+		if err := json.Unmarshal([]byte(`{`+string(key)+`:"v"}`), &v); err != nil {
+			panic(err)
+		}
+		fields := []string{v.A, v.B, v.C, v.D, v.E, v.F, v.G, v.H, v.I, v.J, v.K, v.L, v.M, v.N, v.O, v.P, v.Q, v.R, v.S, v.T, v.U, v.V, v.W, v.X, v.Y, v.Z}
+		for i, f := range fields {
+			if f == "v" {
+				out = append(out, [2]int{int(r), 'A' + i})
+			}
+		}
+	}
+	return out
 }

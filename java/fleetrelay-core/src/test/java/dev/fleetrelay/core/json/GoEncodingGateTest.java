@@ -47,6 +47,9 @@ import tools.jackson.databind.json.JsonMapper;
  * ({@code valueHex}); a Java string cannot hold those bytes, so {@link RawJson} refuses such a value. Exactly the rows
  * in {@link #RAW_ILL_FORMED} take that path, in every reader and entry point, and nothing else is allowed to differ
  * (P2-11 amendment B7).
+ *
+ * <p>Rows of the {@code rest-*} groups decode into control-api's request structs and are asserted by
+ * {@link RestDecodeDifferentialTest}; this test skips them.
  */
 class GoEncodingGateTest {
 
@@ -100,6 +103,9 @@ class GoEncodingGateTest {
         int checks = 0;
         Set<String> rawRefused = new TreeSet<>();
         for (JsonNode row : table.get("rows")) {
+            if (isRestRow(row)) {
+                continue;
+            }
             String name = row.get("name").asString();
             byte[] in = input(row);
             boolean textOk = wellFormed(in);
@@ -155,6 +161,9 @@ class GoEncodingGateTest {
     void readTreeFollowsGosSyntaxVerdict() {
         List<String> problems = new ArrayList<>();
         for (JsonNode row : table.get("rows")) {
+            if (isRestRow(row)) {
+                continue;
+            }
             String name = row.get("name").asString();
             byte[] in = input(row);
             for (Mode mode : Mode.values()) {
@@ -230,6 +239,11 @@ class GoEncodingGateTest {
     /** Go's {@code json.Marshal} text of the decoded value (always UTF-8 outside the {@link #RAW_ILL_FORMED} rows). */
     private static String expectedValue(JsonNode go) {
         return go.get("value").asString();
+    }
+
+    /** A row of the {@code rest-*} groups (control-api request targets), asserted by RestDecodeDifferentialTest. */
+    static boolean isRestRow(JsonNode row) {
+        return row.get("group").asString().startsWith("rest-");
     }
 
     /** Go's single {@code Decode} fails with a syntax or end-of-input error: the first value itself is bad. */

@@ -53,6 +53,12 @@ abstract class ControlHttpContractTest {
     /** PostgreSQL also checks the stored jsonb text; memory has nothing more to check. */
     void checkStoredPayload(String commandId, String name) throws IOException {}
 
+    /**
+     * Go's replies to the request script of {@code decodehttpgen.go.txt}: the committed memory-mode golden, or a live
+     * run of the generator against PostgreSQL.
+     */
+    abstract tools.jackson.databind.JsonNode goDecodeHttp() throws Exception;
+
     @BeforeEach
     void startApp() {
         store = newStore();
@@ -615,22 +621,55 @@ abstract class ControlHttpContractTest {
         }
     }
 
-    /** D-20 (AM13 c): a body that is not strict UTF-8 is 400; Go would replace the bytes with U+FFFD. */
+    /**
+     * D-20 closed (P3-4): ill-formed UTF-8 inside a request string decodes as Go decodes it, one U+FFFD per byte that
+     * does not start a valid sequence, and the request succeeds (until P3-4 these four inputs were 400). The same
+     * inputs are rows of {@code restDecodeRowsMatchGo}. Inside {@code payload} (a {@code json.RawMessage}, which Go
+     * keeps byte for byte) Java still refuses: the recorded, fail-closed {@code rest-raw-invalid-utf8} row.
+     */
     @Test
-    void invalidUtf8BodyIsRejected() throws IOException {
+    void invalidUtf8BecomesReplacementCharacters() throws IOException {
         int port = app.port();
         byte[][] bad = {{'u', (byte) 0xff, '1'}, {'o', (byte) 0xc0, (byte) 0xaf, '1'},
             {(byte) 0xed, (byte) 0xa0, (byte) 0x80}, {(byte) 0xf4, (byte) 0x90, (byte) 0x80, (byte) 0x80}};
-        for (byte[] id : bad) {
-            RawHttp.Response r = RawHttp.exchange(port, RawHttp.request("POST", "/v1/sessions", session(id), INT));
-            assertThat(r.statusLine()).isEqualTo("HTTP/1.1 400 ");
-            assertThat(r.text()).isEqualTo("{\"error\":\"invalid request\"}\n");
+        String[] want = {"u\ufffd1", "o\ufffd\ufffd1", "\ufffd\ufffd\ufffd", "\ufffd\ufffd\ufffd\ufffd"};
+        for (int i = 0; i < bad.length; i++) {
+            RawHttp.Response r = RawHttp.exchange(port, RawHttp.request("POST", "/v1/sessions", session(bad[i]), INT));
+            assertThat(r.statusLine()).as(want[i]).isEqualTo("HTTP/1.1 201 ");
+            assertThat(r.text()).as(want[i]).contains("\"device_id\":\"" + want[i] + "\",\"gateway_id\":\"g\"");
         }
         RawHttp.Response ok = RawHttp.exchange(port, RawHttp.request("POST", "/v1/sessions",
                 session("\u00e9".getBytes(StandardCharsets.UTF_8)), INT));
         assertThat(ok.status()).isEqualTo(201);
         assertThat(ok.text()).contains("\"device_id\":\"\u00e9\"");
-        assertThat(RawHttp.get(port, "/v1/devices", VIEW).text()).doesNotContain("\"device_id\":\"u");
+        String devices = RawHttp.get(port, "/v1/devices", VIEW).text();
+        for (String w : want) {
+            assertThat(devices).contains("\"device_id\":\"" + w + "\",\"display_name\":\"\"");
+        }
+
+        register(port, "dutf");
+        String leaseId = RawHttp.json("lease_id", lease(port, "dutf"));
+        byte[] head = ("{\"device_id\":\"dutf\",\"lease_id\":\"" + leaseId + "\",\"idempotency_key\":\"k-utf\","
+                + "\"command_type\":\"PAUSE_TASK\",\"payload\":{\"s\":\"a").getBytes(StandardCharsets.UTF_8);
+        byte[] body = concat(head, new byte[] {(byte) 0xff},
+                "b\"},\"expires_at\":\"2030-01-01T00:00:00Z\"}".getBytes(StandardCharsets.UTF_8));
+        RawHttp.Response raw = RawHttp.exchange(port, RawHttp.request("POST", "/v1/commands", body, OP));
+        assertThat(raw.statusLine()).as("payload keeps the fail-closed row").isEqualTo("HTTP/1.1 400 ");
+        assertThat(raw.text()).isEqualTo("{\"error\":\"invalid request\"}\n");
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        int n = 0;
+        for (byte[] p : parts) {
+            n += p.length;
+        }
+        byte[] out = new byte[n];
+        int at = 0;
+        for (byte[] p : parts) {
+            System.arraycopy(p, 0, out, at, p.length);
+            at += p.length;
+        }
+        return out;
     }
 
     private static byte[] session(byte[] deviceId) {
@@ -644,10 +683,11 @@ abstract class ControlHttpContractTest {
     }
 
     /**
-     * D-21 (AM13 c): Go accepts every case here within the 1 MiB body. Names match Go: since P2-11, GoJson's REST
-     * and Unmarshal mappers allow names up to 32 MiB, so names of 50 001 ASCII, 50 001 two-byte and 25 001 four-byte
-     * characters are accepted as Go accepts them. Numbers are still limited to 10 000 digits
-     * (StreamReadConstraints.maxNumberLength), so 10 001 digits get 400 (D-21).
+     * Go accepts every case here within the 1 MiB body. Names match Go: since P2-11, GoJson's REST and Unmarshal
+     * mappers allow names up to 32 MiB, so names of 50 001 ASCII, 50 001 two-byte and 25 001 four-byte characters are
+     * accepted as Go accepts them. Numbers: D-21 is closed by P3-4 (the REST reader and the shared mapper accept
+     * numbers up to the 1 MiB body cap), so 10 001 digits now get Go's 201 where they used to get 400; the row stays
+     * so the inventory's D-21 citation still points at a test. Longer numbers are rows of {@code restDecodeRowsMatchGo}.
      */
     @Test
     void jsonNameAndNumberLimits() throws IOException {
@@ -656,7 +696,7 @@ abstract class ControlHttpContractTest {
         String leaseId = RawHttp.json("lease_id", lease(port, "dlim"));
         String[][] payloads = {
             {"{\"" + "k".repeat(50_000) + "\":1}", "201"}, {"{\"" + "k".repeat(50_001) + "\":1}", "201"},
-            {"{\"n\":" + "1".repeat(10_000) + "}", "201"}, {"{\"n\":" + "1".repeat(10_001) + "}", "400"},
+            {"{\"n\":" + "1".repeat(10_000) + "}", "201"}, {"{\"n\":" + "1".repeat(10_001) + "}", "201"},
             {"{\"" + "\u00e9".repeat(50_000) + "\":1}", "201"}, {"{\"" + "\u00e9".repeat(50_001) + "\":1}", "201"},
             {"{\"" + "\ud83d\ude00".repeat(25_000) + "\":1}", "201"},
             {"{\"" + "\ud83d\ude00".repeat(25_001) + "\":1}", "201"},
@@ -669,6 +709,30 @@ abstract class ControlHttpContractTest {
             if (r.status() == 400) {
                 assertThat(r.text()).isEqualTo("{\"error\":\"invalid request\"}\n");
             }
+        }
+    }
+
+    /**
+     * P3-4: request decoding as Go's {@code encoding/json} does it, end to end. The script of
+     * {@code decodehttpgen.go.txt} (field-name fold, repeated keys, ill-formed UTF-8, number lengths up to and past
+     * the body cap, a reply over 1 MiB; every {@code rest-*} row of the core table as it is and after a complete
+     * request; then a GET of every created command and the device list) runs against Go's real handler and against
+     * this app with the same store kind and the same fixed clock; every status and every reply body must be equal as
+     * bytes after the UUID replacement. Only {@link DecodeReplay#FAIL_CLOSED} differs: Java refuses a raw payload with
+     * ill-formed UTF-8 (recorded).
+     */
+    @Test
+    void restDecodeRowsMatchGo() throws Exception {
+        tools.jackson.databind.JsonNode go = goDecodeHttp();
+        assertThat(go.get("clock").asString()).isEqualTo(DecodeReplay.CLOCK.toString());
+        assertThat(DecodeReplay.rowCoverageProblems(go)).as("core rows without their HTTP steps").isEmpty();
+        try (ControlApiApplication.Running fixed = RawHttp.start(store, null, RawHttp.DEV_TOKENS, () -> store.ping(),
+                Clock.fixed(DecodeReplay.CLOCK, ZoneOffset.UTC))) {
+            DecodeReplay replay = new DecodeReplay(fixed.port(), store);
+            replay.run(go);
+            assertThat(replay.problems).as("replies that differ from Go").isEmpty();
+            assertThat(replay.failClosed).containsExactlyInAnyOrderElementsOf(DecodeReplay.FAIL_CLOSED);
+            assertThat(replay.compared).isGreaterThan(300);
         }
     }
 

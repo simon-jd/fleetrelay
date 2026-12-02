@@ -33,6 +33,13 @@ class ControlHttpMemoryTest extends ControlHttpContractTest {
         return requested;
     }
 
+    @Override
+    tools.jackson.databind.JsonNode goDecodeHttp() throws IOException {
+        tools.jackson.databind.JsonNode go = DecodeReplay.memoryGolden();
+        assertThat(go.get("mode").asString()).isEqualTo("memory");
+        return go;
+    }
+
     /** AM1: memory mode answers 404 for an invalid UUID (map lookup), never 500. */
     @Test
     void invalidUuidIsNotFound() throws IOException {

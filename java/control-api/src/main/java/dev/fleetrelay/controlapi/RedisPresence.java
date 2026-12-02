@@ -83,8 +83,7 @@ final class RedisPresence implements Presence, AutoCloseable {
             .plus(DIAL_RETRY_BACKOFF.multipliedBy(DIAL_RETRIES - 1)).plusSeconds(1);
     private static final RedisCodec<String, byte[]> CODEC = RedisCodec.of(StringCodec.UTF8, ByteArrayCodec.INSTANCE);
 
-    private static final ObjectReader OWNER_READER =
-            GoJson.mapper().readerFor(Owner.class).withHandler(new GoDecode.FoldHandler()).with(java.util.Locale.ROOT);
+    private static final ObjectReader OWNER_READER = GoJson.mapper().readerFor(Owner.class);
 
     private final ClientResources resources;
     private final RedisClient client;
@@ -417,8 +416,8 @@ final class RedisPresence implements Presence, AutoCloseable {
             return false;
         }
         Owner owner = OWNER_READER.readValue(GoBytes.decodeReplacing(raw));
-        String gateway = owner == null || owner.gatewayId == null ? "" : Requests.goString(owner.gatewayId);
-        String instance = owner == null || owner.gatewayInstance == null ? "" : Requests.goString(owner.gatewayInstance);
+        String gateway = owner == null || owner.gatewayId == null ? "" : owner.gatewayId;
+        String instance = owner == null || owner.gatewayInstance == null ? "" : owner.gatewayInstance;
         if (gateway.isEmpty() || instance.isEmpty()) {
             return false;
         }

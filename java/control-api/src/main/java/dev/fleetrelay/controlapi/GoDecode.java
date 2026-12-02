@@ -4,19 +4,9 @@ import dev.fleetrelay.core.json.GoJson;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.Iterator;
-import tools.jackson.core.JsonParser;
-import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.ObjectReader;
-import tools.jackson.databind.ValueDeserializer;
-import tools.jackson.databind.deser.DeserializationProblemHandler;
-import tools.jackson.databind.deser.SettableBeanProperty;
-import tools.jackson.databind.deser.bean.BeanDeserializerBase;
 
 /**
  * {@code decode} in {@code server.go}: {@code http.MaxBytesReader(w, r.Body, 1<<20)} plus one
@@ -25,9 +15,9 @@ import tools.jackson.databind.deser.bean.BeanDeserializerBase;
  * <p>The decoder reads the body the way Go's {@code json.Decoder} does (512 bytes, then {@code cap - len} with
  * {@code cap} growing to {@code 2*cap + 512}) and stops at the end of the first JSON value, so the bytes it consumed
  * and the cap flag match Go's for the unread-body rule in {@link ControlFilter}. The value bytes are then bound with
- * {@link GoJson#restReader()}. Go matches field names with {@code foldName}; Java's case-insensitive matching misses
- * the non-ASCII members of a fold set (U+017F folds to {@code S}), so a problem handler retries unknown names with
- * Go's fold before the reader rejects them.
+ * {@link GoJson#restReader()}, which decodes them as Go's {@code encoding/json} does: Go's field-name fold, repeated
+ * keys (a struct decoded into again, a {@code []string} with its backing array), ill-formed UTF-8 as U+FFFD per byte
+ * in strings and as an unknown name in keys, and numbers up to the body cap.
  */
 final class GoDecode {
 
@@ -35,8 +25,7 @@ final class GoDecode {
     static final String CAP_HIT = GoDecode.class.getName() + ".capHit";
     static final String INTERNAL_DECODE = GoDecode.class.getName() + ".internalDecode";
 
-    private static final ObjectReader READER =
-            GoJson.restReader().withHandler(new FoldHandler()).with(java.util.Locale.ROOT);
+    private static final ObjectReader READER = GoJson.restReader();
 
     private GoDecode() {}
 
@@ -64,29 +53,13 @@ final class GoDecode {
         } catch (IOException e) {
             throw new InvalidRequest("read: " + e.getMessage(), e);
         }
-        requireUtf8(value);
         try {
-            // Bound from the decoded text, so Jackson's byte-source encoding detection (UTF-16/32 from zero
-            // bytes) never runs; the scanner has already rejected every raw NUL, as Go's does.
-            return READER.forType(type).readValue(new String(value, StandardCharsets.UTF_8));
+            // The bytes themselves: GoJson's gate replaces ill-formed UTF-8 the way Go does (one U+FFFD per byte),
+            // which new String(value, UTF_8) does not (it replaces a maximal subpart once). The scanner has
+            // already rejected every raw NUL, and the reader never detects UTF-16/32.
+            return READER.forType(type).readValue(value);
         } catch (RuntimeException e) {
             throw new InvalidRequest(e.getMessage(), e);
-        }
-    }
-
-    /**
-     * Deviation D-20 (AM13 c): the value must be strict UTF-8 (RFC 8259 section 8.1). Invalid bytes, overlong forms,
-     * encoded surrogates and code points above U+10FFFF are 400; Go would replace them with U+FFFD in strings and
-     * keep them raw in a RawMessage. Jackson's lenient decoding (C0 AF read as '/') never runs.
-     */
-    static void requireUtf8(byte[] value) throws InvalidRequest {
-        try {
-            StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(value));
-        } catch (CharacterCodingException e) {
-            throw new InvalidRequest("invalid UTF-8", e);
         }
     }
 
@@ -540,52 +513,6 @@ final class GoDecode {
                 return Code.CONTINUE;
             }
             return error();
-        }
-    }
-
-    /**
-     * Go's {@code foldName} as far as it matters for ASCII field names: ASCII letters upper-cased, U+017F (long s)
-     * to {@code S} and U+212A (Kelvin) to {@code K}, the only non-ASCII runes whose {@code unicode.SimpleFold}
-     * orbit contains an ASCII letter. Every other rune is left unchanged, so it never matches an ASCII name
-     * (Go folds U+0130 and U+0131 to themselves).
-     */
-    static String goFold(String name) {
-        StringBuilder sb = new StringBuilder(name.length());
-        name.codePoints().forEach(cp -> sb.appendCodePoint(foldRune(cp)));
-        return sb.toString();
-    }
-
-    static int foldRune(int cp) {
-        if (cp >= 'a' && cp <= 'z') {
-            return cp - ('a' - 'A');
-        }
-        if (cp == 0x017F) {
-            return 'S';
-        }
-        if (cp == 0x212A) {
-            return 'K';
-        }
-        return cp;
-    }
-
-    /** Retries an unknown property with Go's fold before {@code DisallowUnknownFields} rejects it. */
-    static final class FoldHandler extends DeserializationProblemHandler {
-        @Override
-        public boolean handleUnknownProperty(DeserializationContext ctxt, JsonParser p,
-                ValueDeserializer<?> deserializer, Object beanOrClass, String propertyName) {
-            if (beanOrClass instanceof Class<?> || !(deserializer instanceof BeanDeserializerBase bean)) {
-                return false;
-            }
-            String key = goFold(propertyName);
-            Iterator<SettableBeanProperty> it = bean.properties();
-            while (it.hasNext()) {
-                SettableBeanProperty prop = it.next();
-                if (goFold(prop.getName()).equals(key)) {
-                    prop.deserializeAndSet(p, ctxt, beanOrClass);
-                    return true;
-                }
-            }
-            return false;
         }
     }
 }

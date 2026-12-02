@@ -45,6 +45,35 @@ class ControlHttpPostgresIT extends ControlHttpContractTest {
         return "durable";
     }
 
+    /**
+     * Go's PostgreSQL store on its own fresh schema of the same server, run live (never skipped, never cached). Go
+     * answers 500 {@code internal error} exactly where jsonb refuses the payload (SQLSTATE 22003 for a number
+     * beyond numeric's 131072 digits before or 16383 after the point; 22021 for ill-formed UTF-8): the INSERT error
+     * reaches {@code writeErr} unchanged. {@code restDecodeRowsMatchGo} then requires Java's same answer.
+     */
+    @Override
+    tools.jackson.databind.JsonNode goDecodeHttp() throws Exception {
+        try (PostgresFixture goSide = PostgresFixture.open()) {
+            tools.jackson.databind.JsonNode go = DecodeReplay.durableRun(goSide.dsn);
+            assertThat(go.get("mode").asString()).isEqualTo("durable");
+            java.util.Set<String> internal = new java.util.TreeSet<>();
+            for (tools.jackson.databind.JsonNode s : go.get("steps")) {
+                if (s.get("status").asInt() == 500) {
+                    assertThat(s.get("reply").asString()).isEqualTo("{\"error\":\"internal error\"}\n");
+                    internal.add(s.get("name").asString());
+                }
+            }
+            assertThat(internal).containsExactlyInAnyOrder("command-number-int-131073", "command-number-int-1000000",
+                    "command-number-frac-16384", "command-number-exp-1", "command-number-exp-4",
+                    "command-body-1048576", "command-utf8-payload", "command-utf8-payload-key",
+                    // The core table's rows after a complete request (decodehttpgen rowSteps): the same limits.
+                    "full-number-int-131073", "full-number-int-1000000", "full-number-frac-16384",
+                    "full-number-frac-20000", "full-number-exp-1e131072", "full-number-exp-1em16384",
+                    "full-utf8-payload-key");
+            return go;
+        }
+    }
+
     /** pgx stores the instant truncated to µs; the GET re-renders it in UTC (TZ=UTC, AM4). */
     @Override
     String getExpiresAt(String requested) {
@@ -63,6 +92,43 @@ class ControlHttpPostgresIT extends ControlHttpContractTest {
         String cast = fixture.jdbc.sql("SELECT ?::jsonb::text").param(golden(name + "-request.txt"))
                 .query(String.class).single();
         assertThat(stored).isEqualTo(cast).isEqualTo(golden(name + "-jsonb.txt"));
+    }
+
+    /**
+     * P3-4 (I2a, PostgreSQL store): a payload number jsonb keeps is published from the outbox with the number intact.
+     * {@code markOutboxPublished} reads the {@code command.delivery} row with {@code GoJson.read(payload,
+     * Delivery.class)}; jsonb renders {@code 1e131071} as 131 072 digits, which the old 10 000-digit mapper limit
+     * refused there (the row would never be published). Both numbers are the longest jsonb holds before the point.
+     */
+    @Test
+    void outboxPublicationKeepsLongJsonbNumbers() throws IOException {
+        int port = app.port();
+        String digits = DecodeReplay.digits(131_072);
+        String[] payloads = {"{\"n\":" + digits + "}", "{\"e\":1e131071}"};
+        String[] stored = {"{\"n\": " + digits + "}", "{\"e\": 1" + "0".repeat(131_071) + "}"};
+        for (int i = 0; i < payloads.length; i++) {
+            // One device each: a device's earlier unfinished command would hold back the next one's routing.
+            String device = "dnum-" + i;
+            String generation = register(port, device);
+            String leaseId = RawHttp.json("lease_id", lease(port, device));
+            java.time.Instant now = java.time.Instant.now();
+            RawHttp.Response created = RawHttp.post(port, "/v1/commands",
+                    commandBody(device, leaseId, "k-num-" + i, payloads[i], "2030-01-01T00:00:00Z"), OP);
+            assertThat(created.status()).as(created.text().substring(0, 100)).isEqualTo(201);
+            String id = RawHttp.json("command_id", created);
+            assertThat(fixture.jdbc.sql("SELECT payload::text FROM commands WHERE command_id = ?::uuid").param(id)
+                    .query(String.class).single()).isEqualTo(stored[i]);
+            postgres.createAttempt(id, "gw-a", Long.parseLong(generation), now, now.plusSeconds(3));
+            dev.fleetrelay.core.model.OutboxItem item = postgres.claimOutbox(1000).stream()
+                    .filter(o -> o.kind().equals("command.delivery") && o.aggregateId().equals(id))
+                    .findFirst().orElseThrow();
+            postgres.markOutboxPublished(item.id(), now);
+            dev.fleetrelay.core.model.Delivery d =
+                    dev.fleetrelay.core.json.GoJson.read(item.payload(), dev.fleetrelay.core.model.Delivery.class);
+            assertThat(d.command().payload()).isEqualTo(dev.fleetrelay.core.json.GoJson.compact(stored[i]));
+            assertThat(fixture.jdbc.sql("SELECT published_at IS NOT NULL FROM outbox WHERE outbox_id = ?::uuid")
+                    .param(item.id()).query(Boolean.class).single()).isTrue();
+        }
     }
 
     /** F27, inventory §15.6: the invalid UUID reaches PostgreSQL (22P02) and is 500, not a client-side 404. */

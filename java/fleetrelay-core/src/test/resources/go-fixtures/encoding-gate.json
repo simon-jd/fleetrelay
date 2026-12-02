@@ -3046,6 +3046,1931 @@
         "error": "invalid character 'ï' looking for beginning of value",
         "errorKind": "syntax"
       }
+    },
+    {
+      "name": "fold-ascii-upper-lease",
+      "group": "rest-fold",
+      "target": "lease",
+      "inputHex": "7b224445564943455f4944223a2264222c2254544c5f5345434f4e4453223a33307d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"ttl_seconds\":30}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"ttl_seconds\":30}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"ttl_seconds\":30}"
+      }
+    },
+    {
+      "name": "fold-ascii-mixed-command",
+      "group": "rest-fold",
+      "target": "command",
+      "inputHex": "7b224465766963655f4964223a2264222c224c454153455f4944223a226c222c224964656d706f74656e63795f4b6579223a226b222c22434f4d4d414e445f54595045223a2250415553455f5441534b222c225061796c6f6164223a7b2261223a317d2c2244656c69766572795f506f6c696379223a2251554555455f554e54494c222c22455850495245535f4154223a22323032362d30312d30325430333a30343a30355a227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"lease_id\":\"l\",\"idempotency_key\":\"k\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"a\":1},\"delivery_policy\":\"QUEUE_UNTIL\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"lease_id\":\"l\",\"idempotency_key\":\"k\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"a\":1},\"delivery_policy\":\"QUEUE_UNTIL\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"lease_id\":\"l\",\"idempotency_key\":\"k\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"a\":1},\"delivery_policy\":\"QUEUE_UNTIL\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      }
+    },
+    {
+      "name": "fold-ascii-ack",
+      "group": "rest-fold",
+      "target": "ack",
+      "inputHex": "7b224445564943455f4944223a2264222c22474154455741595f4944223a2267222c2253455353494f4e5f47454e45524154494f4e223a312c224c454153455f45504f4348223a322c224445564943455f53455155454e4345223a332c22524553554c54223a22535543434545444544222c2244455441494c223a2278227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"g\",\"session_generation\":1,\"lease_epoch\":2,\"device_sequence\":3,\"result\":\"SUCCEEDED\",\"detail\":\"x\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"g\",\"session_generation\":1,\"lease_epoch\":2,\"device_sequence\":3,\"result\":\"SUCCEEDED\",\"detail\":\"x\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"g\",\"session_generation\":1,\"lease_epoch\":2,\"device_sequence\":3,\"result\":\"SUCCEEDED\",\"detail\":\"x\"}"
+      }
+    },
+    {
+      "name": "fold-ascii-dispatch",
+      "group": "rest-fold",
+      "target": "dispatch",
+      "inputHex": "7b224465766963655f4944223a2264222c22476174657761795f4964223a2267222c2253657373696f6e5f47656e65726174696f6e223a377d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"g\",\"session_generation\":7}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"g\",\"session_generation\":7}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"g\",\"session_generation\":7}"
+      }
+    },
+    {
+      "name": "fold-long-s-session",
+      "group": "rest-fold",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c22c5bf74617465223a224f4e4c494e45222c226361706162696c69746965c5bf223a5b2261225d7d2c22676174657761795f6964223a2267227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"ONLINE\"},\"gateway_id\":\"g\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"ONLINE\"},\"gateway_id\":\"g\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"ONLINE\"},\"gateway_id\":\"g\"}"
+      }
+    },
+    {
+      "name": "fold-long-s-escaped",
+      "group": "rest-fold",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c225c753031376674617465223a2258227d2c22676174657761795f6964223a2267227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"X\"},\"gateway_id\":\"g\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"X\"},\"gateway_id\":\"g\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"X\"},\"gateway_id\":\"g\"}"
+      }
+    },
+    {
+      "name": "fold-long-s-upper-mix",
+      "group": "rest-fold",
+      "target": "session",
+      "inputHex": "7b22444556494345223a7b22c5bf54415445223a2258222c224469c5bf706c61795f6e616d65223a226e227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"n\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"X\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"n\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"X\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"n\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"X\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "fold-long-s-dispatch",
+      "group": "rest-fold",
+      "target": "dispatch",
+      "inputHex": "7b226465766963655f6964223a2264222c22c5bf657373696f6e5f67656e65726174696f6e223a357d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"\",\"session_generation\":5}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"\",\"session_generation\":5}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"gateway_id\":\"\",\"session_generation\":5}"
+      }
+    },
+    {
+      "name": "fold-long-s-ack",
+      "group": "rest-fold",
+      "target": "ack",
+      "inputHex": "7b226465766963655fc5bf657175656e6365223a342c227265c5bf756c74223a224641494c4544222c22c5bf657373696f6e5f67656e65726174696f6e223a327d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":2,\"lease_epoch\":0,\"device_sequence\":4,\"result\":\"FAILED\",\"detail\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":2,\"lease_epoch\":0,\"device_sequence\":4,\"result\":\"FAILED\",\"detail\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":2,\"lease_epoch\":0,\"device_sequence\":4,\"result\":\"FAILED\",\"detail\":\"\"}"
+      }
+    },
+    {
+      "name": "fold-kelvin-command",
+      "group": "rest-fold",
+      "target": "command",
+      "inputHex": "7b226964656d706f74656e63795fe284aa6579223a226b222c226465766963655f6964223a2264227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"lease_id\":\"\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"lease_id\":\"\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\",\"lease_id\":\"\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "fold-kelvin-escaped",
+      "group": "rest-fold",
+      "target": "command",
+      "inputHex": "7b226964656d706f74656e63795f5c75323132616579223a226b227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "fold-dotted-capital-i-unknown",
+      "group": "rest-fold",
+      "target": "lease",
+      "inputHex": "7b22646576c4b063655f6964223a2264227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"devİce_id\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"devİce_id\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "fold-dotless-i-unknown",
+      "group": "rest-fold",
+      "target": "lease",
+      "inputHex": "7b22646576c4b163655f6964223a2264227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"devıce_id\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"devıce_id\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "fold-dotted-capital-i-upper-unknown",
+      "group": "rest-fold",
+      "target": "command",
+      "inputHex": "7b22444556c4b043455f4944223a2264227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"DEVİCE_ID\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"DEVİCE_ID\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "fold-upper-i-matches",
+      "group": "rest-fold",
+      "target": "command",
+      "inputHex": "7b224445564943455f4944223a2278222c224944454d504f54454e43595f4b4559223a226b222c224c454153455f4944223a226c227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"x\",\"lease_id\":\"l\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"x\",\"lease_id\":\"l\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"x\",\"lease_id\":\"l\",\"idempotency_key\":\"k\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "fold-exact-then-folded",
+      "group": "rest-fold",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a2261222c224445564943455f4944223a2262227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"b\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"b\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"b\"}"
+      }
+    },
+    {
+      "name": "fold-folded-then-exact",
+      "group": "rest-fold",
+      "target": "lease",
+      "inputHex": "7b224445564943455f4944223a2262222c226465766963655f6964223a2261227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"a\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"a\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"a\"}"
+      }
+    },
+    {
+      "name": "fold-nested",
+      "group": "rest-fold",
+      "target": "session",
+      "inputHex": "7b22444556494345223a7b224445564943455f4944223a2264222c224341504142494c4954494553223a5b2278225d2c224c4153545f5345454e5f4154223a22323032362d30312d30325430333a30343a30355a222c22416461707465725f54797065223a2274227d2c22474154455741595f4944223a2267227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"t\",\"capabilities\":[\"x\"],\"last_seen_at\":\"2026-01-02T03:04:05Z\",\"state\":\"\"},\"gateway_id\":\"g\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"t\",\"capabilities\":[\"x\"],\"last_seen_at\":\"2026-01-02T03:04:05Z\",\"state\":\"\"},\"gateway_id\":\"g\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"t\",\"capabilities\":[\"x\"],\"last_seen_at\":\"2026-01-02T03:04:05Z\",\"state\":\"\"},\"gateway_id\":\"g\"}"
+      }
+    },
+    {
+      "name": "fold-key-invalid-byte",
+      "group": "rest-fold",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b22c5bf746174ff65223a2278227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"ſtat�e\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"ſtat�e\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "fold-sharp-s-unknown",
+      "group": "rest-fold",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c22c39f74617465223a2278227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"ßtate\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"ßtate\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "fold-unknown-then-known",
+      "group": "rest-fold",
+      "target": "lease",
+      "inputHex": "7b227a7a7a223a312c226465766963655f6964223a2264227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"zzz\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"zzz\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "repeat-string",
+      "group": "rest-repeat",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a2261222c226465766963655f6964223a2262227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"b\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"b\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"b\"}"
+      }
+    },
+    {
+      "name": "repeat-string-null",
+      "group": "rest-repeat",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a2261222c226465766963655f6964223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"a\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"a\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"a\"}"
+      }
+    },
+    {
+      "name": "repeat-ptr-int",
+      "group": "rest-repeat",
+      "target": "lease",
+      "inputHex": "7b2274746c5f7365636f6e6473223a33302c2274746c5f7365636f6e6473223a36307d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"ttl_seconds\":60}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"ttl_seconds\":60}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"ttl_seconds\":60}"
+      }
+    },
+    {
+      "name": "repeat-ptr-int-null",
+      "group": "rest-repeat",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a2264222c2274746c5f7365636f6e6473223a33302c2274746c5f7365636f6e6473223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\"}"
+      }
+    },
+    {
+      "name": "repeat-uint64-null",
+      "group": "rest-repeat",
+      "target": "dispatch",
+      "inputHex": "7b2273657373696f6e5f67656e65726174696f6e223a352c2273657373696f6e5f67656e65726174696f6e223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":5}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":5}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":5}"
+      }
+    },
+    {
+      "name": "repeat-payload",
+      "group": "rest-repeat",
+      "target": "command",
+      "inputHex": "7b227061796c6f6164223a7b2261223a317d2c227061796c6f6164223a5b325d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":[2],\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":[2],\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":[2],\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "repeat-payload-null",
+      "group": "rest-repeat",
+      "target": "command",
+      "inputHex": "7b227061796c6f6164223a7b2261223a317d2c227061796c6f6164223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "repeat-expires-null",
+      "group": "rest-repeat",
+      "target": "command",
+      "inputHex": "7b22657870697265735f6174223a22323032362d30312d30325430333a30343a30355a222c22657870697265735f6174223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":null,\"delivery_policy\":\"\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      }
+    },
+    {
+      "name": "repeat-result-null",
+      "group": "rest-repeat",
+      "target": "ack",
+      "inputHex": "7b22726573756c74223a224641494c4544222c22726573756c74223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":0,\"lease_epoch\":0,\"device_sequence\":0,\"result\":\"FAILED\",\"detail\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":0,\"lease_epoch\":0,\"device_sequence\":0,\"result\":\"FAILED\",\"detail\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":0,\"lease_epoch\":0,\"device_sequence\":0,\"result\":\"FAILED\",\"detail\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-device-merge",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2261222c227374617465223a2273227d2c22646576696365223a7b22646973706c61795f6e616d65223a226e227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"n\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"n\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"n\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-device-null",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2261227d2c22646576696365223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-device-string",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2261227d2c22646576696365223a2278227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "repeat-device-array",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2261227d2c22646576696365223a5b5d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal array into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal array into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal array into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "repeat-device-number",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2261227d2c22646576696365223a357d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal number into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "repeat-device-bool",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2261227d2c22646576696365223a747275657d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal bool into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal bool into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal bool into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "repeat-device-string-first",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a2278227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field sessionReq.device of type control.Device",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "repeat-device-through-fold",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2261227d2c22444556494345223a7b22c5bf74617465223a2273227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"a\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-caps-null-element",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226361706162696c6974696573223a5b2261222c2262225d7d2c22646576696365223a7b226361706162696c6974696573223a5b6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-caps-three",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226361706162696c6974696573223a5b2261222c2262222c2263225d7d2c22646576696365223a7b226361706162696c6974696573223a5b2278225d7d2c22646576696365223a7b226361706162696c6974696573223a5b6e756c6c2c6e756c6c2c6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"x\",\"b\",\"c\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"x\",\"b\",\"c\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"x\",\"b\",\"c\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-caps-empty-clears",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226361706162696c6974696573223a5b2261222c2262225d7d2c22646576696365223a7b226361706162696c6974696573223a5b5d7d2c22646576696365223a7b226361706162696c6974696573223a5b6e756c6c2c6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-caps-null-clears",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226361706162696c6974696573223a5b2261222c2262225d7d2c22646576696365223a7b226361706162696c6974696573223a6e756c6c7d2c22646576696365223a7b226361706162696c6974696573223a5b6e756c6c2c6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-caps-same-object",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226361706162696c6974696573223a5b2261222c2262225d2c226361706162696c6974696573223a5b6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-caps-grow",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226361706162696c6974696573223a5b2261222c2262222c2263225d7d2c22646576696365223a7b226361706162696c6974696573223a5b2278225d7d2c22646576696365223a7b226361706162696c6974696573223a5b6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c2c6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"x\",\"b\",\"c\",\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"x\",\"b\",\"c\",\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"x\",\"b\",\"c\",\"\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-null-every-field-session",
+      "group": "rest-repeat",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b22646973706c61795f6e616d65223a226e222c22616461707465725f74797065223a2274222c226361706162696c6974696573223a5b2263225d2c226c6173745f7365656e5f6174223a22323032362d30312d30325430333a30343a30355a222c227374617465223a2273227d2c22646576696365223a7b226465766963655f6964223a6e756c6c2c22646973706c61795f6e616d65223a6e756c6c2c22616461707465725f74797065223a6e756c6c2c226361706162696c6974696573223a6e756c6c2c226c6173745f7365656e5f6174223a6e756c6c2c227374617465223a6e756c6c7d2c22676174657761795f6964223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"n\",\"adapter_type\":\"t\",\"capabilities\":null,\"last_seen_at\":\"2026-01-02T03:04:05Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"n\",\"adapter_type\":\"t\",\"capabilities\":null,\"last_seen_at\":\"2026-01-02T03:04:05Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"n\",\"adapter_type\":\"t\",\"capabilities\":null,\"last_seen_at\":\"2026-01-02T03:04:05Z\",\"state\":\"s\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-null-every-field-lease",
+      "group": "rest-repeat",
+      "target": "lease",
+      "inputHex": "7b2274746c5f7365636f6e6473223a33302c226465766963655f6964223a6e756c6c2c2274746c5f7365636f6e6473223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\"}"
+      }
+    },
+    {
+      "name": "repeat-null-every-field-command",
+      "group": "rest-repeat",
+      "target": "command",
+      "inputHex": "7b22636f6d6d616e645f74797065223a2250415553455f5441534b222c227061796c6f6164223a7b2261223a317d2c2264656c69766572795f706f6c696379223a2251554555455f554e54494c222c22657870697265735f6174223a22323032362d30312d30325430333a30343a30355a222c226465766963655f6964223a6e756c6c2c226c656173655f6964223a6e756c6c2c226964656d706f74656e63795f6b6579223a6e756c6c2c22636f6d6d616e645f74797065223a6e756c6c2c227061796c6f6164223a6e756c6c2c2264656c69766572795f706f6c696379223a6e756c6c2c22657870697265735f6174223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"PAUSE_TASK\",\"payload\":null,\"delivery_policy\":\"QUEUE_UNTIL\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"PAUSE_TASK\",\"payload\":null,\"delivery_policy\":\"QUEUE_UNTIL\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"PAUSE_TASK\",\"payload\":null,\"delivery_policy\":\"QUEUE_UNTIL\",\"expires_at\":\"2026-01-02T03:04:05Z\"}"
+      }
+    },
+    {
+      "name": "repeat-null-every-field-dispatch",
+      "group": "rest-repeat",
+      "target": "dispatch",
+      "inputHex": "7b2273657373696f6e5f67656e65726174696f6e223a312c226465766963655f6964223a6e756c6c2c22676174657761795f6964223a6e756c6c2c2273657373696f6e5f67656e65726174696f6e223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":1}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":1}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":1}"
+      }
+    },
+    {
+      "name": "repeat-null-every-field-ack",
+      "group": "rest-repeat",
+      "target": "ack",
+      "inputHex": "7b2273657373696f6e5f67656e65726174696f6e223a312c226c656173655f65706f6368223a312c22726573756c74223a22535543434545444544222c2264657461696c223a2264222c226465766963655f6964223a6e756c6c2c22676174657761795f6964223a6e756c6c2c2273657373696f6e5f67656e65726174696f6e223a6e756c6c2c226c656173655f65706f6368223a6e756c6c2c226465766963655f73657175656e6365223a6e756c6c2c22726573756c74223a6e756c6c2c2264657461696c223a6e756c6c7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":1,\"lease_epoch\":1,\"device_sequence\":0,\"result\":\"SUCCEEDED\",\"detail\":\"d\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":1,\"lease_epoch\":1,\"device_sequence\":0,\"result\":\"SUCCEEDED\",\"detail\":\"d\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":1,\"lease_epoch\":1,\"device_sequence\":0,\"result\":\"SUCCEEDED\",\"detail\":\"d\"}"
+      }
+    },
+    {
+      "name": "utf8-device-id-ff",
+      "group": "rest-utf8",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a2261ff62227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"a�b\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"a�b\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"a�b\"}"
+      }
+    },
+    {
+      "name": "utf8-device-id-c0af",
+      "group": "rest-utf8",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a22c0af227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"��\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"��\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"��\"}"
+      }
+    },
+    {
+      "name": "utf8-device-id-eda080",
+      "group": "rest-utf8",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a22eda080227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"���\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"���\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"���\"}"
+      }
+    },
+    {
+      "name": "utf8-device-id-f4908080",
+      "group": "rest-utf8",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a22f4908080227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"����\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"����\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"����\"}"
+      }
+    },
+    {
+      "name": "utf8-gateway-id",
+      "group": "rest-utf8",
+      "target": "dispatch",
+      "inputHex": "7b22676174657761795f6964223a2267ff227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"g�\",\"session_generation\":0}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"g�\",\"session_generation\":0}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"g�\",\"session_generation\":0}"
+      }
+    },
+    {
+      "name": "utf8-capability",
+      "group": "rest-utf8",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226361706162696c6974696573223a5b22ff61222c2262c0af225d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"�a\",\"b��\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"�a\",\"b��\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"�a\",\"b��\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "utf8-state",
+      "group": "rest-utf8",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b227374617465223a22edbfbf227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"���\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"���\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"���\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "utf8-detail-truncated-then-ascii",
+      "group": "rest-utf8",
+      "target": "ack",
+      "inputHex": "7b2264657461696c223a22e28278227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":0,\"lease_epoch\":0,\"device_sequence\":0,\"result\":\"\",\"detail\":\"��x\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":0,\"lease_epoch\":0,\"device_sequence\":0,\"result\":\"\",\"detail\":\"��x\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"gateway_id\":\"\",\"session_generation\":0,\"lease_epoch\":0,\"device_sequence\":0,\"result\":\"\",\"detail\":\"��x\"}"
+      }
+    },
+    {
+      "name": "utf8-struct-key",
+      "group": "rest-utf8",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964ff223a2264227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"device_id�\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"device_id�\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "utf8-expires-at",
+      "group": "rest-utf8",
+      "target": "command",
+      "inputHex": "7b22657870697265735f6174223a22323032362d30312d30325430333a30343a3035ff5a227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "parsing time \"2026-01-02T03:04:05\\xffZ\" as \"2006-01-02T15:04:05Z07:00\": cannot parse \"\\xffZ\" as \"Z07:00\"",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "parsing time \"2026-01-02T03:04:05\\xffZ\" as \"2006-01-02T15:04:05Z07:00\": cannot parse \"\\xffZ\" as \"Z07:00\"",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "parsing time \"2026-01-02T03:04:05\\xffZ\" as \"2006-01-02T15:04:05Z07:00\": cannot parse \"\\xffZ\" as \"Z07:00\"",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "utf8-unknown-key",
+      "group": "rest-utf8",
+      "target": "lease",
+      "inputHex": "7b227a7aff223a2276227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"zz�\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"zz�\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "utf8-unknown-value",
+      "group": "rest-utf8",
+      "target": "lease",
+      "inputHex": "7b226465766963655f6964223a2264222c227a7a223a22ff227d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"d\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"zz\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"zz\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "utf8-payload-string",
+      "group": "rest-utf8",
+      "target": "command",
+      "inputHex": "7b226465766963655f6964223a2264222c227061796c6f6164223a7b2273223a2261ff62227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueHex": "7b226465766963655f6964223a2264222c226c656173655f6964223a22222c226964656d706f74656e63795f6b6579223a22222c22636f6d6d616e645f74797065223a22222c227061796c6f6164223a7b2273223a2261ff62227d2c2264656c69766572795f706f6c696379223a22222c22657870697265735f6174223a22303030312d30312d30315430303a30303a30305a227d"
+      },
+      "rest": {
+        "ok": true,
+        "valueHex": "7b226465766963655f6964223a2264222c226c656173655f6964223a22222c226964656d706f74656e63795f6b6579223a22222c22636f6d6d616e645f74797065223a22222c227061796c6f6164223a7b2273223a2261ff62227d2c2264656c69766572795f706f6c696379223a22222c22657870697265735f6174223a22303030312d30312d30315430303a30303a30305a227d"
+      },
+      "journal": {
+        "ok": true,
+        "valueHex": "7b226465766963655f6964223a2264222c226c656173655f6964223a22222c226964656d706f74656e63795f6b6579223a22222c22636f6d6d616e645f74797065223a22222c227061796c6f6164223a7b2273223a2261ff62227d2c2264656c69766572795f706f6c696379223a22222c22657870697265735f6174223a22303030312d30312d30315430303a30303a30305a227d"
+      }
+    },
+    {
+      "name": "utf8-payload-key",
+      "group": "rest-utf8",
+      "target": "command",
+      "inputHex": "7b227061796c6f6164223a7b226bc0b2223a317d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueHex": "7b226465766963655f6964223a22222c226c656173655f6964223a22222c226964656d706f74656e63795f6b6579223a22222c22636f6d6d616e645f74797065223a22222c227061796c6f6164223a7b226bc0b2223a317d2c2264656c69766572795f706f6c696379223a22222c22657870697265735f6174223a22303030312d30312d30315430303a30303a30305a227d"
+      },
+      "rest": {
+        "ok": true,
+        "valueHex": "7b226465766963655f6964223a22222c226c656173655f6964223a22222c226964656d706f74656e63795f6b6579223a22222c22636f6d6d616e645f74797065223a22222c227061796c6f6164223a7b226bc0b2223a317d2c2264656c69766572795f706f6c696379223a22222c22657870697265735f6174223a22303030312d30312d30315430303a30303a30305a227d"
+      },
+      "journal": {
+        "ok": true,
+        "valueHex": "7b226465766963655f6964223a22222c226c656173655f6964223a22222c226964656d706f74656e63795f6b6579223a22222c22636f6d6d616e645f74797065223a22222c227061796c6f6164223a7b226bc0b2223a317d2c2264656c69766572795f706f6c696379223a22222c22657870697265735f6174223a22303030312d30312d30315430303a30303a30305a227d"
+      }
+    },
+    {
+      "name": "utf8-payload-repeated-clean-last",
+      "group": "rest-utf8",
+      "target": "command",
+      "inputHex": "7b227061796c6f6164223a7b2273223a22ff227d2c227061796c6f6164223a7b2273223a226f6b227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":{\"s\":\"ok\"},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":{\"s\":\"ok\"},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"\",\"lease_id\":\"\",\"idempotency_key\":\"\",\"command_type\":\"\",\"payload\":{\"s\":\"ok\"},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "number-int-10000",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:int:10000",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "d2b7ab2bd600331753c90cc2833f5812f0b90702e266390446204298540c8992",
+        "valueLength": 10170
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "d2b7ab2bd600331753c90cc2833f5812f0b90702e266390446204298540c8992",
+        "valueLength": 10170
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "d2b7ab2bd600331753c90cc2833f5812f0b90702e266390446204298540c8992",
+        "valueLength": 10170
+      }
+    },
+    {
+      "name": "number-int-10001",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:int:10001",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "716b8775aeae9d2f26201c13d13dcc23ff6012b2f8d64acaf977b8e75f5623f7",
+        "valueLength": 10171
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "716b8775aeae9d2f26201c13d13dcc23ff6012b2f8d64acaf977b8e75f5623f7",
+        "valueLength": 10171
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "716b8775aeae9d2f26201c13d13dcc23ff6012b2f8d64acaf977b8e75f5623f7",
+        "valueLength": 10171
+      }
+    },
+    {
+      "name": "number-int-131072",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:int:131072",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "bb2ebf1f2eb55f2dcd75460877a37caf675bc0b6c12b3be4dc43210ef4547db8",
+        "valueLength": 131242
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "bb2ebf1f2eb55f2dcd75460877a37caf675bc0b6c12b3be4dc43210ef4547db8",
+        "valueLength": 131242
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "bb2ebf1f2eb55f2dcd75460877a37caf675bc0b6c12b3be4dc43210ef4547db8",
+        "valueLength": 131242
+      }
+    },
+    {
+      "name": "number-int-131073",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:int:131073",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "c3ec640bf11adfdc1c6bc228bd254b5c6790ad4487e11baf5a74e270b7071b42",
+        "valueLength": 131243
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "c3ec640bf11adfdc1c6bc228bd254b5c6790ad4487e11baf5a74e270b7071b42",
+        "valueLength": 131243
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "c3ec640bf11adfdc1c6bc228bd254b5c6790ad4487e11baf5a74e270b7071b42",
+        "valueLength": 131243
+      }
+    },
+    {
+      "name": "number-int-1000000",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:int:1000000",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "da04f201b0534a710abbe69c9cccd50f58341b0060e28a9c58fdc83b4463d71c",
+        "valueLength": 1000170
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "da04f201b0534a710abbe69c9cccd50f58341b0060e28a9c58fdc83b4463d71c",
+        "valueLength": 1000170
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "da04f201b0534a710abbe69c9cccd50f58341b0060e28a9c58fdc83b4463d71c",
+        "valueLength": 1000170
+      }
+    },
+    {
+      "name": "number-int-1048576",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:int:1048576",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "e8e9ffc4fa4e541afb7a4b9cbda6c4d33ffb1f997641bae688d2d22fed436ae4",
+        "valueLength": 1048746
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "e8e9ffc4fa4e541afb7a4b9cbda6c4d33ffb1f997641bae688d2d22fed436ae4",
+        "valueLength": 1048746
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "e8e9ffc4fa4e541afb7a4b9cbda6c4d33ffb1f997641bae688d2d22fed436ae4",
+        "valueLength": 1048746
+      }
+    },
+    {
+      "name": "number-int-1048577",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:int:1048577",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "b529358b8b40c7fabc778b7d349766ab45fe387c005178af9f7ac6c9f1e4dac2",
+        "valueLength": 1048747
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "b529358b8b40c7fabc778b7d349766ab45fe387c005178af9f7ac6c9f1e4dac2",
+        "valueLength": 1048747
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "b529358b8b40c7fabc778b7d349766ab45fe387c005178af9f7ac6c9f1e4dac2",
+        "valueLength": 1048747
+      }
+    },
+    {
+      "name": "number-neg-10001",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:neg:10001",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "73fb9682163e6013d2996054fe8939f4d964f360dd22035e88455ed05fe32721",
+        "valueLength": 10172
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "73fb9682163e6013d2996054fe8939f4d964f360dd22035e88455ed05fe32721",
+        "valueLength": 10172
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "73fb9682163e6013d2996054fe8939f4d964f360dd22035e88455ed05fe32721",
+        "valueLength": 10172
+      }
+    },
+    {
+      "name": "number-frac-16383",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:frac:16383",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "93b4481e450f0f3df6c7e0a87f09921d9a664f3a1fd0997d2b94bdc96b2fad6d",
+        "valueLength": 16555
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "93b4481e450f0f3df6c7e0a87f09921d9a664f3a1fd0997d2b94bdc96b2fad6d",
+        "valueLength": 16555
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "93b4481e450f0f3df6c7e0a87f09921d9a664f3a1fd0997d2b94bdc96b2fad6d",
+        "valueLength": 16555
+      }
+    },
+    {
+      "name": "number-frac-16384",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:frac:16384",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "a70e968bb7ddd192f8ff42139451fec7b0c8ea1ec646904fbcddda67e4659111",
+        "valueLength": 16556
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "a70e968bb7ddd192f8ff42139451fec7b0c8ea1ec646904fbcddda67e4659111",
+        "valueLength": 16556
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "a70e968bb7ddd192f8ff42139451fec7b0c8ea1ec646904fbcddda67e4659111",
+        "valueLength": 16556
+      }
+    },
+    {
+      "name": "number-frac-20000",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-number:frac:20000",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "857c41960a4f1a5698e12e60dca9ecb886fa0d9a0b812343a7bf03986359183a",
+        "valueLength": 20172
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "857c41960a4f1a5698e12e60dca9ecb886fa0d9a0b812343a7bf03986359183a",
+        "valueLength": 20172
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "857c41960a4f1a5698e12e60dca9ecb886fa0d9a0b812343a7bf03986359183a",
+        "valueLength": 20172
+      }
+    },
+    {
+      "name": "number-exp-1e131071",
+      "group": "rest-number",
+      "target": "command",
+      "inputHex": "7b226465766963655f6964223a226465762d31222c226c656173655f6964223a226c656173652d31222c226964656d706f74656e63795f6b6579223a226b65792d31222c22636f6d6d616e645f74797065223a2250415553455f5441534b222c227061796c6f6164223a7b226e223a31653133313037317d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e131071},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e131071},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e131071},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "number-exp-1e131072",
+      "group": "rest-number",
+      "target": "command",
+      "inputHex": "7b226465766963655f6964223a226465762d31222c226c656173655f6964223a226c656173652d31222c226964656d706f74656e63795f6b6579223a226b65792d31222c22636f6d6d616e645f74797065223a2250415553455f5441534b222c227061796c6f6164223a7b226e223a31653133313037327d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e131072},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e131072},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e131072},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "number-exp-1e10000",
+      "group": "rest-number",
+      "target": "command",
+      "inputHex": "7b226465766963655f6964223a226465762d31222c226c656173655f6964223a226c656173652d31222c226964656d706f74656e63795f6b6579223a226b65792d31222c22636f6d6d616e645f74797065223a2250415553455f5441534b222c227061796c6f6164223a7b226e223a316531303030307d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e10000},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e10000},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e10000},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "number-exp-1em16383",
+      "group": "rest-number",
+      "target": "command",
+      "inputHex": "7b226465766963655f6964223a226465762d31222c226c656173655f6964223a226c656173652d31222c226964656d706f74656e63795f6b6579223a226b65792d31222c22636f6d6d616e645f74797065223a2250415553455f5441534b222c227061796c6f6164223a7b226e223a31652d31363338337d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e-16383},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e-16383},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e-16383},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "number-exp-1em16384",
+      "group": "rest-number",
+      "target": "command",
+      "inputHex": "7b226465766963655f6964223a226465762d31222c226c656173655f6964223a226c656173652d31222c226964656d706f74656e63795f6b6579223a226b65792d31222c22636f6d6d616e645f74797065223a2250415553455f5441534b222c227061796c6f6164223a7b226e223a31652d31363338347d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e-16384},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e-16384},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1e-16384},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "number-exp-1Ep400",
+      "group": "rest-number",
+      "target": "command",
+      "inputHex": "7b226465766963655f6964223a226465762d31222c226c656173655f6964223a226c656173652d31222c226964656d706f74656e63795f6b6579223a226b65792d31222c22636f6d6d616e645f74797065223a2250415553455f5441534b222c227061796c6f6164223a7b226e223a31452b3430307d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1E+400},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1E+400},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"key-1\",\"command_type\":\"PAUSE_TASK\",\"payload\":{\"n\":1E+400},\"delivery_policy\":\"\",\"expires_at\":\"0001-01-01T00:00:00Z\"}"
+      }
+    },
+    {
+      "name": "number-fit-1048576",
+      "group": "rest-number",
+      "target": "command",
+      "spec": "cmd-fit:1048576",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "valueSha256": "0645f7f8496734847b4f8c6787b2b03b9d1151a0954bc6082c20ad102ee5b075",
+        "valueLength": 1048633
+      },
+      "rest": {
+        "ok": true,
+        "valueSha256": "0645f7f8496734847b4f8c6787b2b03b9d1151a0954bc6082c20ad102ee5b075",
+        "valueLength": 1048633
+      },
+      "journal": {
+        "ok": true,
+        "valueSha256": "0645f7f8496734847b4f8c6787b2b03b9d1151a0954bc6082c20ad102ee5b075",
+        "valueLength": 1048633
+      }
+    },
+    {
+      "name": "number-uint64-10001",
+      "group": "rest-number",
+      "target": "dispatch",
+      "spec": "dispatch-number:10001",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 12345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912 into Go struct field dispatchReq.session_generation of type uint64",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 12345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912 into Go struct field dispatchReq.session_generation of type uint64",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 12345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912 into Go struct field dispatchReq.session_generation of type uint64",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "number-uint64-20-digits",
+      "group": "rest-number",
+      "target": "dispatch",
+      "inputHex": "7b2273657373696f6e5f67656e65726174696f6e223a39393939393939393939393939393939393939397d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 99999999999999999999 into Go struct field dispatchReq.session_generation of type uint64",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 99999999999999999999 into Go struct field dispatchReq.session_generation of type uint64",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 99999999999999999999 into Go struct field dispatchReq.session_generation of type uint64",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "number-ptr-int-10001",
+      "group": "rest-number",
+      "target": "lease",
+      "spec": "lease-number:10001",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 12345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912 into Go struct field leaseReq.ttl_seconds of type int",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 12345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912 into Go struct field leaseReq.ttl_seconds of type int",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number 12345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912345678912 into Go struct field leaseReq.ttl_seconds of type int",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "number-unknown-1000000",
+      "group": "rest-number",
+      "target": "lease",
+      "spec": "unknown-number:1000000",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device_id\":\"dev-1\"}"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: unknown field \"zzz\"",
+        "errorKind": "unknown-field"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: unknown field \"zzz\"",
+        "errorKind": "unknown-field"
+      }
+    },
+    {
+      "name": "coerce-nested-array",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a5b5b2261225d5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal array into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal array into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal array into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "coerce-object-element",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a5b7b7d5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal object into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal object into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal object into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "coerce-number-element",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a5b315d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal number into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal number into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "coerce-bool-element",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a5b747275655d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal bool into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal bool into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal bool into Go struct field Device.device.capabilities of type string",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "coerce-string-not-array",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a2261227d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field Device.device.capabilities of type []string",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field Device.device.capabilities of type []string",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal string into Go struct field Device.device.capabilities of type []string",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "coerce-object-not-array",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a7b7d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": false,
+        "error": "json: cannot unmarshal object into Go struct field Device.device.capabilities of type []string",
+        "errorKind": "type"
+      },
+      "rest": {
+        "ok": false,
+        "error": "json: cannot unmarshal object into Go struct field Device.device.capabilities of type []string",
+        "errorKind": "type"
+      },
+      "journal": {
+        "ok": false,
+        "error": "json: cannot unmarshal object into Go struct field Device.device.capabilities of type []string",
+        "errorKind": "type"
+      }
+    },
+    {
+      "name": "coerce-null-element",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a5b6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "coerce-null-after-value",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a5b2261222c6e756c6c5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[\"a\",\"\"],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "coerce-empty",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a5b5d7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":[],\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
+    },
+    {
+      "name": "coerce-null",
+      "group": "rest-coercion",
+      "target": "session",
+      "inputHex": "7b22646576696365223a7b226465766963655f6964223a2264222c226361706162696c6974696573223a6e756c6c7d7d",
+      "lone": false,
+      "unmarshal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "rest": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      },
+      "journal": {
+        "ok": true,
+        "value": "{\"device\":{\"device_id\":\"d\",\"display_name\":\"\",\"adapter_type\":\"\",\"capabilities\":null,\"last_seen_at\":\"0001-01-01T00:00:00Z\",\"state\":\"\"},\"gateway_id\":\"\"}"
+      }
     }
   ],
   "singleBytes": [
@@ -4073,5 +5998,223 @@
       "byte": 255,
       "unmarshal": "invalid character 'ÿ' looking for beginning of value"
     }
+  ],
+  "foldTable": [
+    [
+      65,
+      65
+    ],
+    [
+      66,
+      66
+    ],
+    [
+      67,
+      67
+    ],
+    [
+      68,
+      68
+    ],
+    [
+      69,
+      69
+    ],
+    [
+      70,
+      70
+    ],
+    [
+      71,
+      71
+    ],
+    [
+      72,
+      72
+    ],
+    [
+      73,
+      73
+    ],
+    [
+      74,
+      74
+    ],
+    [
+      75,
+      75
+    ],
+    [
+      76,
+      76
+    ],
+    [
+      77,
+      77
+    ],
+    [
+      78,
+      78
+    ],
+    [
+      79,
+      79
+    ],
+    [
+      80,
+      80
+    ],
+    [
+      81,
+      81
+    ],
+    [
+      82,
+      82
+    ],
+    [
+      83,
+      83
+    ],
+    [
+      84,
+      84
+    ],
+    [
+      85,
+      85
+    ],
+    [
+      86,
+      86
+    ],
+    [
+      87,
+      87
+    ],
+    [
+      88,
+      88
+    ],
+    [
+      89,
+      89
+    ],
+    [
+      90,
+      90
+    ],
+    [
+      97,
+      65
+    ],
+    [
+      98,
+      66
+    ],
+    [
+      99,
+      67
+    ],
+    [
+      100,
+      68
+    ],
+    [
+      101,
+      69
+    ],
+    [
+      102,
+      70
+    ],
+    [
+      103,
+      71
+    ],
+    [
+      104,
+      72
+    ],
+    [
+      105,
+      73
+    ],
+    [
+      106,
+      74
+    ],
+    [
+      107,
+      75
+    ],
+    [
+      108,
+      76
+    ],
+    [
+      109,
+      77
+    ],
+    [
+      110,
+      78
+    ],
+    [
+      111,
+      79
+    ],
+    [
+      112,
+      80
+    ],
+    [
+      113,
+      81
+    ],
+    [
+      114,
+      82
+    ],
+    [
+      115,
+      83
+    ],
+    [
+      116,
+      84
+    ],
+    [
+      117,
+      85
+    ],
+    [
+      118,
+      86
+    ],
+    [
+      119,
+      87
+    ],
+    [
+      120,
+      88
+    ],
+    [
+      121,
+      89
+    ],
+    [
+      122,
+      90
+    ],
+    [
+      383,
+      83
+    ],
+    [
+      8490,
+      75
+    ]
   ]
 }

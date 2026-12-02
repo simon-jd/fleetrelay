@@ -1,0 +1,40 @@
+# The anonymous request structs of internal/controlhttp/server.go (and control.Device inside session), field by
+# field in Go's order, as the Java request types must declare them. Two checks read this file:
+#   core:        RestDecodeDifferentialTest.mirrorsMatchTheRequestFieldTable (the mirrors the core table decodes into)
+#   control-api: RoutesTest.requestsMatchTheRequestFieldTable (Requests, the types control-api binds)
+# so the mirrors and Requests cannot drift apart without one of them failing.
+#
+# Columns: struct, JSON name, Java field type, null handling, deserializer, initial value.
+#   SKIP  @JsonSetter(nulls = Nulls.SKIP): JSON null leaves the field as it is (Go's no-op for string, integer,
+#         struct and time.Time fields)
+#   SET   no null handling: JSON null sets the field to null (Go's nil for []string, *int and the RawMessage text)
+#   -     no @JsonDeserialize
+# Go types: string (also control.DeliveryPolicy, control.CommandStatus), []string, time.Time, *int, uint64,
+# json.RawMessage, control.Device.
+device    device_id           String        SKIP  -                     ""
+device    display_name        String        SKIP  -                     ""
+device    adapter_type        String        SKIP  -                     ""
+device    capabilities        List<String>  SET   -                     null
+device    last_seen_at        GoTime.Value  SKIP  -                     GoTime.ZERO
+device    state               String        SKIP  -                     ""
+session   device              device        SKIP  -                     new
+session   gateway_id          String        SKIP  -                     ""
+lease     device_id           String        SKIP  -                     ""
+lease     ttl_seconds         Long          SET   -                     null
+command   device_id           String        SKIP  -                     ""
+command   lease_id            String        SKIP  -                     ""
+command   idempotency_key     String        SKIP  -                     ""
+command   command_type        String        SKIP  -                     ""
+command   payload             String        SET   RawJson.Deserializer  null
+command   delivery_policy     String        SKIP  -                     ""
+command   expires_at          GoTime.Value  SKIP  -                     GoTime.ZERO
+dispatch  device_id           String        SKIP  -                     ""
+dispatch  gateway_id          String        SKIP  -                     ""
+dispatch  session_generation  long          SKIP  Uint64                0
+ack       device_id           String        SKIP  -                     ""
+ack       gateway_id          String        SKIP  -                     ""
+ack       session_generation  long          SKIP  Uint64                0
+ack       lease_epoch         long          SKIP  Uint64                0
+ack       device_sequence     long          SKIP  Uint64                0
+ack       result              String        SKIP  -                     ""
+ack       detail              String        SKIP  -                     ""

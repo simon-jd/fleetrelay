@@ -467,13 +467,13 @@ final class ControlRouter {
         if (in == null) {
             in = new Requests.SessionIn();
         }
-        write(response, 201, service.registerSession(in.device.toDevice(), in.gateway()));
+        write(response, 201, service.registerSession(in.device.toDevice(), in.gatewayId));
     }
 
     private void acquire(HttpServletRequest request, HttpServletResponse response, Actor actor)
             throws IOException, GoDecode.InvalidRequest {
         Requests.LeaseIn in = GoDecode.decode(request, Requests.LeaseIn.class, false);
-        in = (in == null ? new Requests.LeaseIn() : in).normalized();
+        in = in == null ? new Requests.LeaseIn() : in;
         if (in.ttlSeconds != null && (in.ttlSeconds < 1 || in.ttlSeconds > 300)) {
             writeErr(response, ControlException.of(ErrorKind.INVALID));
             return;
@@ -484,7 +484,7 @@ final class ControlRouter {
     private void command(HttpServletRequest request, HttpServletResponse response, Actor actor)
             throws IOException, GoDecode.InvalidRequest {
         Requests.CommandIn in = GoDecode.decode(request, Requests.CommandIn.class, false);
-        in = (in == null ? new Requests.CommandIn() : in).normalized();
+        in = in == null ? new Requests.CommandIn() : in;
         CreateResult result = service.createCommand(new CreateCommandRequest(actor.id(), actor.role().wire(),
                 in.deviceId, in.leaseId, in.idempotencyKey, in.type, in.payload, in.deliveryPolicy, in.expiresAt));
         write(response, result.duplicate() ? 200 : 201, result.command());
@@ -497,7 +497,7 @@ final class ControlRouter {
     private void dispatched(HttpServletRequest request, HttpServletResponse response, String path)
             throws IOException, GoDecode.InvalidRequest {
         Requests.DispatchIn in = GoDecode.decode(request, Requests.DispatchIn.class, true);
-        in = (in == null ? new Requests.DispatchIn() : in).normalized();
+        in = in == null ? new Requests.DispatchIn() : in;
         StateResult result = service.markDispatched(
                 new DispatchReceipt(ControlHttp.pathId(path), in.deviceId, in.gatewayId, in.generation));
         write(response, 200, new StateJson(result.command(), result.duplicate()));
@@ -506,7 +506,7 @@ final class ControlRouter {
     private void ack(HttpServletRequest request, HttpServletResponse response, String path)
             throws IOException, GoDecode.InvalidRequest {
         Requests.AckIn in = GoDecode.decode(request, Requests.AckIn.class, true);
-        in = (in == null ? new Requests.AckIn() : in).normalized();
+        in = in == null ? new Requests.AckIn() : in;
         StateResult result = service.acknowledge(new Ack(ControlHttp.pathId(path), in.deviceId, in.gatewayId,
                 in.generation, in.leaseEpoch, in.deviceSequence, in.result, in.detail));
         write(response, 200, new StateJson(result.command(), result.duplicate()));
