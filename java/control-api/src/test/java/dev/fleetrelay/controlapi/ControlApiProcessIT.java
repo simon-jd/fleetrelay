@@ -1094,6 +1094,8 @@ class ControlApiProcessIT {
         var release = new java.util.concurrent.CountDownLatch(1);
         var closed = new java.util.concurrent.CountDownLatch(1);
         var completed = new java.util.concurrent.CountDownLatch(1);
+        // `closed` follows EOF, which can arrive before the write loop records its last send.
+        var writeLoopEnded = new java.util.concurrent.CountDownLatch(1);
         var bytes = new java.util.concurrent.atomic.AtomicInteger();
         var dueAt = new java.util.concurrent.atomic.AtomicLong();
         var lastByte = new java.util.concurrent.atomic.AtomicLong();
@@ -1129,25 +1131,29 @@ class ControlApiProcessIT {
                     });
                     int length = holdCallback ? 7 : 12;
                     sendText(first, "HTTP/1.1 200 OK\r\nContent-Length: " + length + "\r\n\r\n");
-                    for (int i = 0; i < length; i++) {
-                        if (closed.getCount() == 0) {
-                            break;
-                        }
-                        if (holdCallback && i == length - 1) {
-                            await(latchDue);
-                        }
-                        try {
-                            sendText(first, "a");
-                            sent.add(System.nanoTime());
-                            if (i == length-1) {
-                                lastByte.set(sent.getLast());
+                    try {
+                        for (int i = 0; i < length; i++) {
+                            if (closed.getCount() == 0) {
+                                break;
                             }
-                        } catch (java.net.SocketException reset) {
-                            break;
+                            if (holdCallback && i == length - 1) {
+                                await(latchDue);
+                            }
+                            try {
+                                sendText(first, "a");
+                                sent.add(System.nanoTime());
+                                if (i == length-1) {
+                                    lastByte.set(sent.getLast());
+                                }
+                            } catch (java.net.SocketException reset) {
+                                break;
+                            }
+                            if (i < length-1) {
+                                Thread.sleep(500);
+                            }
                         }
-                        if (i < length-1) {
-                            Thread.sleep(500);
-                        }
+                    } finally {
+                        writeLoopEnded.countDown();
                     }
                     closure.get(8, java.util.concurrent.TimeUnit.SECONDS);
                 }
@@ -1168,6 +1174,8 @@ class ControlApiProcessIT {
                 assertThat(session.lastReason).as("deadline outcome").isEqualTo(LoadTrace.DEADLINE);
                 assertThat(end - begin).isBetween(LoadSession.LIMIT, Duration.ofSeconds(4).toNanos());
                 assertThat(received).isGreaterThanOrEqualTo(4);
+                assertThat(writeLoopEnded.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                        .as("peer write loop").isTrue();
                 for (int i = 1; i < sent.size(); i++) {
                     assertThat(sent.get(i) - sent.get(i-1)).isLessThan(LoadSession.LIMIT);
                 }
