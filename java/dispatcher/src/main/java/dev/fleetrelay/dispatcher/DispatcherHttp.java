@@ -6,6 +6,8 @@ import dev.fleetrelay.runtime.Ctx;
 import dev.fleetrelay.runtime.GoHttp;
 import dev.fleetrelay.runtime.GoMux;
 import dev.fleetrelay.runtime.GoMuxFilter;
+import dev.fleetrelay.runtime.GoServerRules;
+import dev.fleetrelay.runtime.GoTomcatDefaults;
 import dev.fleetrelay.store.OutboxStats;
 import jakarta.servlet.AsyncContext;
 import jakarta.servlet.AsyncEvent;
@@ -59,11 +61,13 @@ public final class DispatcherHttp extends HttpServlet {
         }
         factory.setRegisterDefaultServlet(false);
         factory.addContextValves(new ChainGate());
+        factory.addContextCustomizers(GoTomcatDefaults::quietErrorPage);
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         factory.addConnectorCustomizers(connector -> {
             if (connector.getProtocolHandler() instanceof AbstractProtocol<?> protocol) {
                 protocol.setExecutor(executor);
             }
+            GoTomcatDefaults.customize(connector);
         });
         GoMux mux = GoMux.builder()
                 .handle("GET /healthz")
@@ -72,7 +76,8 @@ public final class DispatcherHttp extends HttpServlet {
                 .build();
         DispatcherHttp servlet = new DispatcherHttp(store, redis);
         WebServer web = factory.getWebServer(context -> {
-            var filter = context.addFilter("gomux", new GoMuxFilter(mux));
+            GoServerRules.install(context);
+            var filter = context.addFilter("gomux", new GoMuxFilter(mux, GoTomcatDefaults.keepHeadLength()));
             filter.setAsyncSupported(true);
             filter.addMappingForUrlPatterns(EnumSet.of(DispatcherType.REQUEST), false, "/*");
             var registration = context.addServlet("dispatcher", servlet);

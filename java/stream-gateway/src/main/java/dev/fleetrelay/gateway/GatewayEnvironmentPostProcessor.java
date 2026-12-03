@@ -1,6 +1,7 @@
 package dev.fleetrelay.gateway;
 
 import dev.fleetrelay.config.ListenAddress;
+import dev.fleetrelay.runtime.GoTomcatDefaults;
 import java.util.HashMap;
 import java.util.Map;
 import org.springframework.boot.SpringApplication;
@@ -47,6 +48,20 @@ public final class GatewayEnvironmentPostProcessor implements EnvironmentPostPro
         values.put("spring.grpc.server.shutdown-grace-period", "-1s");
         values.put("spring.threads.virtual.enabled", "true");
         values.put("server.shutdown", "immediate");
+        // Phase 2 left Boot's error JSON, the multipart resolver and Boot's connector defaults on.
+        // The switch keeps them. These two properties are the ones Boot writes onto the connector after a
+        // TomcatConnectorCustomizer bean; GatewayHttpDefaults also applies them last, because Boot ignores a
+        // non-positive server.tomcat.max-connections and does not accept a negative timeout.
+        if (!GoTomcatDefaults.phase2()) {
+            values.put("spring.servlet.multipart.enabled", "false");
+            values.put("spring.mvc.problemdetails.enabled", "false");
+            values.put("server.error.whitelabel.enabled", "false");
+            values.put("spring.autoconfigure.exclude",
+                    "org.springframework.boot.webmvc.autoconfigure.error.ErrorMvcAutoConfiguration");
+            values.put("server.max-http-request-header-size", "64KB");
+            values.put("server.tomcat.max-keep-alive-requests", "-1");
+            values.put("spring.main.log-startup-info", "false");
+        }
         environment.getPropertySources().addFirst(new MapPropertySource("fleetrelay-gateway", values));
     }
 

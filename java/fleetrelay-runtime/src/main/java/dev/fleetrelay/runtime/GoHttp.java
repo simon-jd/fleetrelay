@@ -78,7 +78,15 @@ public final class GoHttp {
 
     /** Forwards headers and status and drops the body. Sniff still sees the bytes when wrapped outside. */
     public static HttpServletResponse discardingBody(HttpServletResponse response) {
-        return new DiscardingResponse(response);
+        return discardingBody(response, false);
+    }
+
+    /**
+     * Same as {@link #discardingBody(HttpServletResponse)}. When {@code countLength} is true, the discarded bytes
+     * become {@code Content-Length} on flush, which is what Go sends for HEAD. The default leaves the length unset.
+     */
+    public static HttpServletResponse discardingBody(HttpServletResponse response, boolean countLength) {
+        return new DiscardingResponse(response, countLength);
     }
 
     /** Flushes a writer created by {@link #sniffing} so its bytes reach the delegate before the container commits. */
@@ -220,12 +228,17 @@ public final class GoHttp {
     }
 
     private static final class DiscardingResponse extends HttpServletResponseWrapper {
+        private final boolean countLength;
         private boolean usingWriter;
         private ServletOutputStream stream;
         private PrintWriter writer;
+        private int count;
+        private boolean sawWrite;
+        private boolean lengthApplied;
 
-        private DiscardingResponse(HttpServletResponse response) {
+        private DiscardingResponse(HttpServletResponse response, boolean countLength) {
             super(response);
+            this.countLength = countLength;
         }
 
         @Override
@@ -255,13 +268,26 @@ public final class GoHttp {
                 if (writer.checkError()) {
                     throw new IOException("writer failed");
                 }
+                applyLength();
                 return;
             }
             if (stream != null) {
                 stream.flush();
                 return;
             }
+            applyLength();
             super.flushBuffer();
+        }
+
+        private void applyLength() {
+            if (!countLength || lengthApplied || !sawWrite) {
+                return;
+            }
+            lengthApplied = true;
+            HttpServletResponse delegate = (HttpServletResponse) getResponse();
+            if (delegate.getHeader("Content-Length") == null) {
+                delegate.setContentLength(count);
+            }
         }
 
         private ServletOutputStream openStream() {
@@ -280,13 +306,24 @@ public final class GoHttp {
                 }
 
                 @Override
-                public void write(int b) {}
+                public void write(int b) {
+                    if (countLength) {
+                        sawWrite = true;
+                        count++;
+                    }
+                }
 
                 @Override
-                public void write(byte[] buf, int off, int len) {}
+                public void write(byte[] buf, int off, int len) {
+                    if (countLength && len > 0) {
+                        sawWrite = true;
+                        count += len;
+                    }
+                }
 
                 @Override
                 public void flush() throws IOException {
+                    applyLength();
                     ((HttpServletResponse) getResponse()).flushBuffer();
                 }
 

@@ -27,11 +27,21 @@ import java.util.concurrent.atomic.LongAdder;
 public final class GoMuxFilter implements Filter {
 
     private final GoMux mux;
+    private final boolean headContentLength;
     private final LongAdder entries = new LongAdder();
     volatile String observedTarget;
 
     public GoMuxFilter(GoMux mux) {
+        this(mux, false);
+    }
+
+    /**
+     * @param headContentLength when true, a HEAD reply carries the Content-Length of the body that was written and
+     *     discarded. Go's server does this. The default leaves the length unset; control-api fills mux misses itself.
+     */
+    public GoMuxFilter(GoMux mux, boolean headContentLength) {
         this.mux = mux;
+        this.headContentLength = headContentLength;
     }
 
     public long entries() {
@@ -64,7 +74,7 @@ public final class GoMuxFilter implements Filter {
         GoMux.Decision decision = mux.decide(http.getMethod(), uri, query);
         if (decision.kind != GoMux.Kind.MATCH) {
             HttpServletResponse target = "HEAD".equals(http.getMethod())
-                    ? (HttpServletResponse) GoHttp.sniffing(GoHttp.discardingBody(httpResponse))
+                    ? (HttpServletResponse) GoHttp.sniffing(GoHttp.discardingBody(httpResponse, headContentLength))
                     : httpResponse;
             try {
                 GoHttp.writeDecision(target, http.getMethod(), decision);
@@ -83,7 +93,7 @@ public final class GoMuxFilter implements Filter {
                     return "GET";
                 }
             };
-            upstream = (HttpServletResponse) GoHttp.sniffing(GoHttp.discardingBody(httpResponse));
+            upstream = (HttpServletResponse) GoHttp.sniffing(GoHttp.discardingBody(httpResponse, headContentLength));
         } else {
             upstream = (HttpServletResponse) GoHttp.sniffing(httpResponse);
         }

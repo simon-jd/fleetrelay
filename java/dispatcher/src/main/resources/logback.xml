@@ -1,11 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The service's own lines stay on stdout in the same JSON shape as before.
+  Framework lines (Spring, Tomcat, Lettuce, Hikari) go to stderr at WARN, as control-api's logback.xml does.
+  Logback reads this file at the first logger use, before Spring starts.
+  The phase-2 shape is logback-phase2.xml, selected with -Dlogback.configurationFile=logback-phase2.xml.
+-->
 <configuration>
   <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.out</target>
     <encoder>
       <pattern>{"time":"%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX}","level":"%level","msg":"%msg"}%n</pattern>
     </encoder>
   </appender>
-  <logger name="dev.fleetrelay.dispatcher" level="DEBUG"/>
-  <root level="INFO">
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.err</target>
+    <encoder>
+      <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+  <logger name="dev.fleetrelay.dispatcher" level="DEBUG" additivity="false">
     <appender-ref ref="STDOUT"/>
+  </logger>
+  <root level="WARN">
+    <appender-ref ref="STDERR"/>
   </root>
 </configuration>
