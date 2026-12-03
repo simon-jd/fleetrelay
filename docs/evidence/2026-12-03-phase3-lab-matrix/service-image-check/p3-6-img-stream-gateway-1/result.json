@@ -1,0 +1,138 @@
+{
+  "runner": "service-image-check",
+  "label": "p3-6-img-stream-gateway-1",
+  "out": "build/service-image-check/p3-6-img-stream-gateway-1",
+  "worktree": "<repo>",
+  "start": "2026-12-03T16:56:00.756504Z",
+  "end": "2026-12-03T16:56:10.274319Z",
+  "verdict": "passed",
+  "exit_code": 0,
+  "failure": null,
+  "signal": null,
+  "service": "stream-gateway",
+  "go": false,
+  "fingerprint": "4dec8c48ea2e976f7bc2af753e143b2638e50415a62e0980851ac09a503b138c",
+  "git_sha": "af5609370109f24ced88f4f64bcc78855397e9c7",
+  "git_status": "?? docs/evidence/DRAFT-phase3-lab-matrix/\n?? docs/java-port/phase3/P3-6.md\n",
+  "ledger": "default",
+  "steps": [
+    {
+      "step": "image",
+      "at": "2026-12-03T16:56:01.017854Z"
+    },
+    {
+      "step": "dependencies",
+      "at": "2026-12-03T16:56:01.162097Z"
+    },
+    {
+      "step": "start",
+      "at": "2026-12-03T16:56:03.565625Z"
+    },
+    {
+      "step": "checks",
+      "at": "2026-12-03T16:56:03.784958Z"
+    }
+  ],
+  "built_images": [],
+  "built_any_image": false,
+  "image": {
+    "name": "fleetrelay-java-stream-gateway:candidate",
+    "id": "sha256:d9ed0e98b0cd166d235c123a8d6948cdad13c50a247c4a81bc1cb03bab6359f3"
+  },
+  "other_images": [
+    {
+      "name": "fleetrelay-lab-control-api:candidate",
+      "id": "sha256:b9fbe738775f3bfbd19bc1bde20fc9bddcbe2182481278cc66c6b4f5b80db69b",
+      "role": "dependency"
+    }
+  ],
+  "checks": [
+    {
+      "name": "user",
+      "ok": true,
+      "evidence": "Config.User='fleetrelay'"
+    },
+    {
+      "name": "readyz",
+      "ok": true,
+      "evidence": "http://127.0.0.1:35930/readyz"
+    },
+    {
+      "name": "healthcheck-command",
+      "ok": true,
+      "evidence": "wget exit 0"
+    },
+    {
+      "name": "metrics",
+      "ok": true,
+      "evidence": "16 bytes vs metrics-stream-gateway.txt"
+    },
+    {
+      "name": "read-only",
+      "ok": true,
+      "evidence": "ReadonlyRootfs=true Tmpfs={\"/tmp\":\"\"}"
+    },
+    {
+      "name": "tmp-only",
+      "ok": true,
+      "evidence": "touch /tmp=0 /=1 /app=1"
+    },
+    {
+      "name": "runtime-user",
+      "ok": true,
+      "evidence": "id -un='fleetrelay'"
+    },
+    {
+      "name": "epoll",
+      "ok": true,
+      "evidence": "executable mapping of /app/native/libnetty_transport_native_epoll_x86_64.so"
+    },
+    {
+      "name": "native-library",
+      "ok": true,
+      "evidence": "libnetty_transport_native_epoll_aarch_64.so libnetty_transport_native_epoll_x86_64.so"
+    },
+    {
+      "name": "runtime-user",
+      "ok": true,
+      "evidence": "id -u=100 id -un=fleetrelay"
+    },
+    {
+      "name": "user",
+      "ok": true,
+      "evidence": "Config.User='fleetrelay'"
+    },
+    {
+      "name": "no-baked-gc",
+      "ok": true,
+      "evidence": "JAVA_TOOL_OPTIONS selects no collector"
+    },
+    {
+      "name": "library-path",
+      "ok": true,
+      "evidence": "[\"java\",\"--enable-native-access=ALL-UNNAMED\",\"-Djava.library.path=/app/native\",\"-jar\",\"/app/app.jar\"]"
+    },
+    {
+      "name": "gc",
+      "ok": true,
+      "evidence": "exit 0, selected ['UseSerialGC']"
+    },
+    {
+      "name": "variant-gc",
+      "ok": true,
+      "evidence": "JDK_JAVA_OPTIONS=-XX:+UseG1GC: exit 0, selected ['UseG1GC']"
+    }
+  ],
+  "cleanup": {
+    "residual": []
+  },
+  "published": {
+    "at": "2026-12-03T16:56:56.951924Z",
+    "from": "build/service-image-check/p3-6-img-stream-gateway-1",
+    "skipped": [],
+    "rewrites": {
+      "result.json": 1
+    },
+    "ledger_lines": 2
+  }
+}
