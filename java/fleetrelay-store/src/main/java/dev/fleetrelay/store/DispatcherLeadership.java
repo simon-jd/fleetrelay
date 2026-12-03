@@ -24,10 +24,14 @@ import org.postgresql.PGConnection;
  * exit 1). A failed check is not an {@link OperationCancelledException}. The only success path moves the phase from
  * {@code CHECKING} back to {@code OPEN}. {@link #check()} never releases the lock.
  *
- * <p>The socket bound is {@code socketTimeout=2} on the leader connection plus {@code setNetworkTimeout(..., 2000)}.
- * Statements on this connection do not call {@code setQueryTimeout}: PgJDBC's query timeout opens a second connection
- * to send {@code CancelRequest}, and a peer that accepts and does not answer stalls that cancel for the driver's
- * default 10 s, past the check and close bounds.
+ * <p>The read bound is {@link PgBounds#leaderRead} (2 s): {@code socketTimeout} on the leader connection plus
+ * {@code setNetworkTimeout}. On TLS a read it ends takes up to twice that, because pgjdbc's close after the
+ * timeout goes through the JDK's TLS close, which reads once more under the same timeout; the dispatcher's 2 s
+ * check context
+ * interrupts its virtual thread first, which closes the socket. The login is bounded like a pooled connection's
+ * ({@link PgBounds#login}, {@link PgConnectExecutor}). Statements on this connection do not call
+ * {@code setQueryTimeout}: PgJDBC's query timeout opens a second connection to send {@code CancelRequest}, and a peer
+ * that accepts and does not answer stalls that cancel for the driver's default 10 s, past the check and close bounds.
  */
 public final class DispatcherLeadership implements AutoCloseable {
 
@@ -46,6 +50,9 @@ public final class DispatcherLeadership implements AutoCloseable {
         OPEN, CHECKING, LOST, CLOSED
     }
 
+    /** Runs after the dedicated connection is open and before the lock query. Tests use it to fail unchecked. */
+    static volatile Runnable afterConnected;
+
     private final Connection conn;
     private final ExecutorService executor;
     private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.OPEN);
@@ -58,20 +65,34 @@ public final class DispatcherLeadership implements AutoCloseable {
         this.executor = executor;
     }
 
-    /** Empty if another session holds the lock (Go: {@code acquired == false, err == nil}). */
+    /**
+     * Empty if another session holds the lock (Go: {@code acquired == false, err == nil}). Bounds from
+     * {@link PgBounds#fromSystemProperties()}.
+     */
     public static Optional<DispatcherLeadership> tryAcquire(PgUrl url) {
+        return tryAcquire(url, PgBounds.fromSystemProperties());
+    }
+
+    /** {@link #tryAcquire(PgUrl)} with explicit bounds: {@link PgBounds#leaderRead} and the login bound. */
+    public static Optional<DispatcherLeadership> tryAcquire(PgUrl url, PgBounds bounds) {
         OperationCancelledException.check();
         ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "fleetrelay-leadership");
             t.setDaemon(true);
             return t;
         });
-        Properties props = url.properties();
-        props.setProperty("socketTimeout", "2");
+        Properties props = bounds.leaderProperties(url);
         Connection conn = null;
         try {
-            conn = DriverManager.getConnection(url.jdbcUrl(), props);
-            conn.setNetworkTimeout(executor, 2000);
+            Properties effective = PgLogin.effective(url.jdbcUrl(), props);
+            String connectUrl = PgLogin.url(url.jdbcUrl(), props, effective);
+            conn = DriverManager.getConnection(connectUrl, props);
+            if (afterConnected != null) {
+                afterConnected.run();
+            }
+            if (bounds.leaderRead().isPositive()) {
+                conn.setNetworkTimeout(executor, (int) bounds.leaderRead().toMillis());
+            }
             try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(TRY_LOCK)) {
                 rs.next();
                 if (!rs.getBoolean(1)) {
@@ -81,6 +102,12 @@ public final class DispatcherLeadership implements AutoCloseable {
                 }
                 return Optional.of(new DispatcherLeadership(conn, executor));
             }
+        } catch (RuntimeException | Error failure) {
+            if (conn != null) {
+                abortQuietly(conn, executor);
+            }
+            executor.shutdown();
+            throw failure;
         } catch (SQLException e) {
             if (conn != null) {
                 abortQuietly(conn, executor);
@@ -152,6 +179,19 @@ public final class DispatcherLeadership implements AutoCloseable {
             } catch (SQLException ignored) {
                 // Go ignores the unlock error; closing the session releases the lock anyway.
             }
+        }
+        abortQuietly(conn, executor);
+        executor.shutdown();
+    }
+
+    /**
+     * Drops a dedicated connection that startup acquired and then could not hand off. No UNLOCK: that round trip
+     * would wait on the same frozen peer the signal is leaving. The running loop still uses {@link #close}.
+     */
+    public void discard() {
+        Phase prev = phase.getAndSet(Phase.CLOSED);
+        if (prev == Phase.CLOSED) {
+            return;
         }
         abortQuietly(conn, executor);
         executor.shutdown();

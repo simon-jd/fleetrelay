@@ -1,0 +1,68 @@
+  private void readLockedDeplete();
+    Code:
+         0: aload_0
+         1: getfield      #115                // Field hasDepleted:Z
+         4: ifne          20
+         7: aload_0
+         8: getfield      #7                  // Field this$0:Lsun/security/ssl/SSLSocketImpl;
+        11: getfield      #86                 // Field sun/security/ssl/SSLSocketImpl.conContext:Lsun/security/ssl/TransportContext;
+        14: invokevirtual #100                // Method sun/security/ssl/TransportContext.isInboundClosed:()Z
+        17: ifeq          21
+        20: return
+        21: aload_0
+        22: getfield      #7                  // Field this$0:Lsun/security/ssl/SSLSocketImpl;
+        25: getfield      #86                 // Field sun/security/ssl/SSLSocketImpl.conContext:Lsun/security/ssl/TransportContext;
+        28: getfield      #215                // Field sun/security/ssl/TransportContext.inputRecord:Lsun/security/ssl/InputRecord;
+        31: astore_2
+        32: aload_2
+        33: instanceof    #219                // class sun/security/ssl/SSLSocketInputRecord
+        36: ifeq          47
+        39: aload_2
+        40: checkcast     #219                // class sun/security/ssl/SSLSocketInputRecord
+        43: astore_1
+        44: goto          48
+        47: return
+        48: aload_1
+        49: aload_0
+        50: getfield      #7                  // Field this$0:Lsun/security/ssl/SSLSocketImpl;
+        53: getfield      #86                 // Field sun/security/ssl/SSLSocketImpl.conContext:Lsun/security/ssl/TransportContext;
+        56: getfield      #92                 // Field sun/security/ssl/TransportContext.isNegotiated:Z
+        59: ifeq          76
+        62: aload_0
+        63: getfield      #7                  // Field this$0:Lsun/security/ssl/SSLSocketImpl;
+        66: invokevirtual #221                // Method sun/security/ssl/SSLSocketImpl.getSoTimeout:()I
+        69: ifle          76
+        72: iconst_1
+        73: goto          77
+        76: iconst_0
+        77: invokevirtual #224                // Method sun/security/ssl/SSLSocketInputRecord.deplete:(Z)V
+        80: aload_0
+        81: iconst_1
+        82: putfield      #115                // Field hasDepleted:Z
+        85: goto          132
+        88: astore_2
+        89: getstatic     #118                // Field sun/security/ssl/SSLLogger.isOn:Z
+        92: ifeq          116
+        95: ldc           #123                // String ssl
+        97: invokestatic  #125                // Method sun/security/ssl/SSLLogger.isOn:(Ljava/lang/String;)Z
+       100: ifeq          116
+       103: ldc           #227                // String input stream close depletion failed
+       105: iconst_1
+       106: anewarray     #130                // class java/lang/Object
+       109: dup
+       110: iconst_0
+       111: aload_2
+       112: aastore
+       113: invokestatic  #192                // Method sun/security/ssl/SSLLogger.warning:(Ljava/lang/String;[Ljava/lang/Object;)V
+       116: aload_0
+       117: iconst_1
+       118: putfield      #115                // Field hasDepleted:Z
+       121: goto          132
+       124: astore_3
+       125: aload_0
+       126: iconst_1
+       127: putfield      #115                // Field hasDepleted:Z
+       130: aload_3
+       131: athrow
+       132: return
+      Exception table:

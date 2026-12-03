@@ -53,7 +53,8 @@ import java.util.TreeMap;
  * {@code sslrootcert=system}, {@code verify-ca} or {@code verify-full} without {@code sslrootcert} (pgx then verifies
  * against Go's system pool), a client certificate ({@code sslcert} and {@code sslkey} outside {@code disable}, or the
  * driver's own default pair {@code postgresql.crt} with {@code postgresql.pk8}), a {@code connect_timeout} whose
- * milliseconds overflow the driver's {@code int}, {@code target_session_attrs} {@code primary}, {@code standby} and {@code prefer-standby} (pgx checks
+ * milliseconds overflow the driver's {@code int}, {@code target_session_attrs} {@code primary}, {@code standby} and
+ * {@code prefer-standby} (pgx checks
  * {@code pg_is_in_recovery()}), the three pgx cache and exec-mode keys, an empty user, runtime parameters the driver
  * overrides ({@code timezone}, {@code client_encoding}, {@code DateStyle}) or cannot carry in {@code options}, and a
  * host or database the JDBC URL does not reproduce. A default {@code .pgpass} that exists, with no password in the
@@ -274,7 +275,8 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
             throw new ParseFailure("statement-cache-parse", "statement_cache_capacity");
         }
         if (explicit(conn, env, "description_cache_capacity")) {
-            parseInt32(merged.get("description_cache_capacity"), "description-cache-parse", "description_cache_capacity");
+            parseInt32(merged.get("description_cache_capacity"), "description-cache-parse",
+                    "description_cache_capacity");
             throw new ParseFailure("description-cache-parse", "description_cache_capacity");
         }
         if (explicit(conn, env, "default_query_exec_mode")) {
@@ -330,13 +332,15 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
         if (verifying && sslrootcert.isEmpty()) {
             // pgconn leaves tls.Config.RootCAs nil, so Go verifies against the system certificate pool; the driver
             // reads root.crt from the account's .postgresql directory instead and never uses a system pool.
-            throw new ParseFailure("sslrootcert", "sslrootcert: sslmode=" + sslmode + " without sslrootcert is not supported");
+            throw new ParseFailure("sslrootcert",
+                    "sslrootcert: sslmode=" + sslmode + " without sslrootcert is not supported");
         }
         if (!sslmode.equals("disable") && sources.driverClientPair) {
             // The driver presents postgresql.crt with postgresql.pk8 from the account's .postgresql directory when the
             // server asks for a certificate; pgconn's default pair is postgresql.crt with postgresql.key.
             throw new ParseFailure("tls",
-                    "sslcert: the driver's default client certificate (postgresql.crt with postgresql.pk8) is not supported");
+                    "sslcert: the driver's default client certificate (postgresql.crt with postgresql.pk8) "
+                            + "is not supported");
         }
 
         String password = merged.getOrDefault("password", "");
@@ -403,7 +407,8 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
         long idleMs = idleNs >= MIN_IDLE_NS ? idleNs / 1_000_000L : 0L;
         PgUrl parsed = new PgUrl(jdbc, props, max, min, lifeMs, idleMs);
         String canonical = canonical(host, port, database, user, !explicit(conn, env, "user"), password, sslmode,
-                verifying ? "file" : "none", connectTimeout, merged.getOrDefault("application_name", ""), target, maxSet, max, min, minIdle,
+                verifying ? "file" : "none", connectTimeout, merged.getOrDefault("application_name", ""), target,
+                maxSet, max, min, minIdle,
                 lifetimeNs, idleNs, healthNs, jitterNs, statementCache, descriptionCache, queryMode, conn, env, merged);
         return new Built(parsed, canonical);
     }
@@ -436,7 +441,10 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
         return Runtime.getRuntime().availableProcessors();
     }
 
-    /** {@code "0-31"} is 32 and {@code "0,2-3"} is 3. Any token that is not an integer or an inclusive range falls back. */
+    /**
+     * {@code "0-31"} is 32 and {@code "0,2-3"} is 3. Any token that is not an integer or an inclusive range falls
+     * back.
+     */
     static int countCpus(String list) {
         if (list == null || list.isBlank()) {
             return Runtime.getRuntime().availableProcessors();
@@ -1268,7 +1276,8 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
      * property omits it, because that key is {@code currentSchema}.
      */
     private static boolean runtimeKey(String key, boolean searchPath) {
-        if (NOT_RUNTIME.contains(key) || POOL_KEYS.contains(key) || PGX_KEYS.contains(key) || key.equals("application_name")) {
+        if (NOT_RUNTIME.contains(key) || POOL_KEYS.contains(key) || PGX_KEYS.contains(key)
+                || key.equals("application_name")) {
             return false;
         }
         return searchPath || !key.equals("search_path");
@@ -1312,7 +1321,8 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
     private static String canonical(String host, int port, String database, String user, boolean maskUser,
             String password, String sslmode, String tlsRoots, int connectTimeout, String applicationName, String target,
             boolean maxSet,
-            int max, int min, int minIdle, long lifetimeNs, long idleNs, long healthNs, long jitterNs, int statementCache,
+            int max, int min, int minIdle, long lifetimeNs, long idleNs, long healthNs, long jitterNs,
+            int statementCache,
             int descriptionCache, String queryMode, Map<String, String> conn, Map<String, String> env,
             Map<String, String> merged) {
         StringBuilder b = new StringBuilder();
@@ -1591,10 +1601,20 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
             return new Sources(env, hostDirs, osUser, passfile, sslCert, sslKey, sslRoot, true, files);
         }
 
+        /** The process environment, the account's home directory ({@code user.home}) and the OS user. */
         static Sources system() {
+            String home = System.getProperty("user.home", "");
+            return system(home.isEmpty() ? null : Path.of(home), System.getenv());
+        }
+
+        /**
+         * The machine's sources with an explicit home directory and environment (tests use a temporary home and an
+         * empty environment). {@code home} null means no home files.
+         */
+        static Sources system(Path home, Map<String, String> processEnv) {
             Map<String, String> env = new LinkedHashMap<>();
             for (String name : ENV_KEYS.keySet()) {
-                String value = System.getenv(name);
+                String value = processEnv.get(name);
                 if (value != null && !value.isEmpty()) {
                     env.put(name, value);
                 }
@@ -1611,20 +1631,19 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
             String sslKey = null;
             String sslRoot = null;
             boolean driverPair = false;
-            String home = System.getProperty("user.home", "");
-            if (!home.isEmpty()) {
-                Path pgpass = Path.of(home, ".pgpass");
+            if (home != null) {
+                Path pgpass = home.resolve(".pgpass");
                 if (Files.exists(pgpass)) {
                     passfile = pgpass.toString();
                 }
-                Path cert = Path.of(home, ".postgresql", "postgresql.crt");
-                Path key = Path.of(home, ".postgresql", "postgresql.key");
+                Path cert = home.resolve(".postgresql").resolve("postgresql.crt");
+                Path key = home.resolve(".postgresql").resolve("postgresql.key");
                 if (Files.exists(cert) && Files.exists(key)) {
                     sslCert = cert.toString();
                     sslKey = key.toString();
                 }
-                driverPair = driverDefaultPair(Path.of(home, ".postgresql"));
-                Path root = Path.of(home, ".postgresql", "root.crt");
+                driverPair = driverDefaultPair(home.resolve(".postgresql"));
+                Path root = home.resolve(".postgresql").resolve("root.crt");
                 if (Files.exists(root)) {
                     sslRoot = root.toString();
                 }
@@ -1642,7 +1661,10 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
             return Files.exists(dir.resolve("postgresql.crt")) && Files.exists(dir.resolve("postgresql.pk8"));
         }
 
-        /** Fixed user {@code dbuser}, no home files, no readable files. {@code hostDirs} are the candidates that exist. */
+        /**
+         * Fixed user {@code dbuser}, no home files, no readable files. {@code hostDirs} are the candidates that
+         * exist.
+         */
         static Sources test(Map<String, String> env, List<String> hostDirs) {
             return new Sources(env, hostDirs, "dbuser", null, null, null, null);
         }

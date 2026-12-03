@@ -1,0 +1,117 @@
+  public void sendQueryCancel() throws java.sql.SQLException;
+    Code:
+         0: aconst_null
+         1: astore_1
+         2: aload_0
+         3: getfield      #243                // Field cancelKey:[B
+         6: astore_2
+         7: aload_2
+         8: ifnonnull     36
+        11: getstatic     #265                // Field LOGGER:Ljava/util/logging/Logger;
+        14: getstatic     #269                // Field java/util/logging/Level.FINEST:Ljava/util/logging/Level;
+        17: ldc_w         #283                // String  FE=> Can\'\'t send cancel request since cancelKey is null. It might be the cancel key is not received yet
+        20: invokevirtual #285                // Method java/util/logging/Logger.log:(Ljava/util/logging/Level;Ljava/lang/String;)V
+        23: aload_1
+        24: ifnull        35
+        27: aload_1
+        28: invokevirtual #288                // Method org/postgresql/core/PGStream.close:()V
+        31: goto          35
+        34: astore_3
+        35: return
+        36: getstatic     #265                // Field LOGGER:Ljava/util/logging/Logger;
+        39: getstatic     #269                // Field java/util/logging/Level.FINEST:Ljava/util/logging/Level;
+        42: invokevirtual #289                // Method java/util/logging/Logger.isLoggable:(Ljava/util/logging/Level;)Z
+        45: ifeq          78
+        48: getstatic     #265                // Field LOGGER:Ljava/util/logging/Logger;
+        51: getstatic     #269                // Field java/util/logging/Level.FINEST:Ljava/util/logging/Level;
+        54: ldc_w         #293                // String  FE=> CancelRequest(pid={0},ckey={1})
+        57: iconst_2
+        58: anewarray     #2                  // class java/lang/Object
+        61: dup
+        62: iconst_0
+        63: aload_0
+        64: getfield      #240                // Field cancelPid:I
+        67: invokestatic  #295                // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+        70: aastore
+        71: dup
+        72: iconst_1
+        73: aload_2
+        74: aastore
+        75: invokevirtual #301                // Method java/util/logging/Logger.log:(Ljava/util/logging/Level;Ljava/lang/String;[Ljava/lang/Object;)V
+        78: new           #67                 // class org/postgresql/core/PGStream
+        81: dup
+        82: aload_0
+        83: getfield      #62                 // Field pgStream:Lorg/postgresql/core/PGStream;
+        86: invokevirtual #304                // Method org/postgresql/core/PGStream.getSocketFactory:()Ljavax/net/SocketFactory;
+        89: aload_0
+        90: getfield      #62                 // Field pgStream:Lorg/postgresql/core/PGStream;
+        93: invokevirtual #236                // Method org/postgresql/core/PGStream.getHostSpec:()Lorg/postgresql/util/HostSpec;
+        96: aload_0
+        97: getfield      #96                 // Field cancelSignalTimeout:I
+       100: aload_2
+       101: arraylength
+       102: bipush        12
+       104: iadd
+       105: invokespecial #308                // Method org/postgresql/core/PGStream."<init>":(Ljavax/net/SocketFactory;Lorg/postgresql/util/HostSpec;II)V
+       108: astore_1
+       109: aload_0
+       110: getfield      #96                 // Field cancelSignalTimeout:I
+       113: ifle          124
+       116: aload_1
+       117: aload_0
+       118: getfield      #96                 // Field cancelSignalTimeout:I
+       121: invokevirtual #228                // Method org/postgresql/core/PGStream.setNetworkTimeout:(I)V
+       124: aload_1
+       125: aload_2
+       126: arraylength
+       127: bipush        12
+       129: iadd
+       130: invokevirtual #311                // Method org/postgresql/core/PGStream.sendInteger4:(I)V
+       133: aload_1
+       134: sipush        1234
+       137: invokevirtual #314                // Method org/postgresql/core/PGStream.sendInteger2:(I)V
+       140: aload_1
+       141: sipush        5678
+       144: invokevirtual #314                // Method org/postgresql/core/PGStream.sendInteger2:(I)V
+       147: aload_1
+       148: aload_0
+       149: getfield      #240                // Field cancelPid:I
+       152: invokevirtual #311                // Method org/postgresql/core/PGStream.sendInteger4:(I)V
+       155: aload_1
+       156: aload_2
+       157: invokevirtual #317                // Method org/postgresql/core/PGStream.send:([B)V
+       160: aload_1
+       161: invokevirtual #321                // Method org/postgresql/core/PGStream.flush:()V
+       164: aload_1
+       165: invokevirtual #324                // Method org/postgresql/core/PGStream.receiveEOF:()V
+       168: aload_1
+       169: ifnull        230
+       172: aload_1
+       173: invokevirtual #288                // Method org/postgresql/core/PGStream.close:()V
+       176: goto          230
+       179: astore_2
+       180: goto          230
+       183: astore_2
+       184: getstatic     #265                // Field LOGGER:Ljava/util/logging/Logger;
+       187: getstatic     #269                // Field java/util/logging/Level.FINEST:Ljava/util/logging/Level;
+       190: ldc_w         #327                // String Ignoring exception on cancel request:
+       193: aload_2
+       194: invokevirtual #277                // Method java/util/logging/Logger.log:(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/Throwable;)V
+       197: aload_1
+       198: ifnull        230
+       201: aload_1
+       202: invokevirtual #288                // Method org/postgresql/core/PGStream.close:()V
+       205: goto          230
+       208: astore_2
+       209: goto          230
+       212: astore        4
+       214: aload_1
+       215: ifnull        227
+       218: aload_1
+       219: invokevirtual #288                // Method org/postgresql/core/PGStream.close:()V
+       222: goto          227
+       225: astore        5
+       227: aload         4
+       229: athrow
+       230: return
+      Exception table:

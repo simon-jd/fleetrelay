@@ -1,0 +1,115 @@
+  public java.sql.Connection getConnection(long) throws java.sql.SQLException;
+    Code:
+         0: aload_0
+         1: getfield      #45                 // Field suspendResumeLock:Lcom/zaxxer/hikari/util/SuspendResumeLock;
+         4: invokevirtual #92                 // Method com/zaxxer/hikari/util/SuspendResumeLock.acquire:()V
+         7: invokestatic  #85                 // InterfaceMethod com/zaxxer/hikari/util/ClockSource.currentTime:()J
+        10: lstore_3
+        11: lload_1
+        12: lstore        5
+        14: aload_0
+        15: getfield      #40                 // Field connectionBag:Lcom/zaxxer/hikari/util/ConcurrentBag;
+        18: lload         5
+        20: getstatic     #7                  // Field java/util/concurrent/TimeUnit.MILLISECONDS:Ljava/util/concurrent/TimeUnit;
+        23: invokevirtual #93                 // Method com/zaxxer/hikari/util/ConcurrentBag.borrow:(JLjava/util/concurrent/TimeUnit;)Lcom/zaxxer/hikari/util/ConcurrentBag$IConcurrentBagEntry;
+        26: checkcast     #94                 // class com/zaxxer/hikari/pool/PoolEntry
+        29: astore        7
+        31: aload         7
+        33: ifnonnull     39
+        36: goto          202
+        39: invokestatic  #85                 // InterfaceMethod com/zaxxer/hikari/util/ClockSource.currentTime:()J
+        42: lstore        8
+        44: aload         7
+        46: invokevirtual #95                 // Method com/zaxxer/hikari/pool/PoolEntry.isMarkedEvicted:()Z
+        49: ifne          82
+        52: aload         7
+        54: getfield      #96                 // Field com/zaxxer/hikari/pool/PoolEntry.lastAccessed:J
+        57: lload         8
+        59: invokestatic  #97                 // InterfaceMethod com/zaxxer/hikari/util/ClockSource.elapsedMillis:(JJ)J
+        62: aload_0
+        63: getfield      #13                 // Field aliveBypassWindowMs:J
+        66: lcmp
+        67: ifle          114
+        70: aload_0
+        71: aload         7
+        73: getfield      #98                 // Field com/zaxxer/hikari/pool/PoolEntry.connection:Ljava/sql/Connection;
+        76: invokevirtual #99                 // Method isConnectionDead:(Ljava/sql/Connection;)Z
+        79: ifeq          114
+        82: aload_0
+        83: aload         7
+        85: aload         7
+        87: invokevirtual #95                 // Method com/zaxxer/hikari/pool/PoolEntry.isMarkedEvicted:()Z
+        90: ifeq          98
+        93: ldc           #100                // String (connection was evicted)
+        95: goto          100
+        98: ldc           #101                // String (connection is dead)
+       100: invokevirtual #102                // Method closeConnection:(Lcom/zaxxer/hikari/pool/PoolEntry;Ljava/lang/String;)V
+       103: lload_1
+       104: lload_3
+       105: invokestatic  #86                 // InterfaceMethod com/zaxxer/hikari/util/ClockSource.elapsedMillis:(J)J
+       108: lsub
+       109: lstore        5
+       111: goto          195
+       114: aload_0
+       115: getfield      #103                // Field metricsTracker:Lcom/zaxxer/hikari/pool/PoolBase$IMetricsTrackerDelegate;
+       118: aload         7
+       120: lload_3
+       121: invokeinterface #104,  4          // InterfaceMethod com/zaxxer/hikari/pool/PoolBase$IMetricsTrackerDelegate.recordBorrowStats:(Lcom/zaxxer/hikari/pool/PoolEntry;J)V
+       126: aload_0
+       127: getfield      #31                 // Field isRequestBoundariesEnabled:Z
+       130: ifeq          169
+       133: aload         7
+       135: getfield      #98                 // Field com/zaxxer/hikari/pool/PoolEntry.connection:Ljava/sql/Connection;
+       138: invokeinterface #105,  1          // InterfaceMethod java/sql/Connection.beginRequest:()V
+       143: goto          169
+       146: astore        10
+       148: aload_0
+       149: getfield      #5                  // Field logger:Lorg/slf4j/Logger;
+       152: ldc           #107                // String beginRequest Failed for: {}, ({})
+       154: aload         7
+       156: getfield      #98                 // Field com/zaxxer/hikari/pool/PoolEntry.connection:Ljava/sql/Connection;
+       159: aload         10
+       161: invokevirtual #108                // Method java/sql/SQLException.getMessage:()Ljava/lang/String;
+       164: invokeinterface #109,  4          // InterfaceMethod org/slf4j/Logger.warn:(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V
+       169: aload         7
+       171: aload_0
+       172: getfield      #71                 // Field leakTaskFactory:Lcom/zaxxer/hikari/pool/ProxyLeakTaskFactory;
+       175: aload         7
+       177: invokevirtual #110                // Method com/zaxxer/hikari/pool/ProxyLeakTaskFactory.schedule:(Lcom/zaxxer/hikari/pool/PoolEntry;)Lcom/zaxxer/hikari/pool/ProxyLeakTask;
+       180: invokevirtual #111                // Method com/zaxxer/hikari/pool/PoolEntry.createProxyConnection:(Lcom/zaxxer/hikari/pool/ProxyLeakTask;)Ljava/sql/Connection;
+       183: astore        10
+       185: aload_0
+       186: getfield      #45                 // Field suspendResumeLock:Lcom/zaxxer/hikari/util/SuspendResumeLock;
+       189: invokevirtual #112                // Method com/zaxxer/hikari/util/SuspendResumeLock.release:()V
+       192: aload         10
+       194: areturn
+       195: lload         5
+       197: lconst_0
+       198: lcmp
+       199: ifgt          14
+       202: aload_0
+       203: getfield      #103                // Field metricsTracker:Lcom/zaxxer/hikari/pool/PoolBase$IMetricsTrackerDelegate;
+       206: lload_3
+       207: invokeinterface #113,  3          // InterfaceMethod com/zaxxer/hikari/pool/PoolBase$IMetricsTrackerDelegate.recordBorrowTimeoutStats:(J)V
+       212: aload_0
+       213: lload_3
+       214: invokevirtual #114                // Method createTimeoutException:(J)Ljava/sql/SQLException;
+       217: athrow
+       218: astore        5
+       220: invokestatic  #116                // Method java/lang/Thread.currentThread:()Ljava/lang/Thread;
+       223: invokevirtual #117                // Method java/lang/Thread.interrupt:()V
+       226: new           #106                // class java/sql/SQLException
+       229: dup
+       230: aload_0
+       231: getfield      #58                 // Field poolName:Ljava/lang/String;
+       234: invokedynamic #118,  0            // InvokeDynamic #2:makeConcatWithConstants:(Ljava/lang/String;)Ljava/lang/String;
+       239: aload         5
+       241: invokespecial #119                // Method java/sql/SQLException."<init>":(Ljava/lang/String;Ljava/lang/Throwable;)V
+       244: athrow
+       245: astore        11
+       247: aload_0
+       248: getfield      #45                 // Field suspendResumeLock:Lcom/zaxxer/hikari/util/SuspendResumeLock;
+       251: invokevirtual #112                // Method com/zaxxer/hikari/util/SuspendResumeLock.release:()V
+       254: aload         11
+       256: athrow
+      Exception table:

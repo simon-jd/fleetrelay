@@ -1,0 +1,36 @@
+  public static javax.net.SocketFactory getSocketFactory(java.util.Properties) throws org.postgresql.util.PSQLException;
+    Code:
+         0: getstatic     #7                  // Field org/postgresql/PGProperty.SOCKET_FACTORY:Lorg/postgresql/PGProperty;
+         3: aload_0
+         4: invokevirtual #13                 // Method org/postgresql/PGProperty.getOrDefault:(Ljava/util/Properties;)Ljava/lang/String;
+         7: astore_1
+         8: aload_1
+         9: ifnonnull     16
+        12: invokestatic  #17                 // Method javax/net/SocketFactory.getDefault:()Ljavax/net/SocketFactory;
+        15: areturn
+        16: ldc           #18                 // class javax/net/SocketFactory
+        18: aload_1
+        19: aload_0
+        20: iconst_1
+        21: getstatic     #23                 // Field org/postgresql/PGProperty.SOCKET_FACTORY_ARG:Lorg/postgresql/PGProperty;
+        24: aload_0
+        25: invokevirtual #13                 // Method org/postgresql/PGProperty.getOrDefault:(Ljava/util/Properties;)Ljava/lang/String;
+        28: invokestatic  #26                 // Method org/postgresql/util/ObjectFactory.instantiate:(Ljava/lang/Class;Ljava/lang/String;Ljava/util/Properties;ZLjava/lang/String;)Ljava/lang/Object;
+        31: checkcast     #18                 // class javax/net/SocketFactory
+        34: areturn
+        35: astore_2
+        36: new           #34                 // class org/postgresql/util/PSQLException
+        39: dup
+        40: ldc           #36                 // String The SocketFactory class provided {0} could not be instantiated.
+        42: iconst_1
+        43: anewarray     #2                  // class java/lang/Object
+        46: dup
+        47: iconst_0
+        48: aload_1
+        49: aastore
+        50: invokestatic  #38                 // Method org/postgresql/util/GT.tr:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
+        53: getstatic     #44                 // Field org/postgresql/util/PSQLState.CONNECTION_FAILURE:Lorg/postgresql/util/PSQLState;
+        56: aload_2
+        57: invokespecial #50                 // Method org/postgresql/util/PSQLException."<init>":(Ljava/lang/String;Lorg/postgresql/util/PSQLState;Ljava/lang/Throwable;)V
+        60: athrow
+      Exception table:

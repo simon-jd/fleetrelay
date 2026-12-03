@@ -1,0 +1,105 @@
+  public static void convert(org.postgresql.core.PGStream, java.util.Properties) throws org.postgresql.util.PSQLException, java.io.IOException;
+    Code:
+         0: getstatic     #7                  // Field LOGGER:Ljava/util/logging/Logger;
+         3: getstatic     #13                 // Field java/util/logging/Level.FINE:Ljava/util/logging/Level;
+         6: ldc           #19                 // String converting regular socket connection to ssl
+         8: invokevirtual #21                 // Method java/util/logging/Logger.log:(Ljava/util/logging/Level;Ljava/lang/String;)V
+        11: aload_1
+        12: invokestatic  #27                 // Method org/postgresql/core/SocketFactoryFactory.getSslSocketFactory:(Ljava/util/Properties;)Ljavax/net/ssl/SSLSocketFactory;
+        15: astore_2
+        16: aload_2
+        17: aload_0
+        18: invokevirtual #33                 // Method org/postgresql/core/PGStream.getSocket:()Ljava/net/Socket;
+        21: aload_0
+        22: invokevirtual #39                 // Method org/postgresql/core/PGStream.getHostSpec:()Lorg/postgresql/util/HostSpec;
+        25: invokevirtual #43                 // Method org/postgresql/util/HostSpec.getHost:()Ljava/lang/String;
+        28: aload_0
+        29: invokevirtual #39                 // Method org/postgresql/core/PGStream.getHostSpec:()Lorg/postgresql/util/HostSpec;
+        32: invokevirtual #49                 // Method org/postgresql/util/HostSpec.getPort:()I
+        35: iconst_1
+        36: invokevirtual #53                 // Method javax/net/ssl/SSLSocketFactory.createSocket:(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;
+        39: checkcast     #59                 // class javax/net/ssl/SSLSocket
+        42: astore_3
+        43: getstatic     #61                 // Field org/postgresql/PGProperty.CONNECT_TIMEOUT:Lorg/postgresql/PGProperty;
+        46: aload_1
+        47: invokevirtual #67                 // Method org/postgresql/PGProperty.getInt:(Ljava/util/Properties;)I
+        50: istore        4
+        52: aload_3
+        53: iload         4
+        55: sipush        1000
+        58: imul
+        59: invokevirtual #71                 // Method javax/net/ssl/SSLSocket.setSoTimeout:(I)V
+        62: getstatic     #75                 // Field org/postgresql/PGProperty.SSL_NEGOTIATION:Lorg/postgresql/PGProperty;
+        65: aload_1
+        66: invokevirtual #78                 // Method org/postgresql/PGProperty.getOrDefault:(Ljava/util/Properties;)Ljava/lang/String;
+        69: invokestatic  #82                 // Method org/postgresql/util/internal/Nullness.castNonNull:(Ljava/lang/Object;)Ljava/lang/Object;
+        72: checkcast     #88                 // class java/lang/String
+        75: invokestatic  #90                 // Method org/postgresql/jdbc/SslNegotiation.of:(Ljava/lang/String;)Lorg/postgresql/jdbc/SslNegotiation;
+        78: getstatic     #96                 // Field org/postgresql/jdbc/SslNegotiation.DIRECT:Lorg/postgresql/jdbc/SslNegotiation;
+        81: if_acmpne     110
+        84: aload_3
+        85: invokevirtual #100                // Method javax/net/ssl/SSLSocket.getSSLParameters:()Ljavax/net/ssl/SSLParameters;
+        88: astore        5
+        90: aload         5
+        92: iconst_1
+        93: anewarray     #88                 // class java/lang/String
+        96: dup
+        97: iconst_0
+        98: ldc           #104                // String postgresql
+       100: aastore
+       101: invokevirtual #106                // Method javax/net/ssl/SSLParameters.setApplicationProtocols:([Ljava/lang/String;)V
+       104: aload_3
+       105: aload         5
+       107: invokevirtual #112                // Method javax/net/ssl/SSLSocket.setSSLParameters:(Ljavax/net/ssl/SSLParameters;)V
+       110: aload_3
+       111: iconst_1
+       112: invokevirtual #116                // Method javax/net/ssl/SSLSocket.setUseClientMode:(Z)V
+       115: aload_3
+       116: invokevirtual #120                // Method javax/net/ssl/SSLSocket.startHandshake:()V
+       119: goto          154
+       122: astore        4
+       124: new           #125                // class org/postgresql/util/PSQLException
+       127: dup
+       128: ldc           #127                // String SSL error: {0}
+       130: iconst_1
+       131: anewarray     #129                // class java/lang/Object
+       134: dup
+       135: iconst_0
+       136: aload         4
+       138: invokevirtual #131                // Method java/io/IOException.getMessage:()Ljava/lang/String;
+       141: aastore
+       142: invokestatic  #134                // Method org/postgresql/util/GT.tr:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
+       145: getstatic     #140                // Field org/postgresql/util/PSQLState.CONNECTION_FAILURE:Lorg/postgresql/util/PSQLState;
+       148: aload         4
+       150: invokespecial #146                // Method org/postgresql/util/PSQLException."<init>":(Ljava/lang/String;Lorg/postgresql/util/PSQLState;Ljava/lang/Throwable;)V
+       153: athrow
+       154: aload_2
+       155: instanceof    #149                // class org/postgresql/ssl/LibPQFactory
+       158: ifeq          168
+       161: aload_2
+       162: checkcast     #149                // class org/postgresql/ssl/LibPQFactory
+       165: invokevirtual #151                // Method org/postgresql/ssl/LibPQFactory.throwKeyManagerException:()V
+       168: aload_1
+       169: invokestatic  #154                // Method org/postgresql/jdbc/SslMode.of:(Ljava/util/Properties;)Lorg/postgresql/jdbc/SslMode;
+       172: astore        4
+       174: aload         4
+       176: invokevirtual #159                // Method org/postgresql/jdbc/SslMode.verifyPeerName:()Z
+       179: ifeq          188
+       182: aload_0
+       183: aload_1
+       184: aload_3
+       185: invokestatic  #163                // Method verifyPeerName:(Lorg/postgresql/core/PGStream;Ljava/util/Properties;Ljavax/net/ssl/SSLSocket;)V
+       188: getstatic     #166                // Field org/postgresql/PGProperty.SOCKET_TIMEOUT:Lorg/postgresql/PGProperty;
+       191: aload_1
+       192: invokevirtual #67                 // Method org/postgresql/PGProperty.getInt:(Ljava/util/Properties;)I
+       195: istore        5
+       197: aload_3
+       198: iload         5
+       200: sipush        1000
+       203: imul
+       204: invokevirtual #71                 // Method javax/net/ssl/SSLSocket.setSoTimeout:(I)V
+       207: aload_0
+       208: aload_3
+       209: invokevirtual #169                // Method org/postgresql/core/PGStream.changeSocket:(Ljava/net/Socket;)V
+       212: return
+      Exception table:

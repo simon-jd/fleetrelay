@@ -24,6 +24,8 @@ import dev.fleetrelay.core.model.DispatchReceipt;
 import dev.fleetrelay.core.model.Lease;
 import dev.fleetrelay.core.model.OutboxItem;
 import dev.fleetrelay.core.model.RetryCandidate;
+import java.net.Socket;
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -31,7 +33,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
@@ -61,6 +69,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       returns {@code pgx.ErrNoRows} raw this throws {@link NoRowsException}; other database errors propagate as
  *       Spring {@link DataAccessException}s (HTTP 500 like Go's unmapped pgx errors).
  *   <li>Cancellation: a Go cancelled context is an interrupted thread ({@link OperationCancelledException}).
+ *   <li>Bounds (Go's context deadline on the connection): every public call runs under {@link StoreDeadline}, which
+ *       closes the connection's TCP socket and aborts it when the call bound passes; see {@link PgBounds}.
  *   <li>Timestamps are bound truncated to microseconds (pgx); returned values carry the caller's {@code now}
  *       untruncated, as the Go structs do.
  * </ul>
@@ -75,22 +85,155 @@ public final class PostgresStore implements Store, AutoCloseable {
 
     private static final String LOCK_DEVICE = "SELECT pg_advisory_xact_lock(hashtext($1))";
 
+    /** How long {@link #close} waits for the sockets of calls it expires to close. */
+    private static final Duration CLOSE_EXPIRE_WAIT = Duration.ofSeconds(2);
+
+    /** Runs after the pool exists and before {@link #ping}. Tests use it to fail open with an {@link Error}. */
+    static volatile Runnable beforePing;
+
+    /**
+     * Closes one pool on a private virtual thread. Created before Hikari's constructor. The first {@link #close}
+     * installs one future; every caller joins that future outside this monitor and keeps its interrupt flag.
+     * {@code fleetrelay.store.inline-close=true} runs the cleanup on the caller instead (the inline-close control).
+     */
+    static final class PoolShutdown {
+        final PgPhysicalDataSource physical;
+        HikariDataSource pool;
+        StoreDeadline deadline;
+        /** Runs on the close thread, before the pool closes. Tests use it to fail cleanup. */
+        static volatile Runnable onRelease;
+        private CompletableFuture<Void> completion;
+
+        PoolShutdown(PgPhysicalDataSource physical, HikariDataSource pool) {
+            this.physical = physical;
+            this.pool = pool;
+        }
+
+        void close() {
+            boolean runHere = false;
+            CompletableFuture<Void> done;
+            synchronized (this) {
+                if (completion == null) {
+                    completion = new CompletableFuture<>();
+                    runHere = Boolean.getBoolean("fleetrelay.store.inline-close");
+                    if (!runHere) {
+                        completion = CompletableFuture.runAsync(this::release,
+                                job -> Thread.ofVirtual().name("fleetrelay-pg-close").start(job));
+                    }
+                }
+                done = completion;
+            }
+            if (runHere) {
+                try {
+                    release();
+                    done.complete(null);
+                } catch (Throwable failure) {
+                    done.completeExceptionally(failure);
+                }
+            }
+            joinPreservingInterrupt(done);
+        }
+
+        private void release() {
+            if (physical != null) {
+                physical.stopLogins();
+            }
+            try {
+                if (onRelease != null) {
+                    onRelease.run();
+                }
+                if (deadline != null) {
+                    deadline.fireAll(CLOSE_EXPIRE_WAIT);
+                }
+            } finally {
+                try {
+                    if (pool != null) {
+                        pool.close();
+                    }
+                } finally {
+                    if (deadline != null) {
+                        deadline.close();
+                    }
+                }
+            }
+        }
+
+        /**
+         * Waits until {@code done} finishes. {@link CompletableFuture#join} clears the interrupt flag while it
+         * spins, so this polls and restores the flag, including an interrupt that arrives during the wait.
+         */
+        private static void joinPreservingInterrupt(CompletableFuture<Void> done) {
+            boolean interrupted = Thread.interrupted();
+            try {
+                while (!done.isDone()) {
+                    try {
+                        done.get(50, TimeUnit.MILLISECONDS);
+                    } catch (TimeoutException waiting) {
+                        if (Thread.interrupted()) {
+                            interrupted = true;
+                        }
+                    } catch (InterruptedException waiting) {
+                        interrupted = true;
+                    } catch (ExecutionException finished) {
+                        throw unwrap(finished.getCause());
+                    }
+                }
+                try {
+                    done.join();
+                } catch (CompletionException finished) {
+                    throw unwrap(finished.getCause());
+                }
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        private static RuntimeException unwrap(Throwable cause) {
+            if (cause instanceof RuntimeException runtime) {
+                return runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            return new IllegalStateException(cause);
+        }
+    }
+
+    private final PoolShutdown shutdown;
     private final DataSource dataSource;
     private final HikariDataSource owned;
     private final PgUrl url;
+    private final PgBounds bounds;
+    private final StoreDeadline deadline;
     private final JdbcClient jdbc;
     private final TransactionTemplate readCommitted;
     private final TransactionTemplate serializable;
 
-    /** Wrap an existing data source (which must set {@code stringtype=unspecified}); not closed by {@link #close}. */
+    /**
+     * Wrap an existing data source (which must set {@code stringtype=unspecified}); not closed by {@link #close}. No
+     * store bounds (test fixtures).
+     */
     PostgresStore(DataSource dataSource) {
         this(dataSource, null, null);
     }
 
+    /** A store over {@code dataSource} without a watchdog (test fixtures that trace or fail statements). */
     PostgresStore(DataSource dataSource, HikariDataSource owned, PgUrl url) {
-        this.dataSource = dataSource;
+        this(dataSource, owned, url, null, new PoolShutdown(null, owned));
+    }
+
+    private PostgresStore(DataSource pool, HikariDataSource owned, PgUrl url, PgBounds bounds,
+            PoolShutdown shutdown) {
+        this.shutdown = shutdown;
+        StoreDeadline deadline = shutdown.deadline;
+        DataSource dataSource = deadline == null ? pool : new BoundedDataSource(pool, deadline);
+        this.dataSource = pool;
         this.owned = owned;
         this.url = url;
+        this.bounds = bounds;
+        this.deadline = deadline;
         this.jdbc = JdbcClient.create(dataSource);
         StoreTransactionManager tm = new StoreTransactionManager(dataSource, owned);
         this.readCommitted = new TransactionTemplate(tm);
@@ -100,14 +243,35 @@ public final class PostgresStore implements Store, AutoCloseable {
         this.serializable.setIsolationLevel(TransactionDefinition.ISOLATION_SERIALIZABLE);
     }
 
-    /** {@code postgres.Open}: create the pool, ping, close the pool if the ping fails. */
+    /**
+     * {@code postgres.Open}: create the pool, ping, close the pool if the ping fails. The bounds are
+     * {@link PgBounds#fromSystemProperties()}, which is {@link PgBounds#DEFAULT} unless a test sets them.
+     */
     public static PostgresStore open(String databaseUrl) {
+        return open(databaseUrl, PgBounds.fromSystemProperties());
+    }
+
+    /** {@code postgres.Open} with explicit bounds. */
+    public static PostgresStore open(String databaseUrl, PgBounds bounds) {
+        return open(databaseUrl, bounds, StoreDeadline.Mode.CLOSE_THEN_ABORT);
+    }
+
+    /**
+     * Pooled connections come from {@link PgPhysicalDataSource} with the bounded driver properties; Hikari's
+     * validation and connection timeouts fit inside the call bound ({@link PgBounds#validation()},
+     * {@link PgBounds#connectionTimeout()}); every public call runs under the {@link StoreDeadline} watchdog when the
+     * call bound is on.
+     */
+    static PostgresStore open(String databaseUrl, PgBounds bounds, StoreDeadline.Mode mode) {
         OperationCancelledException.check();
         PgUrl url = PgUrl.parse(databaseUrl);
+        Properties driverProps = bounds.poolProperties(url);
+        int loginSeconds = (int) PgBounds.ceilSeconds(bounds.effectiveLogin(url.properties()));
+        PgPhysicalDataSource physical = new PgPhysicalDataSource(url.jdbcUrl(), driverProps, loginSeconds);
         HikariConfig cfg = new HikariConfig();
         cfg.setPoolName("fleetrelay-pg");
-        cfg.setJdbcUrl(url.jdbcUrl());
-        cfg.setDataSourceProperties(url.properties());
+        cfg.setDataSource(physical);
+        cfg.setThreadFactory(physical::poolThread);
         cfg.setMaximumPoolSize(url.maxPoolSize());
         // pgxpool accepts a negative pool_min_conns and keeps no idle connections for it; Hikari rejects a negative.
         cfg.setMinimumIdle(Math.max(0, Math.min(url.minPoolSize(), url.maxPoolSize())));
@@ -118,26 +282,76 @@ public final class PostgresStore implements Store, AutoCloseable {
         if (url.idleTimeoutMs() > 0) {
             cfg.setIdleTimeout(url.idleTimeoutMs());
         }
-        HikariDataSource ds = new HikariDataSource(cfg);
-        PostgresStore store = new PostgresStore(ds, ds, url);
+        cfg.setValidationTimeout(bounds.validation().toMillis());
+        cfg.setConnectionTimeout(bounds.connectionTimeout().toMillis());
+        PoolShutdown owner = new PoolShutdown(physical, null);
         try {
+            HikariDataSource ds = new HikariDataSource(cfg);
+            owner.pool = ds;
+            if (bounds.call().isPositive()) {
+                owner.deadline = new StoreDeadline(bounds.call(), mode, new StoreDeadline.Pool() {
+                    @Override
+                    public Socket transportOf(Connection c) {
+                        return physical.transportOf(c);
+                    }
+
+                    @Override
+                    public Runnable aborter(Connection c) {
+                        return StoreDeadline.pgAborter(c);
+                    }
+
+                    @Override
+                    public void evict(Connection c) {
+                        ds.evictConnection(c);
+                    }
+                });
+            }
+            PostgresStore store = new PostgresStore(ds, ds, url, bounds, owner);
+            if (beforePing != null) {
+                beforePing.run();
+            }
             store.ping();
-        } catch (RuntimeException e) {
-            ds.close();
-            throw e;
+            return store;
+        } catch (RuntimeException | Error failure) {
+            try {
+                owner.close();
+            } catch (RuntimeException | Error closing) {
+                failure.addSuppressed(closing);
+            }
+            throw failure;
         }
-        return store;
     }
 
+    /** The pool itself (Hikari), without the watchdog's attach and detach. */
     public DataSource dataSource() {
         return dataSource;
     }
 
+    /** The bounds this store was opened with; null for a store wrapped around a data source. */
+    public PgBounds bounds() {
+        return bounds;
+    }
+
+    /** The plain socket under a pooled connection, if the store recorded one (test visibility). */
+    Socket transportOf(Connection c) {
+        if (owned != null && owned.getDataSource() instanceof PgPhysicalDataSource physical) {
+            return physical.transportOf(c);
+        }
+        return null;
+    }
+
+    StoreDeadline deadline() {
+        return deadline;
+    }
+
+    /**
+     * Expires every call in flight (closing its socket, so a write blocked on TLS ends), then closes the pool, then
+     * stops the watchdog. Hikari's own shutdown aborts connections in use, and that abort alone would wait on a
+     * blocked TLS writer's lock.
+     */
     @Override
     public void close() {
-        if (owned != null) {
-            owned.close();
-        }
+        shutdown.close();
     }
 
     @Override
@@ -154,7 +368,7 @@ public final class PostgresStore implements Store, AutoCloseable {
         if (url == null) {
             throw new IllegalStateException("leadership needs a store opened from a URL");
         }
-        return DispatcherLeadership.tryAcquire(url);
+        return DispatcherLeadership.tryAcquire(url, bounds != null ? bounds : PgBounds.fromSystemProperties());
     }
 
     // ---------------------------------------------------------------- helpers
@@ -195,11 +409,14 @@ public final class PostgresStore implements Store, AutoCloseable {
         });
     }
 
-    /** Cancel is an interrupt of the virtual thread running the call. The flag is left set. */
+    /**
+     * One store call: under the watchdog when the call bound is on. Cancel is an interrupt of the virtual thread
+     * running the call. The flag is left set.
+     */
     private <T> T guard(Supplier<T> body) {
         OperationCancelledException.check();
         try {
-            return body.get();
+            return deadline == null ? body.get() : deadline.guard(body);
         } catch (RuntimeException e) {
             if (e instanceof OperationCancelledException oce) {
                 Thread.currentThread().interrupt();

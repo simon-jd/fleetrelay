@@ -6,6 +6,7 @@ import dev.fleetrelay.runtime.Ctx;
 import dev.fleetrelay.runtime.GoSignal;
 import dev.fleetrelay.store.DispatcherLeadership;
 import dev.fleetrelay.store.PostgresStore;
+import dev.fleetrelay.store.StartupHandoff;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,7 +40,11 @@ public class DispatcherApplication {
 
     static int run(GoConfig config) {
         GoSignal.Handle signals = GoSignal.notifyContext(Ctx.background());
+        StartupHandoff<PostgresStore> storeSlot = new StartupHandoff<>();
+        StartupHandoff<DispatcherLeadership> leaderSlot = new StartupHandoff<>();
         PostgresStore db = null;
+        // off skips Ctx.call and leaves the open and the acquire on this thread (the startup-context control).
+        boolean startupCtx = !"off".equals(System.getProperty("fleetrelay.dispatcher.startup-ctx"));
         try {
             String databaseUrl;
             try {
@@ -48,7 +53,17 @@ public class DispatcherApplication {
                 return 2;
             }
             try {
-                db = PostgresStore.open(databaseUrl);
+                if (startupCtx) {
+                    signals.ctx().call(() -> {
+                        PostgresStore opened = PostgresStore.open(databaseUrl);
+                        storeSlot.publish(opened);
+                        return opened;
+                    });
+                } else {
+                    PostgresStore opened = PostgresStore.open(databaseUrl);
+                    storeSlot.publish(opened);
+                }
+                db = storeSlot.handOff();
             } catch (Exception e) {
                 LOG.error("postgres unavailable", e);
                 return 1;
@@ -57,9 +72,19 @@ public class DispatcherApplication {
                 LOG.error("postgres unavailable", signals.ctx().cause());
                 return 1;
             }
+            final PostgresStore opened = db;
             Optional<DispatcherLeadership> acquired;
             try {
-                acquired = db.tryDispatcherLeadership();
+                if (startupCtx) {
+                    acquired = signals.ctx().call(() -> {
+                        Optional<DispatcherLeadership> got = opened.tryDispatcherLeadership();
+                        got.ifPresent(leaderSlot::publish);
+                        return got;
+                    });
+                } else {
+                    acquired = opened.tryDispatcherLeadership();
+                    acquired.ifPresent(leaderSlot::publish);
+                }
             } catch (Exception e) {
                 LOG.error("acquire dispatcher leadership", e);
                 return 1;
@@ -79,7 +104,8 @@ public class DispatcherApplication {
             }
             DispatcherHttp.Server server = http;
             try {
-                DispatcherLoop.run(signals.ctx(), store, Leadership.of(acquired.get()), redis, DispatcherClock.INSTANCE,
+                DispatcherLeadership lead = leaderSlot.handOff();
+                DispatcherLoop.run(signals.ctx(), store, Leadership.of(lead), redis, DispatcherClock.INSTANCE,
                         maxAttempts(config), () -> {
                             if (server != null) {
                                 server.shutdown();
@@ -90,8 +116,11 @@ public class DispatcherApplication {
                 return 2;
             }
         } finally {
+            leaderSlot.releaseIfUnhanded(DispatcherLeadership::discard);
             if (db != null) {
                 db.close();
+            } else {
+                storeSlot.releaseIfUnhanded(PostgresStore::close);
             }
             signals.stop();
         }

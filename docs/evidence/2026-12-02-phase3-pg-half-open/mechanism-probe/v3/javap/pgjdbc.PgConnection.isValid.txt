@@ -1,0 +1,142 @@
+  public boolean isValid(int) throws java.sql.SQLException;
+    Code:
+         0: iload_1
+         1: ifge          32
+         4: new           #305                // class org/postgresql/util/PSQLException
+         7: dup
+         8: ldc_w         #1330               // String Invalid timeout ({0}<0).
+        11: iconst_1
+        12: anewarray     #57                 // class java/lang/Object
+        15: dup
+        16: iconst_0
+        17: iload_1
+        18: invokestatic  #259                // Method java/lang/Integer.valueOf:(I)Ljava/lang/Integer;
+        21: aastore
+        22: invokestatic  #309                // Method org/postgresql/util/GT.tr:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
+        25: getstatic     #315                // Field org/postgresql/util/PSQLState.INVALID_PARAMETER_VALUE:Lorg/postgresql/util/PSQLState;
+        28: invokespecial #321                // Method org/postgresql/util/PSQLException."<init>":(Ljava/lang/String;Lorg/postgresql/util/PSQLState;)V
+        31: athrow
+        32: aload_0
+        33: invokevirtual #1006               // Method isClosed:()Z
+        36: ifeq          41
+        39: iconst_0
+        40: ireturn
+        41: iconst_0
+        42: istore_2
+        43: aload_0
+        44: invokevirtual #1332               // Method getNetworkTimeout:()I
+        47: istore_3
+        48: iload_1
+        49: i2l
+        50: ldc2_w        #1335               // long 1000l
+        53: lmul
+        54: ldc2_w        #1337               // long 2147483647l
+        57: invokestatic  #1339               // Method java/lang/Math.min:(JJ)J
+        60: l2i
+        61: istore        4
+        63: iload         4
+        65: ifeq          87
+        68: iload_3
+        69: ifeq          78
+        72: iload         4
+        74: iload_3
+        75: if_icmpge     87
+        78: iconst_1
+        79: istore_2
+        80: aload_0
+        81: aconst_null
+        82: iload         4
+        84: invokevirtual #1342               // Method setNetworkTimeout:(Ljava/util/concurrent/Executor;I)V
+        87: aload_0
+        88: getfield      #483                // Field replicationConnection:Z
+        91: ifeq          158
+        94: aload_0
+        95: invokevirtual #708                // Method createStatement:()Ljava/sql/Statement;
+        98: astore        5
+       100: aload         5
+       102: ldc_w         #1346               // String IDENTIFY_SYSTEM
+       105: invokeinterface #1348,  2         // InterfaceMethod java/sql/Statement.execute:(Ljava/lang/String;)Z
+       110: pop
+       111: aload         5
+       113: ifnull        155
+       116: aload         5
+       118: invokeinterface #1068,  1         // InterfaceMethod java/sql/Statement.close:()V
+       123: goto          155
+       126: astore        6
+       128: aload         5
+       130: ifnull        152
+       133: aload         5
+       135: invokeinterface #1068,  1         // InterfaceMethod java/sql/Statement.close:()V
+       140: goto          152
+       143: astore        7
+       145: aload         6
+       147: aload         7
+       149: invokevirtual #517                // Method java/lang/Throwable.addSuppressed:(Ljava/lang/Throwable;)V
+       152: aload         6
+       154: athrow
+       155: goto          223
+       158: aload_0
+       159: invokevirtual #708                // Method createStatement:()Ljava/sql/Statement;
+       162: astore        5
+       164: aload         5
+       166: checkcast     #1223               // class org/postgresql/jdbc/PgStatement
+       169: ldc_w         #446                // String
+       172: sipush        1024
+       175: invokevirtual #1350               // Method org/postgresql/jdbc/PgStatement.executeWithFlags:(Ljava/lang/String;I)Z
+       178: pop
+       179: aload         5
+       181: ifnull        223
+       184: aload         5
+       186: invokeinterface #1068,  1         // InterfaceMethod java/sql/Statement.close:()V
+       191: goto          223
+       194: astore        6
+       196: aload         5
+       198: ifnull        220
+       201: aload         5
+       203: invokeinterface #1068,  1         // InterfaceMethod java/sql/Statement.close:()V
+       208: goto          220
+       211: astore        7
+       213: aload         6
+       215: aload         7
+       217: invokevirtual #517                // Method java/lang/Throwable.addSuppressed:(Ljava/lang/Throwable;)V
+       220: aload         6
+       222: athrow
+       223: iconst_1
+       224: istore        5
+       226: iload_2
+       227: ifeq          236
+       230: aload_0
+       231: aconst_null
+       232: iload_3
+       233: invokevirtual #1342               // Method setNetworkTimeout:(Ljava/util/concurrent/Executor;I)V
+       236: iload         5
+       238: ireturn
+       239: astore        8
+       241: iload_2
+       242: ifeq          251
+       245: aload_0
+       246: aconst_null
+       247: iload_3
+       248: invokevirtual #1342               // Method setNetworkTimeout:(Ljava/util/concurrent/Executor;I)V
+       251: aload         8
+       253: athrow
+       254: astore_3
+       255: getstatic     #1351               // Field org/postgresql/util/PSQLState.IN_FAILED_SQL_TRANSACTION:Lorg/postgresql/util/PSQLState;
+       258: invokevirtual #1354               // Method org/postgresql/util/PSQLState.getState:()Ljava/lang/String;
+       261: aload_3
+       262: invokevirtual #1357               // Method java/sql/SQLException.getSQLState:()Ljava/lang/String;
+       265: invokevirtual #1036               // Method java/lang/String.equals:(Ljava/lang/Object;)Z
+       268: ifeq          273
+       271: iconst_1
+       272: ireturn
+       273: getstatic     #32                 // Field LOGGER:Ljava/util/logging/Logger;
+       276: getstatic     #36                 // Field java/util/logging/Level.FINE:Ljava/util/logging/Level;
+       279: ldc_w         #1360               // String Validating connection.
+       282: iconst_0
+       283: anewarray     #57                 // class java/lang/Object
+       286: invokestatic  #309                // Method org/postgresql/util/GT.tr:(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
+       289: aload_3
+       290: invokevirtual #1362               // Method java/util/logging/Logger.log:(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/Throwable;)V
+       293: iconst_0
+       294: ireturn
+      Exception table:

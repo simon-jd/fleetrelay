@@ -216,6 +216,18 @@ class PgUrlDifferentialTest {
             assertThat(failure).as(dsn).isNotNull();
             assertThat(failure.errorClass()).as(dsn).isEqualTo("target-session-attrs");
         }
+        // pgx accepts these TLS settings and then rejects the pool size, so the pool check's class wins over the
+        // settings Java fails closed on.
+        String poolClass = org.assertj.core.api.Assertions.catchThrowableOfType(
+                () -> PgUrl.build("postgres://db.example/fleet?pool_max_conns=0", none), PgUrl.ParseFailure.class)
+                .errorClass();
+        for (String dsn : new String[] {"postgres://db.example/fleet?sslsni=0&pool_max_conns=0",
+                "postgres://db.example/fleet?sslmode=verify-full&pool_max_conns=0"}) {
+            PgUrl.ParseFailure failure = org.assertj.core.api.Assertions.catchThrowableOfType(
+                    () -> PgUrl.build(dsn, none), PgUrl.ParseFailure.class);
+            assertThat(failure).as(dsn).isNotNull();
+            assertThat(failure.errorClass()).as(dsn).isEqualTo(poolClass).isNotIn("sslsni", "sslrootcert");
+        }
     }
 
     /** {@code AppendCertsFromPEM}: a CERTIFICATE block without headers that parses; anything else is no CA. */

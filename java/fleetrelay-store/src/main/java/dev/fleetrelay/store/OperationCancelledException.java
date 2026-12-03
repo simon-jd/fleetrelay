@@ -2,8 +2,8 @@ package dev.fleetrelay.store;
 
 /**
  * Go's {@code context.Canceled}: the Java port models a cancelled context as an interrupted calling thread. Cancel
- * means interrupting the virtual thread inside the call. A platform thread blocked in a lock wait does not see the
- * interrupt; that path is unsupported and is not given a pool or statement timeout.
+ * means interrupting the virtual thread inside the call. A platform thread blocked in a socket read or write does not
+ * see the interrupt; the store's own bounds ({@link PgBounds}) end such a call instead.
  *
  * <p>The store checks the interrupt flag before touching the database and leaves the flag set.
  */

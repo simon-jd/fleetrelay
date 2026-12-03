@@ -1,0 +1,125 @@
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-failsafe-plugin/xsd/failsafe-test-report.xsd" version="3.0.2" name="dev.fleetrelay.dispatcher.DispatcherLoginTimeoutIT" time="40.136" tests="1" errors="0" skipped="0" failures="1" flakes="0">
+  <testcase name="silentLoginsEndAtTheBoundAndLeakNothing(TestInfo)" classname="dev.fleetrelay.dispatcher.DispatcherLoginTimeoutIT" time="40.117">
+    <failure message="[while logins go into the silent address: [1 s: 1 &quot;PostgreSQL JDBC&quot; threads, 2 s: 1 &quot;PostgreSQL JDBC&quot; threads, 3 s: 1 &quot;PostgreSQL JDBC&quot; threads, 4 s: 1 &quot;PostgreSQL JDBC&quot; threads, 5 s: 1 &quot;PostgreSQL JDBC&quot; threads, 6 s: 1 &quot;PostgreSQL JDBC&quot; threads, 7 s: 1 &quot;PostgreSQL JDBC&quot; threads, 8 s: 1 &quot;PostgreSQL JDBC&quot; threads, 9 s: 1 &quot;PostgreSQL JDBC&quot; threads, 10 s: 1 &quot;PostgreSQL JDBC&quot; threads, 11 s: 2 &quot;PostgreSQL JDBC&quot; threads, 11 s: sockets to the proxy {ESTABLISHED=3}, 12 s: 2 &quot;PostgreSQL JDBC&quot; threads, 12 s: sockets to the proxy {ESTABLISHED=3}, 13 s: 2 &quot;PostgreSQL JDBC&quot; threads, 13 s: sockets to the proxy {ESTABLISHED=3}, 13 s: held socket not closed in time HeldSocket[clientPort=40610, acceptedAt=2026-12-03T06:05:56.693779418Z, closedAt=null], 14 s: 2 &quot;PostgreSQL JDBC&quot; threads, 14 s: sockets to the proxy {ESTABLISHED=3}, 15 s: 2 &quot;PostgreSQL JDBC&quot; threads, 15 s: sockets to the proxy {ESTABLISHED=3}, 16 s: 2 &quot;PostgreSQL JDBC&quot; threads, 16 s: sockets to the proxy {ESTABLISHED=3}, 17 s: 2 &quot;PostgreSQL JDBC&quot; threads, 17 s: sockets to the proxy {ESTABLISHED=3}, 18 s: 2 &quot;PostgreSQL JDBC&quot; threads, 18 s: sockets to the proxy {ESTABLISHED=3}, 19 s: 2 &quot;PostgreSQL JDBC&quot; threads, 19 s: sockets to the proxy {ESTABLISHED=3}, 20 s: 2 &quot;PostgreSQL JDBC&quot; threads, 20 s: sockets to the proxy {ESTABLISHED=3}, 21 s: 3 &quot;PostgreSQL JDBC&quot; threads, 21 s: sockets to the proxy {ESTABLISHED=4}, 22 s: 3 &quot;PostgreSQL JDBC&quot; threads, 22 s: sockets to the proxy {ESTABLISHED=4}, 23 s: 3 &quot;PostgreSQL JDBC&quot; threads, 23 s: sockets to the proxy {ESTABLISHED=4}, 23 s: held socket not closed in time HeldSocket[clientPort=59710, acceptedAt=2026-12-03T06:06:06.704784601Z, closedAt=null], 24 s: 3 &quot;PostgreSQL JDBC&quot; threads, 24 s: sockets to the proxy {ESTABLISHED=4}, 25 s: 3 &quot;PostgreSQL JDBC&quot; threads, 25 s: sockets to the proxy {ESTABLISHED=4}, 26 s: 3 &quot;PostgreSQL JDBC&quot; threads, 26 s: sockets to the proxy {ESTABLISHED=4}, 27 s: 3 &quot;PostgreSQL JDBC&quot; threads, 27 s: sockets to the proxy {ESTABLISHED=4}, 28 s: 3 &quot;PostgreSQL JDBC&quot; threads, 28 s: sockets to the proxy {ESTABLISHED=4}, 29 s: 3 &quot;PostgreSQL JDBC&quot; threads, 29 s: sockets to the proxy {ESTABLISHED=4}, 30 s: 3 &quot;PostgreSQL JDBC&quot; threads, 30 s: sockets to the proxy {ESTABLISHED=4}, 31 s: 4 &quot;PostgreSQL JDBC&quot; threads, 31 s: sockets to the proxy {ESTABLISHED=5}, 32 s: 4 &quot;PostgreSQL JDBC&quot; threads, 32 s: sockets to the proxy {ESTABLISHED=5}, 33 s: 4 &quot;PostgreSQL JDBC&quot; threads, 33 s: sockets to the proxy {ESTABLISHED=5}, 33 s: held socket not closed in time HeldSocket[clientPort=43924, acceptedAt=2026-12-03T06:06:16.726877162Z, closedAt=null], 34 s: 4 &quot;PostgreSQL JDBC&quot; threads, 34 s: sockets to the proxy {ESTABLISHED=5}, 35 s: 4 &quot;PostgreSQL JDBC&quot; threads, 35 s: sockets to the proxy {ESTABLISHED=5}]&#10;trelay.runtime.Ctx.lambda$call$0(Ctx.java:167)&#10; at java.base/java.lang.VirtualThread.run(VirtualThread.java:460)&#10;Caused by: java.sql.SQLException: fleetrelay-pg - Interrupted during connection acquisition&#10; at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:188)&#10; at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:142)&#10; at com.zaxxer.hikari.HikariDataSource.getConnection(HikariDataSource.java:99)&#10; at dev.fleetrelay.store.BoundedDataSource.getConnection(BoundedDataSource.java:27)&#10; at org.springframework.jdbc.datasource.DataSourceUtils.fetchConnection(DataSourceUtils.java:160)&#10; at org.springframework.jdbc.datasource.DataSourceUtils.doGetConnection(DataSourceUtils.java:118)&#10; at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:81)&#10; ... 17 common frames omitted&#10;Caused by: java.lang.InterruptedException&#10; at java.base/java.util.concurrent.SynchronousQueue.poll(SynchronousQueue.java:340)&#10; at com.zaxxer.hikari.util.ConcurrentBag.borrow(ConcurrentBag.java:163)&#10; at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:160)&#10; ... 23 common frames omitted&#10;{&quot;time&quot;:&quot;2026-12-02T22:06:26.693-08:00&quot;,&quot;level&quot;:&quot;WARN&quot;,&quot;msg&quot;:&quot;process outbox&quot;}&#10;dev.fleetrelay.runtime.DeadlineExceededException: context deadline exceeded&#10;Caused by: dev.fleetrelay.runtime.CanceledException: context canceled&#10;Caused by: dev.fleetrelay.store.OperationCancelledException: context canceled&#10;Caused by: org.springframework.jdbc.CannotGetJdbcConnectionException: Failed to obtain JDBC Connection&#10; at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:84)&#10; at org.springframework.jdbc.core.JdbcTemplate.execute(JdbcTemplate.java:665)&#10; at org.springframework.jdbc.core.JdbcTemplate.query(JdbcTemplate.java:732)&#10; at org.springframework.jdbc.core.JdbcTemplate.query(JdbcTemplate.java:757)&#10; at org.springframework.jdbc.core.JdbcTemplate.query(JdbcTemplate.java:825)&#10; at org.springframework.jdbc.core.simple.DefaultJdbcClient$DefaultStatementSpec$IndexedParamMappedQuerySpec.list(DefaultJdbcClient.java:390)&#10; at dev.fleetrelay.store.PostgresStore.lambda$claimOutbox$0(PostgresStore.java:894)&#10; at java.base/jdk.internal.vm.ScopedValueContainer.callWithoutScope(ScopedValueContainer.java:162)&#10; at java.base/jdk.internal.vm.ScopedValueContainer.call(ScopedValueContainer.java:147)&#10; at java.base/java.lang.ScopedValue$Carrier.call(ScopedValue.java:419)&#10; at dev.fleetrelay.store.StoreDeadline.guard(StoreDeadline.java:124)&#10; at dev.fleetrelay.store.PostgresStore.guard(PostgresStore.java:419)&#10; at dev.fleetrelay.store.PostgresStore.claimOutbox(PostgresStore.java:889)&#10; at dev.fleetrelay.dispatcher.DispatchStore$1.claimOutbox(DispatchStore.java:47)&#10; at dev.fleetrelay.dispatcher.Outbox.lambda$processOutboxPass$0(Outbox.java:55)&#10; at dev.fleetrelay.runtime.Ctx$Box.run(Ctx.java:234)&#10; at dev.fleetrelay.runtime.Ctx.lambda$call$0(Ctx.java:167)&#10; at java.base/java.lang.VirtualThread.run(VirtualThread.java:460)&#10;Caused by: java.sql.SQLException: fleetrelay-pg - Interrupted during connection acquisition&#10; at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:188)&#10; at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:142)&#10; at com.zaxxer.hikari.HikariDataSource.getConnection(HikariDataSource.java:99)&#10; at dev.fleetrelay.store.BoundedDataSource.getConnection(BoundedDataSource.java:27)&#10; at org.springframework.jdbc.datasource.DataSourceUtils.fetchConnection(DataSourceUtils.java:160)&#10; at org.springframework.jdbc.datasource.DataSourceUtils.doGetConnection(DataSourceUtils.java:118)&#10; at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:81)&#10; ... 17 common frames omitted&#10;Caused by: java.lang.InterruptedException&#10; at java.base/java.util.concurrent.SynchronousQueue.poll(SynchronousQueue.java:340)&#10; at com.zaxxer.hikari.util.ConcurrentBag.borrow(ConcurrentBag.java:163)&#10; at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:160)&#10; ... 23 common frames omitted&#10;] &#10;Expecting empty but was: [&quot;1 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;2 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;3 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;4 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;5 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;6 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;7 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;8 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;9 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;10 s: 1 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;11 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;11 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;12 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;12 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;13 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;13 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;13 s: held socket not closed in time HeldSocket[clientPort=40610, acceptedAt=2026-12-03T06:05:56.693779418Z, closedAt=null]&quot;,&#10;    &quot;14 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;14 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;15 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;15 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;16 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;16 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;17 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;17 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;18 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;18 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;19 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;19 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;20 s: 2 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;20 s: sockets to the proxy {ESTABLISHED=3}&quot;,&#10;    &quot;21 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;21 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;22 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;22 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;23 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;23 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;23 s: held socket not closed in time HeldSocket[clientPort=59710, acceptedAt=2026-12-03T06:06:06.704784601Z, closedAt=null]&quot;,&#10;    &quot;24 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;24 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;25 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;25 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;26 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;26 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;27 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;27 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;28 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;28 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;29 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;29 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;30 s: 3 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;30 s: sockets to the proxy {ESTABLISHED=4}&quot;,&#10;    &quot;31 s: 4 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;31 s: sockets to the proxy {ESTABLISHED=5}&quot;,&#10;    &quot;32 s: 4 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;32 s: sockets to the proxy {ESTABLISHED=5}&quot;,&#10;    &quot;33 s: 4 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;33 s: sockets to the proxy {ESTABLISHED=5}&quot;,&#10;    &quot;33 s: held socket not closed in time HeldSocket[clientPort=43924, acceptedAt=2026-12-03T06:06:16.726877162Z, closedAt=null]&quot;,&#10;    &quot;34 s: 4 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;34 s: sockets to the proxy {ESTABLISHED=5}&quot;,&#10;    &quot;35 s: 4 &quot;PostgreSQL JDBC&quot; threads&quot;,&#10;    &quot;35 s: sockets to the proxy {ESTABLISHED=5}&quot;]" type="java.lang.AssertionError">java.lang.AssertionError: 
+[while logins go into the silent address: [1 s: 1 "PostgreSQL JDBC" threads, 2 s: 1 "PostgreSQL JDBC" threads, 3 s: 1 "PostgreSQL JDBC" threads, 4 s: 1 "PostgreSQL JDBC" threads, 5 s: 1 "PostgreSQL JDBC" threads, 6 s: 1 "PostgreSQL JDBC" threads, 7 s: 1 "PostgreSQL JDBC" threads, 8 s: 1 "PostgreSQL JDBC" threads, 9 s: 1 "PostgreSQL JDBC" threads, 10 s: 1 "PostgreSQL JDBC" threads, 11 s: 2 "PostgreSQL JDBC" threads, 11 s: sockets to the proxy {ESTABLISHED=3}, 12 s: 2 "PostgreSQL JDBC" threads, 12 s: sockets to the proxy {ESTABLISHED=3}, 13 s: 2 "PostgreSQL JDBC" threads, 13 s: sockets to the proxy {ESTABLISHED=3}, 13 s: held socket not closed in time HeldSocket[clientPort=40610, acceptedAt=2026-12-03T06:05:56.693779418Z, closedAt=null], 14 s: 2 "PostgreSQL JDBC" threads, 14 s: sockets to the proxy {ESTABLISHED=3}, 15 s: 2 "PostgreSQL JDBC" threads, 15 s: sockets to the proxy {ESTABLISHED=3}, 16 s: 2 "PostgreSQL JDBC" threads, 16 s: sockets to the proxy {ESTABLISHED=3}, 17 s: 2 "PostgreSQL JDBC" threads, 17 s: sockets to the proxy {ESTABLISHED=3}, 18 s: 2 "PostgreSQL JDBC" threads, 18 s: sockets to the proxy {ESTABLISHED=3}, 19 s: 2 "PostgreSQL JDBC" threads, 19 s: sockets to the proxy {ESTABLISHED=3}, 20 s: 2 "PostgreSQL JDBC" threads, 20 s: sockets to the proxy {ESTABLISHED=3}, 21 s: 3 "PostgreSQL JDBC" threads, 21 s: sockets to the proxy {ESTABLISHED=4}, 22 s: 3 "PostgreSQL JDBC" threads, 22 s: sockets to the proxy {ESTABLISHED=4}, 23 s: 3 "PostgreSQL JDBC" threads, 23 s: sockets to the proxy {ESTABLISHED=4}, 23 s: held socket not closed in time HeldSocket[clientPort=59710, acceptedAt=2026-12-03T06:06:06.704784601Z, closedAt=null], 24 s: 3 "PostgreSQL JDBC" threads, 24 s: sockets to the proxy {ESTABLISHED=4}, 25 s: 3 "PostgreSQL JDBC" threads, 25 s: sockets to the proxy {ESTABLISHED=4}, 26 s: 3 "PostgreSQL JDBC" threads, 26 s: sockets to the proxy {ESTABLISHED=4}, 27 s: 3 "PostgreSQL JDBC" threads, 27 s: sockets to the proxy {ESTABLISHED=4}, 28 s: 3 "PostgreSQL JDBC" threads, 28 s: sockets to the proxy {ESTABLISHED=4}, 29 s: 3 "PostgreSQL JDBC" threads, 29 s: sockets to the proxy {ESTABLISHED=4}, 30 s: 3 "PostgreSQL JDBC" threads, 30 s: sockets to the proxy {ESTABLISHED=4}, 31 s: 4 "PostgreSQL JDBC" threads, 31 s: sockets to the proxy {ESTABLISHED=5}, 32 s: 4 "PostgreSQL JDBC" threads, 32 s: sockets to the proxy {ESTABLISHED=5}, 33 s: 4 "PostgreSQL JDBC" threads, 33 s: sockets to the proxy {ESTABLISHED=5}, 33 s: held socket not closed in time HeldSocket[clientPort=43924, acceptedAt=2026-12-03T06:06:16.726877162Z, closedAt=null], 34 s: 4 "PostgreSQL JDBC" threads, 34 s: sockets to the proxy {ESTABLISHED=5}, 35 s: 4 "PostgreSQL JDBC" threads, 35 s: sockets to the proxy {ESTABLISHED=5}]
+trelay.runtime.Ctx.lambda$call$0(Ctx.java:167)
+	at java.base/java.lang.VirtualThread.run(VirtualThread.java:460)
+Caused by: java.sql.SQLException: fleetrelay-pg - Interrupted during connection acquisition
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:188)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:142)
+	at com.zaxxer.hikari.HikariDataSource.getConnection(HikariDataSource.java:99)
+	at dev.fleetrelay.store.BoundedDataSource.getConnection(BoundedDataSource.java:27)
+	at org.springframework.jdbc.datasource.DataSourceUtils.fetchConnection(DataSourceUtils.java:160)
+	at org.springframework.jdbc.datasource.DataSourceUtils.doGetConnection(DataSourceUtils.java:118)
+	at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:81)
+	... 17 common frames omitted
+Caused by: java.lang.InterruptedException
+	at java.base/java.util.concurrent.SynchronousQueue.poll(SynchronousQueue.java:340)
+	at com.zaxxer.hikari.util.ConcurrentBag.borrow(ConcurrentBag.java:163)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:160)
+	... 23 common frames omitted
+{"time":"2026-12-02T22:06:26.693-08:00","level":"WARN","msg":"process outbox"}
+dev.fleetrelay.runtime.DeadlineExceededException: context deadline exceeded
+Caused by: dev.fleetrelay.runtime.CanceledException: context canceled
+Caused by: dev.fleetrelay.store.OperationCancelledException: context canceled
+Caused by: org.springframework.jdbc.CannotGetJdbcConnectionException: Failed to obtain JDBC Connection
+	at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:84)
+	at org.springframework.jdbc.core.JdbcTemplate.execute(JdbcTemplate.java:665)
+	at org.springframework.jdbc.core.JdbcTemplate.query(JdbcTemplate.java:732)
+	at org.springframework.jdbc.core.JdbcTemplate.query(JdbcTemplate.java:757)
+	at org.springframework.jdbc.core.JdbcTemplate.query(JdbcTemplate.java:825)
+	at org.springframework.jdbc.core.simple.DefaultJdbcClient$DefaultStatementSpec$IndexedParamMappedQuerySpec.list(DefaultJdbcClient.java:390)
+	at dev.fleetrelay.store.PostgresStore.lambda$claimOutbox$0(PostgresStore.java:894)
+	at java.base/jdk.internal.vm.ScopedValueContainer.callWithoutScope(ScopedValueContainer.java:162)
+	at java.base/jdk.internal.vm.ScopedValueContainer.call(ScopedValueContainer.java:147)
+	at java.base/java.lang.ScopedValue$Carrier.call(ScopedValue.java:419)
+	at dev.fleetrelay.store.StoreDeadline.guard(StoreDeadline.java:124)
+	at dev.fleetrelay.store.PostgresStore.guard(PostgresStore.java:419)
+	at dev.fleetrelay.store.PostgresStore.claimOutbox(PostgresStore.java:889)
+	at dev.fleetrelay.dispatcher.DispatchStore$1.claimOutbox(DispatchStore.java:47)
+	at dev.fleetrelay.dispatcher.Outbox.lambda$processOutboxPass$0(Outbox.java:55)
+	at dev.fleetrelay.runtime.Ctx$Box.run(Ctx.java:234)
+	at dev.fleetrelay.runtime.Ctx.lambda$call$0(Ctx.java:167)
+	at java.base/java.lang.VirtualThread.run(VirtualThread.java:460)
+Caused by: java.sql.SQLException: fleetrelay-pg - Interrupted during connection acquisition
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:188)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:142)
+	at com.zaxxer.hikari.HikariDataSource.getConnection(HikariDataSource.java:99)
+	at dev.fleetrelay.store.BoundedDataSource.getConnection(BoundedDataSource.java:27)
+	at org.springframework.jdbc.datasource.DataSourceUtils.fetchConnection(DataSourceUtils.java:160)
+	at org.springframework.jdbc.datasource.DataSourceUtils.doGetConnection(DataSourceUtils.java:118)
+	at org.springframework.jdbc.datasource.DataSourceUtils.getConnection(DataSourceUtils.java:81)
+	... 17 common frames omitted
+Caused by: java.lang.InterruptedException
+	at java.base/java.util.concurrent.SynchronousQueue.poll(SynchronousQueue.java:340)
+	at com.zaxxer.hikari.util.ConcurrentBag.borrow(ConcurrentBag.java:163)
+	at com.zaxxer.hikari.pool.HikariPool.getConnection(HikariPool.java:160)
+	... 23 common frames omitted
+] 
+Expecting empty but was: ["1 s: 1 "PostgreSQL JDBC" threads",
+    "2 s: 1 "PostgreSQL JDBC" threads",
+    "3 s: 1 "PostgreSQL JDBC" threads",
+    "4 s: 1 "PostgreSQL JDBC" threads",
+    "5 s: 1 "PostgreSQL JDBC" threads",
+    "6 s: 1 "PostgreSQL JDBC" threads",
+    "7 s: 1 "PostgreSQL JDBC" threads",
+    "8 s: 1 "PostgreSQL JDBC" threads",
+    "9 s: 1 "PostgreSQL JDBC" threads",
+    "10 s: 1 "PostgreSQL JDBC" threads",
+    "11 s: 2 "PostgreSQL JDBC" threads",
+    "11 s: sockets to the proxy {ESTABLISHED=3}",
+    "12 s: 2 "PostgreSQL JDBC" threads",
+    "12 s: sockets to the proxy {ESTABLISHED=3}",
+    "13 s: 2 "PostgreSQL JDBC" threads",
+    "13 s: sockets to the proxy {ESTABLISHED=3}",
+    "13 s: held socket not closed in time HeldSocket[clientPort=40610, acceptedAt=2026-12-03T06:05:56.693779418Z, closedAt=null]",
+    "14 s: 2 "PostgreSQL JDBC" threads",
+    "14 s: sockets to the proxy {ESTABLISHED=3}",
+    "15 s: 2 "PostgreSQL JDBC" threads",
+    "15 s: sockets to the proxy {ESTABLISHED=3}",
+    "16 s: 2 "PostgreSQL JDBC" threads",
+    "16 s: sockets to the proxy {ESTABLISHED=3}",
+    "17 s: 2 "PostgreSQL JDBC" threads",
+    "17 s: sockets to the proxy {ESTABLISHED=3}",
+    "18 s: 2 "PostgreSQL JDBC" threads",
+    "18 s: sockets to the proxy {ESTABLISHED=3}",
+    "19 s: 2 "PostgreSQL JDBC" threads",
+    "19 s: sockets to the proxy {ESTABLISHED=3}",
+    "20 s: 2 "PostgreSQL JDBC" threads",
+    "20 s: sockets to the proxy {ESTABLISHED=3}",
+    "21 s: 3 "PostgreSQL JDBC" threads",
+    "21 s: sockets to the proxy {ESTABLISHED=4}",
+    "22 s: 3 "PostgreSQL JDBC" threads",
+    "22 s: sockets to the proxy {ESTABLISHED=4}",
+    "23 s: 3 "PostgreSQL JDBC" threads",
+    "23 s: sockets to the proxy {ESTABLISHED=4}",
+    "23 s: held socket not closed in time HeldSocket[clientPort=59710, acceptedAt=2026-12-03T06:06:06.704784601Z, closedAt=null]",
+    "24 s: 3 "PostgreSQL JDBC" threads",
+    "24 s: sockets to the proxy {ESTABLISHED=4}",
+    "25 s: 3 "PostgreSQL JDBC" threads",
+    "25 s: sockets to the proxy {ESTABLISHED=4}",
+    "26 s: 3 "PostgreSQL JDBC" threads",
+    "26 s: sockets to the proxy {ESTABLISHED=4}",
+    "27 s: 3 "PostgreSQL JDBC" threads",
+    "27 s: sockets to the proxy {ESTABLISHED=4}",
+    "28 s: 3 "PostgreSQL JDBC" threads",
+    "28 s: sockets to the proxy {ESTABLISHED=4}",
+    "29 s: 3 "PostgreSQL JDBC" threads",
+    "29 s: sockets to the proxy {ESTABLISHED=4}",
+    "30 s: 3 "PostgreSQL JDBC" threads",
+    "30 s: sockets to the proxy {ESTABLISHED=4}",
+    "31 s: 4 "PostgreSQL JDBC" threads",
+    "31 s: sockets to the proxy {ESTABLISHED=5}",
+    "32 s: 4 "PostgreSQL JDBC" threads",
+    "32 s: sockets to the proxy {ESTABLISHED=5}",
+    "33 s: 4 "PostgreSQL JDBC" threads",
+    "33 s: sockets to the proxy {ESTABLISHED=5}",
+    "33 s: held socket not closed in time HeldSocket[clientPort=43924, acceptedAt=2026-12-03T06:06:16.726877162Z, closedAt=null]",
+    "34 s: 4 "PostgreSQL JDBC" threads",
+    "34 s: sockets to the proxy {ESTABLISHED=5}",
+    "35 s: 4 "PostgreSQL JDBC" threads",
+    "35 s: sockets to the proxy {ESTABLISHED=5}"]
+	at dev.fleetrelay.dispatcher.DispatcherLoginTimeoutIT.silentLoginsEndAtTheBoundAndLeakNothing(DispatcherLoginTimeoutIT.java:113)
+</failure>
+    </testcase>
+</testsuite>

@@ -1,0 +1,19 @@
+--- a/java/control-api/src/main/java/dev/fleetrelay/controlapi/ControlApiMain.java
++++ b/java/control-api/src/main/java/dev/fleetrelay/controlapi/ControlApiMain.java
+@@ -7,6 +7,7 @@
+ import dev.fleetrelay.store.PgBounds;
+ import dev.fleetrelay.store.PostgresStore;
+ import java.nio.charset.StandardCharsets;
++import java.time.Duration;
+ import java.util.Locale;
+ import java.util.Map;
+ 
+@@ -78,7 +79,7 @@
+      * handler; {@link ControlRouter#STORE_BOUND_PROPERTY} sets only that one.
+      */
+     static PgBounds storeBounds() {
+-        return PgBounds.fromSystemProperties();
++        return PgBounds.fromSystemProperties().withCall(Duration.ZERO).withRead(Duration.ZERO);
+     }
+ 
+     /** {@code env(key, fallback)} on the raw environment bytes: unset or empty is the fallback. */

@@ -1,0 +1,10 @@
+# 2026-12-02T15:38:07Z image postgres:17.6-alpine sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
+# tcp_wmem 4096 16384 4194304; tcp_rmem 4096 131072 33554432
+# java 25.0.5.1, pgjdbc 42.7.14, cap 12000 ms
+insert 1 MiB | socketTimeout=3 | ended after 3036 ms: SQLState 08006, root java.net.SocketTimeoutException [Read timed out]; isClosed=true
+insert 32 MiB | socketTimeout=3 | STILL BLOCKED at 12000 ms; isClosed=false
+insert 32 MiB | socketTimeout=3 + watchdog abort at 3000 ms | ended after 3002 ms: SQLState 08006, root java.net.SocketException [Socket closed]; isClosed=true
+select 1 | no socketTimeout + watchdog abort at 3000 ms | ended after 3001 ms: SQLState 08006, root java.net.SocketException [Socket closed]; isClosed=true
+watchdog schedule+cancel | 1 thread(s), 2000000 pairs | 278 ns per pair (wall), queue after: 0
+watchdog schedule+cancel | 8 thread(s), 2000000 pairs | 105 ns per pair (wall), queue after: 0
+# 2026-12-02T15:38:32Z done

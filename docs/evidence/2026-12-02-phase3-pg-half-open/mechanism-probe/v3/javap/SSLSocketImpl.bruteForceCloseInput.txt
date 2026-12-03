@@ -1,0 +1,64 @@
+  private void bruteForceCloseInput(boolean) throws java.io.IOException;
+    Code:
+         0: iload_1
+         1: ifeq          41
+         4: aload_0
+         5: invokevirtual #411                // Method shutdown:()V
+         8: aload_0
+         9: invokevirtual #313                // Method isInputShutdown:()Z
+        12: ifne          38
+        15: aload_0
+        16: iconst_0
+        17: invokevirtual #414                // Method shutdownInput:(Z)V
+        20: goto          38
+        23: astore_2
+        24: aload_0
+        25: invokevirtual #313                // Method isInputShutdown:()Z
+        28: ifne          36
+        31: aload_0
+        32: iconst_0
+        33: invokevirtual #414                // Method shutdownInput:(Z)V
+        36: aload_2
+        37: athrow
+        38: goto          124
+        41: aload_0
+        42: getfield      #55                 // Field conContext:Lsun/security/ssl/TransportContext;
+        45: invokevirtual #231                // Method sun/security/ssl/TransportContext.isInboundClosed:()Z
+        48: ifne          99
+        51: aload_0
+        52: getfield      #55                 // Field conContext:Lsun/security/ssl/TransportContext;
+        55: getfield      #417                // Field sun/security/ssl/TransportContext.inputRecord:Lsun/security/ssl/InputRecord;
+        58: astore_2
+        59: aload_0
+        60: getfield      #12                 // Field appInput:Lsun/security/ssl/SSLSocketImpl$AppInputStream;
+        63: invokevirtual #421                // Method sun/security/ssl/SSLSocketImpl$AppInputStream.deplete:()V
+        66: aload_2
+        67: ifnull        99
+        70: aload_2
+        71: invokevirtual #424                // Method sun/security/ssl/InputRecord.close:()V
+        74: goto          99
+        77: astore_3
+        78: aload_2
+        79: ifnull        97
+        82: aload_2
+        83: invokevirtual #424                // Method sun/security/ssl/InputRecord.close:()V
+        86: goto          97
+        89: astore        4
+        91: aload_3
+        92: aload         4
+        94: invokevirtual #429                // Method java/lang/Throwable.addSuppressed:(Ljava/lang/Throwable;)V
+        97: aload_3
+        98: athrow
+        99: aload_0
+       100: getfield      #104                // Field autoClose:Z
+       103: ifne          113
+       106: aload_0
+       107: invokevirtual #114                // Method isLayered:()Z
+       110: ifne          124
+       113: aload_0
+       114: invokespecial #433                // Method sun/security/ssl/BaseSSLSocketImpl.isInputShutdown:()Z
+       117: ifne          124
+       120: aload_0
+       121: invokespecial #434                // Method sun/security/ssl/BaseSSLSocketImpl.shutdownInput:()V
+       124: return
+      Exception table:

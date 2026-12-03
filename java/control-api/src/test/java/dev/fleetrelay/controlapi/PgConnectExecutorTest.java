@@ -2,41 +2,58 @@ package dev.fleetrelay.controlapi;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.fleetrelay.store.PgBounds;
+import dev.fleetrelay.store.PostgresStore;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Properties;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.postgresql.Driver;
-import org.postgresql.util.PSQLException;
 
 /**
- * AM17 c: a timed-out pgjdbc login releases its thread and its socket. A local listener accepts connections and never
- * answers (a held-silent PostgreSQL). The connectExecutor comes from the shipped driverconfig.properties; only
- * loginTimeout is lowered here.
+ * AM17 after FU-4: control-api's PostgreSQL logins are bounded by the store ({@code loginTimeout} and the store's
+ * virtual-thread {@code dev.fleetrelay.store.PgConnectExecutor}); control-api ships no
+ * {@code org/postgresql/driverconfig.properties} and no executor of its own. The executor's own assertions
+ * (24 timed-out logins, no thread or socket left) are {@code StoreLoginBoundTest} in the store; the same
+ * assertions run through
+ * control-api's wiring ({@link ControlApiMain#storeBounds()}) and {@link PostgresStore#open(String, PgBounds)}, with
+ * only the login bound lowered.
  */
 class PgConnectExecutorTest {
 
     static final String PLATFORM_CONNECT_THREAD = "PostgreSQL JDBC driver connection thread";
 
+    @AfterEach
+    void clear() {
+        System.clearProperty(ControlRouter.STORE_BOUND_PROPERTY);
+    }
+
     @Test
-    void shippedDriverDefaults() throws IOException {
-        Properties shipped = new Properties();
-        try (InputStream in = PgConnectExecutorTest.class.getClassLoader()
-                .getResourceAsStream("org/postgresql/driverconfig.properties")) {
-            assertThat(in).isNotNull();
-            shipped.load(in);
+    void noDriverDefaultsAreShipped() {
+        assertThat(PgConnectExecutorTest.class.getClassLoader().getResource("org/postgresql/driverconfig.properties"))
+                .as("driverconfig.properties on control-api's class path").isNull();
+    }
+
+    @Test
+    void controlApiLoginsUseTheStoreBoundAndExecutor() {
+        for (String property : new String[] {null, "3000", "0"}) {
+            if (property == null) {
+                System.clearProperty(ControlRouter.STORE_BOUND_PROPERTY);
+            } else {
+                System.setProperty(ControlRouter.STORE_BOUND_PROPERTY, property);
+            }
+            PgBounds bounds = ControlApiMain.storeBounds();
+            assertThat(bounds.login()).as(String.valueOf(property)).isEqualTo(Duration.ofSeconds(10));
+            assertThat(bounds.virtualConnect()).as(String.valueOf(property)).isTrue();
+            assertThat(bounds.call()).as(String.valueOf(property)).isEqualTo(Duration.ofSeconds(35));
         }
-        assertThat(shipped.getProperty("loginTimeout")).isEqualTo("10");
-        assertThat(shipped.getProperty("connectExecutor")).isEqualTo(PgConnectExecutor.class.getName());
     }
 
     @Test
@@ -65,13 +82,8 @@ class PgConnectExecutorTest {
                     }
                 }
             });
-            Properties props = new Properties();
-            props.setProperty("user", "fleetrelay");
-            props.setProperty("password", "x");
-            props.setProperty("sslmode", "disable");
-            props.setProperty("loginTimeout", "1");
-            String url = "jdbc:postgresql://127.0.0.1:" + silent.getLocalPort() + "/fleetrelay";
-            Driver driver = new Driver();
+            PgBounds bounds = ControlApiMain.storeBounds().withLogin(Duration.ofSeconds(1));
+            String url = "postgres://fleetrelay:x@127.0.0.1:" + silent.getLocalPort() + "/fleetrelay?sslmode=disable";
             List<Throwable> results = new CopyOnWriteArrayList<>();
             List<Long> millis = new CopyOnWriteArrayList<>();
             List<Thread> attempts = new ArrayList<>();
@@ -79,9 +91,9 @@ class PgConnectExecutorTest {
                 attempts.add(Thread.ofVirtual().start(() -> {
                     long t0 = System.nanoTime();
                     try {
-                        driver.connect(url, props).close();
-                        results.add(new AssertionError("connected to a silent listener"));
-                    } catch (SQLException e) {
+                        PostgresStore.open(url, bounds).close();
+                        results.add(new AssertionError("opened a store on a silent listener"));
+                    } catch (RuntimeException e) {
                         results.add(e);
                     }
                     millis.add(Duration.ofNanos(System.nanoTime() - t0).toMillis());
@@ -90,18 +102,25 @@ class PgConnectExecutorTest {
             for (Thread t : attempts) {
                 t.join(10_000);
             }
-            assertThat(results).hasSize(24).allSatisfy(e -> assertThat(e).isInstanceOf(PSQLException.class)
-                    .hasMessageContaining("Connection attempt timed out"));
+            assertThat(results).hasSize(24).allSatisfy(e -> assertThat(rootMessage(e))
+                    .contains("Connection attempt timed out"));
             assertThat(millis).allSatisfy(ms -> assertThat(ms).isLessThan(3000L));
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (System.nanoTime() < deadline && !(released(clientEof) && PgConnectExecutor.RUNNING.get() == 0)) {
+            while (System.nanoTime() < deadline && !released(clientEof)) {
                 Thread.sleep(50);
             }
             assertThat(clientEof).as("accepted sockets").hasSizeGreaterThanOrEqualTo(20);
             assertThat(clientEof).as("every accepted socket saw the client close").allMatch(AtomicBoolean::get);
             assertThat(platformConnectThreads()).as("platform connect threads").isEmpty();
-            assertThat(PgConnectExecutor.RUNNING.get()).as("running attempts").isZero();
         }
+    }
+
+    private static String rootMessage(Throwable e) {
+        StringBuilder all = new StringBuilder();
+        for (Throwable c = e; c != null; c = c.getCause()) {
+            all.append(c.getMessage()).append(" | ");
+        }
+        return all.toString();
     }
 
     private static boolean released(List<AtomicBoolean> eofs) {

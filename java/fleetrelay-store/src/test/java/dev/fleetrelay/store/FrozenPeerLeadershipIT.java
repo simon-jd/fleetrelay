@@ -140,6 +140,41 @@ class FrozenPeerLeadershipIT {
         direct.close();
     }
 
+    /**
+     * The harness's bounded joins: with the leader's read bound off a frozen check never returns, and the harness
+     * fails within its 10 s check join instead of hanging the build.
+     */
+    @Test
+    void shutdownHarnessFailsInsteadOfHanging() throws Exception {
+        pg = PostgresTestSupport.create();
+        proxy = FrozenProxy.inFrontOf(pg.dsn);
+        leader = DispatcherLeadership.tryAcquire(PgUrl.parse(proxy.retarget(pg.dsn)),
+                PgBounds.DEFAULT.withLeaderRead(Duration.ZERO)).orElseThrow();
+        proxy.freeze();
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        Thread harness = new Thread(() -> {
+            try {
+                LeadershipShutdownHarness.onFailedCheck(leader, () -> {});
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+        harness.setDaemon(true);
+        long t0 = System.nanoTime();
+        harness.start();
+        assertThat(harness.join(Duration.ofSeconds(12))).as("harness returned within 12 s").isTrue();
+        assertThat(Duration.ofNanos(System.nanoTime() - t0)).isGreaterThanOrEqualTo(
+                LeadershipShutdownHarness.CHECK_JOIN);
+        assertThat(error.get()).isInstanceOf(AssertionError.class)
+                .hasMessageContaining("leadership check did not return");
+        leader.close();
+        leader = null;
+        proxy.close();
+        proxy = null;
+        DispatcherLeadership direct = awaitLeader(pg.dsn);
+        direct.close();
+    }
+
     private static void returnsWithin(Duration bound, Runnable action) throws InterruptedException {
         AtomicReference<Throwable> error = new AtomicReference<>();
         Thread thread = new Thread(() -> {

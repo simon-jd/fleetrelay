@@ -1,16 +1,16 @@
-package dev.fleetrelay.controlapi;
+package dev.fleetrelay.store;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * pgjdbc's {@code connectExecutor} (AM17 b), named in control-api's {@code org/postgresql/driverconfig.properties}:
- * each connection attempt that runs under {@code loginTimeout} gets a new virtual thread. On timeout pgjdbc calls
- * {@code cancel(true)}; interrupting a virtual thread blocked in a socket read closes that socket, so an abandoned
- * login leaves neither a thread nor a socket behind. pgjdbc's default executor uses platform threads ("PostgreSQL
- * JDBC driver connection thread"), whose socket reads an interrupt does not end. pgjdbc instantiates this class by
- * name through its public no-argument constructor.
+ * pgjdbc's {@code connectExecutor} for every connection the store opens ({@link PgBounds#poolProperties},
+ * {@link PgBounds#leaderProperties}): each connection attempt that runs under {@code loginTimeout} gets a new virtual
+ * thread. On timeout pgjdbc calls {@code cancel(true)}; interrupting a virtual thread blocked in a socket read closes
+ * that socket, so an abandoned login leaves neither a thread nor a socket behind. pgjdbc's default executor uses
+ * platform threads ("PostgreSQL JDBC driver connection thread"), whose socket reads an interrupt does not end.
+ * pgjdbc instantiates this class by name through its public no-argument constructor.
  */
 public final class PgConnectExecutor implements Executor {
 

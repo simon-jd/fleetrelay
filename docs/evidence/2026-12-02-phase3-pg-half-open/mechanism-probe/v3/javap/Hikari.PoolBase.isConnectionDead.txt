@@ -1,0 +1,138 @@
+  boolean isConnectionDead(java.sql.Connection);
+    Code:
+         0: aload_0
+         1: aload_1
+         2: aload_0
+         3: getfield      #34                 // Field validationTimeout:J
+         6: invokevirtual #50                 // Method setNetworkTimeout:(Ljava/sql/Connection;J)V
+         9: ldc2_w        #57                 // long 1000l
+        12: aload_0
+        13: getfield      #34                 // Field validationTimeout:J
+        16: invokestatic  #59                 // Method java/lang/Math.max:(JJ)J
+        19: l2i
+        20: sipush        1000
+        23: idiv
+        24: istore_2
+        25: aload_0
+        26: getfield      #26                 // Field isUseJdbc4Validation:Z
+        29: ifeq          80
+        32: aload_1
+        33: iload_2
+        34: invokeinterface #60,  2           // InterfaceMethod java/sql/Connection.isValid:(I)Z
+        39: ifne          46
+        42: iconst_1
+        43: goto          47
+        46: iconst_0
+        47: istore_3
+        48: aload_0
+        49: aload_1
+        50: aload_0
+        51: getfield      #7                  // Field networkTimeout:I
+        54: i2l
+        55: invokevirtual #50                 // Method setNetworkTimeout:(Ljava/sql/Connection;J)V
+        58: aload_0
+        59: getfield      #28                 // Field isIsolateInternalQueries:Z
+        62: ifeq          78
+        65: aload_0
+        66: getfield      #15                 // Field isAutoCommit:Z
+        69: ifne          78
+        72: aload_1
+        73: invokeinterface #61,  1           // InterfaceMethod java/sql/Connection.rollback:()V
+        78: iload_3
+        79: ireturn
+        80: aload_1
+        81: invokeinterface #62,  1           // InterfaceMethod java/sql/Connection.createStatement:()Ljava/sql/Statement;
+        86: astore_3
+        87: aload_0
+        88: getfield      #24                 // Field isNetworkTimeoutSupported:I
+        91: iconst_1
+        92: if_icmpeq     101
+        95: aload_0
+        96: aload_3
+        97: iload_2
+        98: invokevirtual #63                 // Method setQueryTimeout:(Ljava/sql/Statement;I)V
+       101: aload_3
+       102: aload_0
+       103: getfield      #6                  // Field config:Lcom/zaxxer/hikari/HikariConfig;
+       106: invokevirtual #25                 // Method com/zaxxer/hikari/HikariConfig.getConnectionTestQuery:()Ljava/lang/String;
+       109: invokeinterface #64,  2           // InterfaceMethod java/sql/Statement.execute:(Ljava/lang/String;)Z
+       114: pop
+       115: aload_3
+       116: ifnull        155
+       119: aload_3
+       120: invokeinterface #65,  1           // InterfaceMethod java/sql/Statement.close:()V
+       125: goto          155
+       128: astore        4
+       130: aload_3
+       131: ifnull        152
+       134: aload_3
+       135: invokeinterface #65,  1           // InterfaceMethod java/sql/Statement.close:()V
+       140: goto          152
+       143: astore        5
+       145: aload         4
+       147: aload         5
+       149: invokevirtual #53                 // Method java/lang/Throwable.addSuppressed:(Ljava/lang/Throwable;)V
+       152: aload         4
+       154: athrow
+       155: aload_0
+       156: aload_1
+       157: aload_0
+       158: getfield      #7                  // Field networkTimeout:I
+       161: i2l
+       162: invokevirtual #50                 // Method setNetworkTimeout:(Ljava/sql/Connection;J)V
+       165: aload_0
+       166: getfield      #28                 // Field isIsolateInternalQueries:Z
+       169: ifeq          223
+       172: aload_0
+       173: getfield      #15                 // Field isAutoCommit:Z
+       176: ifne          223
+       179: aload_1
+       180: invokeinterface #61,  1           // InterfaceMethod java/sql/Connection.rollback:()V
+       185: goto          223
+       188: astore        6
+       190: aload_0
+       191: aload_1
+       192: aload_0
+       193: getfield      #7                  // Field networkTimeout:I
+       196: i2l
+       197: invokevirtual #50                 // Method setNetworkTimeout:(Ljava/sql/Connection;J)V
+       200: aload_0
+       201: getfield      #28                 // Field isIsolateInternalQueries:Z
+       204: ifeq          220
+       207: aload_0
+       208: getfield      #15                 // Field isAutoCommit:Z
+       211: ifne          220
+       214: aload_1
+       215: invokeinterface #61,  1           // InterfaceMethod java/sql/Connection.rollback:()V
+       220: aload         6
+       222: athrow
+       223: iconst_0
+       224: ireturn
+       225: astore_2
+       226: aload_0
+       227: getfield      #37                 // Field lastConnectionFailure:Ljava/util/concurrent/atomic/AtomicReference;
+       230: aload_2
+       231: invokevirtual #66                 // Method java/util/concurrent/atomic/AtomicReference.set:(Ljava/lang/Object;)V
+       234: aload_0
+       235: getfield      #5                  // Field logger:Lorg/slf4j/Logger;
+       238: ldc           #67                 // String {} - Failed to validate connection {} ({}). Possibly consider using a shorter maxLifetime value.
+       240: iconst_3
+       241: anewarray     #43                 // class java/lang/Object
+       244: dup
+       245: iconst_0
+       246: aload_0
+       247: getfield      #30                 // Field poolName:Ljava/lang/String;
+       250: aastore
+       251: dup
+       252: iconst_1
+       253: aload_1
+       254: aastore
+       255: dup
+       256: iconst_2
+       257: aload_2
+       258: invokevirtual #68                 // Method java/lang/Exception.getMessage:()Ljava/lang/String;
+       261: aastore
+       262: invokeinterface #69,  3           // InterfaceMethod org/slf4j/Logger.warn:(Ljava/lang/String;[Ljava/lang/Object;)V
+       267: iconst_1
+       268: ireturn
+      Exception table:
