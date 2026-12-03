@@ -169,26 +169,43 @@ def run_go_test(root, bin_dir, dsn, redis_addr, log_path, timeout_s=240):
     command = ["go", "test", "-count=1", "-v", "-run", "^TestRealServicesDeliverCommandToSimulator$", "./tests/integration"]
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w") as log:
-        proc = subprocess.Popen(
-            command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-        )
-        try:
-            try:
-                proc.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                harness.kill_group(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=20)
-        finally:
-            # Also on SystemExit from harness.terminate_on_signals: the go test, its test binary and the services
-            # it spawned share this process group, which outlives this script otherwise.
-            harness.kill_group(proc.pid, signal.SIGTERM)
-            harness.kill_group(proc.pid, signal.SIGKILL)
+        def stop(group):
+            # Also on SystemExit from harness.terminate_on_signals: the go test, its test binary and the
+            # services it spawned share this process group, which outlives this script otherwise.
+            # TERM then KILL, with no grace between them, as before.
+            group.signal(signal.SIGTERM)
+            group.signal(signal.SIGKILL)
             if proc.returncode is None:
                 try:
                     proc.wait(timeout=20)
                 except subprocess.TimeoutExpired:
                     pass
-        code = proc.returncode if proc.returncode is not None else 1
+
+        group = None
+        proc = subprocess.Popen(
+            command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        try:
+            # The pidfd has to be open before wait(). The finally block signals the group after a
+            # normal reap, and the leader's number must not be reusable for that signal.
+            with harness.child_group(proc.pid) as group:
+                try:
+                    try:
+                        proc.wait(timeout=timeout_s)
+                    except subprocess.TimeoutExpired:
+                        group.signal(signal.SIGKILL)
+                        proc.wait(timeout=20)
+                finally:
+                    # The pidfd stays open until this block returns; child_group closes it afterwards.
+                    stop(group)
+                code = proc.returncode if proc.returncode is not None else 1
+        except BaseException:
+            if group is None:
+                # A signal landed while the pin was being opened. Nothing has waited on the child yet,
+                # so a new pin still names its group.
+                with harness.child_group(proc.pid) as group:
+                    stop(group)
+            raise
     return code
 
 

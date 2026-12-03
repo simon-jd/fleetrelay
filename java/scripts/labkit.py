@@ -591,30 +591,48 @@ def run_logged(command, log_path, cwd, env=None, timeout=None, input_bytes=None,
     with open(log_path, "ab") as log:
         log.write(("$ " + " ".join(str(c) for c in command) + "\n").encode())
         log.flush()
+        group = None
         proc = subprocess.Popen([str(c) for c in command], cwd=str(cwd), env=env, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
                                 start_new_session=True)
         try:
-            if input_bytes is not None:
-                proc.stdin.write(input_bytes)
-                proc.stdin.close()
-            return wait_for_result(proc, proc.wait, timeout, attempt)
-        except subprocess.TimeoutExpired:
-            stop_group(proc)
-            log.write(f"\n[timed out after {timeout} s]\n".encode())
-            return 124
+            # Open the pidfd before any wait. After a reap the leader's number can be reused, and a
+            # numeric group signal would no longer name the group this child led.
+            with harness.child_group(proc.pid) as group:
+                try:
+                    if input_bytes is not None:
+                        proc.stdin.write(input_bytes)
+                        proc.stdin.close()
+                    return wait_for_result(proc, proc.wait, timeout, attempt)
+                except subprocess.TimeoutExpired:
+                    stop_group(proc, group)
+                    log.write(f"\n[timed out after {timeout} s]\n".encode())
+                    return 124
+                except BaseException:
+                    stop_group(proc, group)
+                    raise
         except BaseException:
-            stop_group(proc)
+            if group is None:
+                # A signal landed while the pin was being opened. Nothing has waited on the child yet,
+                # so a new pin still names its group; stop the group the same way.
+                with harness.child_group(proc.pid) as group:
+                    stop_group(proc, group)
             raise
 
 
-def stop_group(proc, grace=10.0):
-    harness.kill_group(proc.pid, signal.SIGTERM)
+def stop_group(proc, group, grace=10.0):
+    """TERM, then up to grace seconds, then KILL, then up to 10 seconds, for a group that still has members.
+
+    group is the pidfd pin opened before this child could be reaped. A group that is already
+    empty is not signalled by number. Waiting is on the leader, as before: a leader that is
+    already reaped returns at once, and a leader that ignores TERM holds the grace timeout.
+    """
+    group.signal(signal.SIGTERM)
     try:
         proc.wait(timeout=grace)
     except subprocess.TimeoutExpired:
         pass
-    harness.kill_group(proc.pid, signal.SIGKILL)
+    group.signal(signal.SIGKILL)
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:

@@ -221,6 +221,109 @@ _PIDFD_SIGNAL_PROCESS_GROUP = 1 << 2
 _READ_CURRENT_START = object()
 
 
+class _ChildGroup:
+    """The process group a child led, pinned by a pidfd opened before it can be reaped."""
+
+    def __init__(self, pid, sid, fd, start):
+        self.pid = pid
+        self.sid = sid
+        self.start = start
+        self._fd = fd
+
+    def close(self):
+        fd = self._fd
+        self._fd = None
+        if fd is not None:
+            os.close(fd)
+
+    def signal(self, sig):
+        signal_child_group(self._fd, self.pid, self.sid, sig, self.start)
+
+
+@contextlib.contextmanager
+def child_group(pid):
+    """Pin pid's process group before a wait can reap it, and close the pidfd on every path.
+
+    A child started with start_new_session leads the group, so the group's id is pid.
+    The pidfd keeps naming the original group (its struct pid) after the leader is
+    reaped; it does not reserve the number. The leader's start time is read here, while
+    the child is not yet reaped, so the numeric fallback can tell the leader from a reuser.
+    """
+    pid = int(pid)
+    fd = None
+    group = None
+    try:
+        try:
+            fd = os.pidfd_open(pid)
+        except OSError:
+            fd = None
+        # Popen returns only after setsid and exec, so a live child's session is already its own.
+        # A child that is gone keeps pid, which is the session start_new_session gives it.
+        try:
+            sid = os.getsid(pid)
+        except OSError:
+            sid = pid
+        group = _ChildGroup(pid, sid, fd, _start_ticks(pid))
+        fd = None
+        yield group
+    finally:
+        if group is not None:
+            group.close()
+        elif fd is not None:
+            os.close(fd)
+
+
+def signal_child_group(fd, pgid, sid, sig, leader_start):
+    """Signal the group the child led.
+
+    PIDFD_SIGNAL_PROCESS_GROUP addresses the original group, including after the
+    leader is reaped, and never a group that later reused the number. A kernel
+    that rejects the flag (EINVAL), or a child whose pidfd could not be opened,
+    may use the number only when no other process holds it as its pid and a live
+    member of that group still has the child's session. Any other error is
+    ignored, as kill_group ignores it, and is not reported as a failure.
+    """
+    if fd is not None:
+        try:
+            signal.pidfd_send_signal(fd, sig, None, _PIDFD_SIGNAL_PROCESS_GROUP)
+            return
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:
+                return
+    if _number_not_reused(pgid, leader_start) and _live_session_member(pgid, sid):
+        kill_group(pgid, sig)
+
+
+def _number_not_reused(pgid, leader_start):
+    """No process other than the leader holds pgid as its pid.
+
+    A pid number is not handed out again while any process still uses it as a
+    process group or session id. So a task at /proc/<pgid> that is not the leader
+    (a different start time) means the original group is already empty and the
+    number names someone else's group. An unreadable leader start time is treated
+    the same way. With no task at that number the /proc scan is the only check.
+    """
+    current = _start_ticks(pgid)
+    if current is None:
+        return True
+    return leader_start is not None and current == leader_start
+
+
+def _live_session_member(pgid, sid):
+    """A live member of pgid whose session is the child's, found by a /proc scan of numbers.
+
+    Unlike stop_pid's witnesses, the member is not pinned by a pidfd beforehand."""
+    for member in _group_members(pgid):
+        if not _running(member):
+            continue
+        try:
+            if os.getsid(member) == sid:
+                return True
+        except ProcessLookupError:
+            continue
+    return False
+
+
 def stop_pid(pid, grace=10.0, *, expected_start=_READ_CURRENT_START, child=None):
     """Stop the launch's group and known descendants using identity-checked process handles."""
     pid = int(pid)
