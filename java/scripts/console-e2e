@@ -20,7 +20,9 @@ Checks through the console's nginx at 127.0.0.1:13000: GET / is 200 and serves t
 every script and stylesheet it references is 200; GET /healthz is 200; within 60 s GET /api/v1/devices with the
 compose viewer token lists vacuum-floor-1, vacuum-floor-2 and vacuum-floor-3 as ONLINE. Then two WebSocket probes,
 each of which must exit 0 and print ws_terminal_status=SUCCEEDED: the Go probe build/go-bin/wsprobe (it dials
-ws://127.0.0.1:13000/ws) and the Java probe launcher with WSPROBE_URL=ws://127.0.0.1:13000/ws.
+ws://127.0.0.1:13000/ws) and the Java probe launcher with WSPROBE_URL=ws://127.0.0.1:13000/ws. A probe that exits
+non-zero, or whose stdout lacks that line, fails the attempt at once at step probe-<name>; the failure record names
+probe-<name>.log.
 
 Host lock, attempt record, cleanup (`down -v --remove-orphans` on every exit path), the residual check and the image
 provenance check (every application container and the console) are lab-run's. Exit 0 pass, 1 fail, 2 setup error.
@@ -142,19 +144,51 @@ def probe_result(log_text, exit_code):
     return {"exit_code": exit_code, "stdout": stdout}
 
 
+def probe_failure(name, code, succeeded):
+    if code == 0 and succeeded:
+        return None
+    message = f"{name} probe exit {code}"
+    return message if succeeded else message + " without ws_terminal_status=SUCCEEDED"
+
+
+def http_problems(checks):
+    return [f"{name}: {result.get('detail')}" for name, result in checks.items() if not result.get("ok")]
+
+
 def evaluate(checks, probes, provenance_problems):
     """Pure pass/fail over the recorded checks and probe results."""
-    problems = [f"{name}: {result.get('detail')}" for name, result in checks.items() if not result.get("ok")]
+    problems = http_problems(checks)
     for name in ("go", "java"):
         probe = probes.get(name)
         if probe is None:
             problems.append(f"{name} probe did not run")
             continue
-        if probe.get("exit_code") != 0 or "ws_terminal_status=SUCCEEDED" not in (probe.get("stdout") or ""):
-            problems.append(f"{name} probe exit {probe.get('exit_code')} without ws_terminal_status=SUCCEEDED")
+        message = probe_failure(name, probe.get("exit_code"), "ws_terminal_status=SUCCEEDED" in (probe.get("stdout") or ""))
+        if message:
+            problems.append(message)
     for p in provenance_problems or []:
         problems.append("provenance: " + json.dumps(p, sort_keys=True))
     return problems
+
+
+def build_web_image(attempt, root, out):
+    log = out / "image-build" / "web.log"
+    iidfile = log.with_suffix(".iid")
+    with attempt.stage("build web", log):
+        if iidfile.exists():
+            raise labkit.SetupError("web image id file already exists")
+        command = ["docker", "build", "--progress=plain", "--iidfile", str(iidfile),
+                   "-f", str(root / "web/Dockerfile"), "-t", WEB_IMAGE, str(root / "web")]
+        code = labkit.run_logged(command, log, root, timeout=3600)
+        entry = {"image": WEB_IMAGE, "command": [labkit.rel(root, c) for c in command],
+                 "exit_code": code, "log": attempt.relative_output(log), "id": None}
+        attempt.record.setdefault("image_builds", []).append(entry)
+        if code != 0:
+            raise labkit.SetupError(f"console image build exited {code}")
+        if not iidfile.is_file() or not (ident := iidfile.read_text().strip()):
+            raise labkit.SetupError(f"no build id recorded for {WEB_IMAGE}")
+        entry["id"] = ident
+        attempt.save()
 
 
 def run(args, root=None):
@@ -223,16 +257,7 @@ def run(args, root=None):
             rec["go_probe"] = {"path": labkit.rel(root, go_probe), "sha256": labkit.sha256_file(go_probe)}
         if args.build:
             lab_run.build_images(attempt, root, sorted({(img, args.image_set) for img in APP_IMAGE_OF.values()}), out)
-            web_log = out / "image-build" / "web.log"
-            with attempt.stage("build web", web_log):
-                command = ["docker", "build", "--progress=plain", "-f", str(root / "web/Dockerfile"), "-t", WEB_IMAGE,
-                           str(root / "web")]
-                code = labkit.run_logged(command, web_log, root, timeout=3600)
-                rec.setdefault("image_builds", []).append({"image": WEB_IMAGE, "command": [labkit.rel(root, c) for c in command],
-                                                           "exit_code": code, "log": attempt.relative_output(web_log),
-                                                           "id": labkit.image_id(WEB_IMAGE) if code == 0 else None})
-                if code != 0:
-                    raise labkit.SetupError(f"console image build exited {code}")
+            build_web_image(attempt, root, out)
         ids = lab_run.resolve_ids(attempt, images.values())
         rec["images"] = {service: {"name": name, "id": ids[name]} for service, name in images.items()}
         attempt.save()
@@ -279,8 +304,14 @@ def run(args, root=None):
                     break
                 time.sleep(0.5)
             checks["devices"] = last
-            checks = judge(checks, body_bytes, built.encode() if code == 0 else None)
-            labkit.write_json(out / "checks.json", checks)
+            with attempt.defer_signals():
+                checks = judge(checks, body_bytes, built.encode() if code == 0 else None)
+                rec["checks"] = checks
+                labkit.write_json(out / "checks.json", checks)
+                problems = http_problems(checks)
+                if problems:
+                    attempt.fail_step("checks", "; ".join(problems), out / "checks.json")
+        rec["probes"] = {}
         probes = {}
         for name, command, env in (
             ("go", [str(root / "build/go-bin/wsprobe")], dict(os.environ)),
@@ -288,12 +319,17 @@ def run(args, root=None):
         ):
             log = out / f"probe-{name}.log"
             with attempt.stage(f"probe-{name}", log):
-                code, stdout, stderr = labkit.capture(command, cwd=root, timeout=180, env=env)
-                log.write_text(stdout + ("\n--- stderr ---\n" + stderr if stderr else ""))
-                probes[name] = {"exit_code": code, "stdout": stdout, "log": attempt.relative_output(log)}
-        rec["checks"] = checks
-        rec["probes"] = {k: {"exit_code": v["exit_code"], "terminal_succeeded": "ws_terminal_status=SUCCEEDED" in v["stdout"],
-                             "log": v["log"]} for k, v in probes.items()}
+                with attempt.defer_signals():
+                    code, stdout, stderr = labkit.capture(command, cwd=root, timeout=180, env=env, attempt=attempt)
+                    log.write_text(stdout + ("\n--- stderr ---\n" + stderr if stderr else ""))
+                    probes[name] = {"exit_code": code, "stdout": stdout, "log": attempt.relative_output(log)}
+                    succeeded = "ws_terminal_status=SUCCEEDED" in stdout
+                    rec["probes"][name] = {"exit_code": code, "terminal_succeeded": succeeded,
+                                           "log": attempt.relative_output(log)}
+                    message = probe_failure(name, code, succeeded)
+                    if message:
+                        attempt.fail_step(f"probe-{name}", message, log)
+                    attempt.save()
         mismatches = lab_run.observe_provenance(attempt, project, ids, watch)
         problems = evaluate(checks, probes, mismatches)
         rec["problems"] = problems

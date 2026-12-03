@@ -15,8 +15,12 @@
 - Compose cleanup and residual check by the com.docker.compose.project label; image provenance by docker inspect.
 - publish: copy an attempt directory for committing, without links, executables, jars, local paths or local names.
 
-Exit codes of the runners: 0 pass, 1 the checked thing failed, 2 harness or setup error (an interrupted attempt
-also exits 2; its file says "interrupted" and names the signal).
+Exit codes of the runners: 0 pass, 1 the checked thing failed, 2 harness or setup error. An attempt that handles a
+signal also exits 2: its file names the signal and says "interrupted" when no step failed; a failed attempt keeps its
+verdict and failure record. The process exit code, the run file's exit_code and the ledger end line's exit code are
+the same on every path. Anything left of the run's project after cleanup exits 2 and records exit code 2, whatever the
+verdict. The ledger is only appended to: the end line written at a signal already says 2, so residue found by the
+cleanup that follows never needs a second or a changed end line.
 """
 import contextlib
 import datetime as dt
@@ -322,6 +326,8 @@ class Attempt:
         }
         self.record.update(extra or {})
         self.ended = False
+        self.finalizing = False
+        self.can_interrupt = True
         self.signals = []
         self._previous = {}
         self.step = "setup"
@@ -329,10 +335,14 @@ class Attempt:
 
     @contextlib.contextmanager
     def stage(self, name, output=None):
-        """Name the current step and the file that holds its output, for the failure record."""
+        """Name the current step and the file that holds its output, for the failure record.
+
+        The step is saved before the body runs, so an attempt killed during the step still shows it.
+        """
         previous = (self.step, self.step_output)
         self.step, self.step_output = name, output
         self.record.setdefault("steps", []).append({"step": name, "at": utc_now()})
+        self.save()
         yield
         self.step, self.step_output = previous
 
@@ -377,23 +387,26 @@ class Attempt:
 
     def fail_step(self, step=None, error="", output=None, exit_code=1):
         """Record the first failed step at once (before logs are collected or anything is cleaned up)."""
-        step = step or self.step
-        output = output if output is not None else self.step_output
-        if self.record["failure"] is None:
-            self.record["failure"] = {
-                "step": step,
-                "error": str(error)[-4000:],
-                "output": self.relative_output(output) if output else None,
-                "at": utc_now(),
-            }
-            self.record["verdict"] = FAILED if exit_code == 1 else ERROR
-            self.record["exit_code"] = exit_code
-            self.save()
+        with self.defer_signals():
+            step = step or self.step
+            output = output if output is not None else self.step_output
+            if self.record["failure"] is None:
+                failure = {
+                    "step": step,
+                    "error": str(error)[-4000:],
+                    "output": self.relative_output(output) if output else None,
+                    "at": utc_now(),
+                }
+                self.record.update(failure=failure, verdict=FAILED if exit_code == 1 else ERROR, exit_code=exit_code)
+                self.save()
 
     def end(self, exit_code, verdict=None):
         """Rewrite the run file with the end time and verdict, and append the ledger end line (once)."""
         if self.ended:
             return
+        # Once the outcome is chosen, a signal at save, fsync or lock release
+        # must let the single append and the caller's return finish together.
+        self.finalizing = True
         if self.record["failure"] is not None:
             verdict = self.record["verdict"]
             exit_code = self.record["exit_code"] if exit_code == 0 else exit_code
@@ -405,7 +418,11 @@ class Attempt:
         self.ended = True
 
     def interrupted(self, signum):
-        """First reaction to a signal: record it, keep a failed verdict, else 'interrupted'; end line before cleanup."""
+        """First reaction to a signal: record it, keep a failed verdict, else 'interrupted'; end line before cleanup.
+
+        The exit code is 2 either way, so residue found by the cleanup that follows (also 2) agrees with the end line
+        already in the ledger.
+        """
         self.record["signal"] = signal.Signals(signum).name
         if self.ended:
             self.save()
@@ -413,13 +430,38 @@ class Attempt:
         if self.record["failure"] is None:
             self.end(2, INTERRUPTED)
         else:
-            self.end(self.record["exit_code"] or 2)
+            self.end(2)
 
     # signals
+    @contextlib.contextmanager
+    def defer_signals(self):
+        """Finish recording an observed result before delivering a pending interruption to the body."""
+        resume = self.can_interrupt
+        self.can_interrupt = False
+        try:
+            yield
+        finally:
+            self.can_interrupt = resume
+        if resume and self.signals and not self.finalizing:
+            raise Interrupted(signal.Signals[self.signals[0]])
+
+    @contextlib.contextmanager
+    def interruptible(self):
+        """Allow a signal to stop external work. Between these sections the handler only records it."""
+        try:
+            self.can_interrupt = True
+            if self.signals and not self.ended:
+                raise Interrupted(signal.Signals[self.signals[0]])
+            yield
+        finally:
+            self.can_interrupt = False
+
     def install_signals(self):
         def handler(signum, frame):
+            if self.finalizing and not self.signals:
+                return
             self.signals.append(signal.Signals(signum).name)
-            if len(self.signals) == 1:
+            if self.can_interrupt and len(self.signals) == 1:
                 raise Interrupted(signum)
             # Later signals are recorded only; cleanup must finish.
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -435,51 +477,56 @@ def run_attempt(attempt, body, cleanup, lock=None, lock_timeout=3600):
     """The common skeleton: lock, begin, body (returns the exit code), cleanup on every path, end.
 
     body(attempt) raises SetupError (exit 2) or CheckFailed (exit 1) after recording the failed step, or returns 0/1.
-    cleanup(attempt) returns a list of problems (residual resources); a non-empty list turns a pass into exit 2.
+    cleanup(attempt) returns a list of problems (residual resources). Any residue makes the run exit 2; a failure
+    already recorded keeps its verdict and failure record. The returned code, run.json's exit_code and the ledger
+    end line's exit code are equal, including when a signal arrives during cleanup.
     """
     attempt.install_signals()
     code = 2
     try:
         context = host_lock(lock, lock_timeout) if lock is not None else contextlib.nullcontext()
-        try:
-            with context:
-                attempt.begin()
-                try:
+        with context:
+            attempt.can_interrupt = False
+            attempt.begin()
+            try:
+                with attempt.interruptible():
                     code = body(attempt)
-                    if code != 0 and attempt.record["failure"] is None:
-                        attempt.fail_step(None, f"exit {code}", None, exit_code=1 if code == 1 else 2)
-                except SetupError as exc:
-                    attempt.fail_step(None, exc, None, exit_code=2)
-                    code = 2
-                except CheckFailed as exc:
-                    attempt.fail_step(None, exc, None, exit_code=1)
-                    code = 1
-                except Interrupted as exc:
-                    attempt.interrupted(exc.signum)
-                    code = attempt.record["exit_code"] or 2
-                except Exception as exc:  # a harness bug is still an attempt with a failure record
-                    attempt.fail_step(None, f"{type(exc).__name__}: {exc}", None, exit_code=2)
-                    code = 2
-                finally:
-                    problems = _cleanup_safely(attempt, cleanup)
-                if problems:
-                    attempt.record["residual"] = problems
-                    if code == 0:
-                        attempt.fail_step("residual-check", "; ".join(problems), None, exit_code=2)
-                        code = 2
-                    else:
-                        attempt.save()
-                if not attempt.ended:
-                    attempt.end(code)
-                elif attempt.signals:
-                    attempt.record["signal"] = attempt.signals[0]
-                    attempt.record["signals_during_cleanup"] = attempt.signals[1:]
-                    attempt.save()
-        except Interrupted as exc:  # a signal while waiting for the lock or before begin() finished
-            if attempt.record["start"] is not None:
+                if code != 0:
+                    attempt.fail_step(error=f"exit {code}", exit_code=1 if code == 1 else 2)
+            except SetupError as exc:
+                attempt.fail_step(error=exc, exit_code=2)
+                code = 2
+            except CheckFailed as exc:
+                attempt.fail_step(error=exc, exit_code=1)
+                code = 1
+            except Interrupted as exc:
                 attempt.interrupted(exc.signum)
-                _cleanup_safely(attempt, cleanup)
-            code = 2
+                code = 2
+            except Exception as exc:
+                attempt.fail_step(error=f"{type(exc).__name__}: {exc}", exit_code=2)
+                code = 2
+            finally:
+                problems = _cleanup_safely(attempt, cleanup)
+
+            # Cleanup has returned. Complete its result and the end record under the same lock.
+            attempt.finalizing = True
+            if attempt.signals and not attempt.ended:
+                attempt.interrupted(signal.Signals[attempt.signals[0]])
+            if problems:
+                attempt.record["residual"] = problems
+                if attempt.record["failure"] is None and attempt.record.get("verdict") != INTERRUPTED:
+                    attempt.fail_step("residual-check", "; ".join(problems), None, exit_code=2)
+                code = 2
+            elif attempt.ended:
+                code = attempt.record["exit_code"]
+            if attempt.signals:
+                attempt.record["signals_during_cleanup"] = attempt.signals[1:]
+            if not attempt.ended:
+                attempt.end(code)
+            elif attempt.signals or problems:
+                attempt.save()
+    except Interrupted:  # still acquiring the lock, before begin()
+        code = 2
     except SetupError as exc:  # lock timeout, refused directory or label: no attempt was started
         print(f"{attempt.runner}: {exc}", file=sys.stderr)
         code = 2
@@ -492,7 +539,8 @@ def _cleanup_safely(attempt, cleanup):
     """Run cleanup even if a signal arrives; a second signal is recorded and ignored by the handler."""
     while True:
         try:
-            return list(cleanup(attempt) or [])
+            with attempt.interruptible():
+                return list(cleanup(attempt) or [])
         except Interrupted as exc:
             attempt.interrupted(exc.signum)
             # the handler only raises for the first signal, so the retry runs to the end
@@ -502,7 +550,41 @@ def _cleanup_safely(attempt, cleanup):
 
 # --- processes --------------------------------------------------------------------------------------------------
 
-def run_logged(command, log_path, cwd, env=None, timeout=None, input_bytes=None):
+_RUNNER_SIGNALS = frozenset({signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+
+
+def ended_by_signal(code):
+    """A child stopped by a signal: a negative Popen code, or a shell's 128 + n for a signal the runners handle."""
+    return code is not None and (code < 0 or code - 128 in _RUNNER_SIGNALS)
+
+
+def wait_for_result(proc, wait, timeout, attempt):
+    """While signals are deferred, cancel a running child or return its completed result for recording.
+
+    A child that ended on its own keeps its result even when a signal reaches the runner just after; the caller records
+    it and the signal is delivered afterwards. A child that a signal stopped while the runner also holds a signal was
+    stopped together with the runner (a session's whole process tree is signalled): that is an interruption, not a
+    failed step, as in P3-1.
+    """
+    if attempt is None:
+        return wait(timeout=timeout)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        remaining = .2 if deadline is None else min(.2, max(0, deadline - time.monotonic()))
+        try:
+            result = wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            if attempt.signals and proc.poll() is None:
+                raise Interrupted(signal.Signals[attempt.signals[0]])
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+            continue
+        if attempt.signals and ended_by_signal(proc.returncode):
+            raise Interrupted(signal.Signals[attempt.signals[0]])
+        return result
+
+
+def run_logged(command, log_path, cwd, env=None, timeout=None, input_bytes=None, attempt=None):
     """Run command in its own session with output to log_path; any exception (signal, timeout) kills the group."""
     log_path = pathlib.Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -516,7 +598,7 @@ def run_logged(command, log_path, cwd, env=None, timeout=None, input_bytes=None)
             if input_bytes is not None:
                 proc.stdin.write(input_bytes)
                 proc.stdin.close()
-            return proc.wait(timeout=timeout)
+            return wait_for_result(proc, proc.wait, timeout, attempt)
         except subprocess.TimeoutExpired:
             stop_group(proc)
             log.write(f"\n[timed out after {timeout} s]\n".encode())
@@ -539,13 +621,18 @@ def stop_group(proc, grace=10.0):
         pass
 
 
-def capture(command, cwd=None, timeout=120, env=None):
+def capture(command, cwd=None, timeout=120, env=None, attempt=None):
     try:
-        proc = subprocess.run([str(c) for c in command], cwd=cwd, capture_output=True, text=True, timeout=timeout,
-                              env=env)
+        with subprocess.Popen([str(c) for c in command], cwd=cwd, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, env=env) as proc:
+            try:
+                stdout, stderr = wait_for_result(proc, proc.communicate, timeout, attempt)
+            except BaseException:
+                proc.kill()
+                raise
+            return proc.returncode, stdout, stderr
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", str(exc)
-    return proc.returncode, proc.stdout, proc.stderr
 
 
 def tool_versions():
@@ -598,8 +685,11 @@ def refuse_existing_project(project):
 
 # --- image provenance -------------------------------------------------------------------------------------------
 
-def image_id(name):
-    code, out, _ = capture(["docker", "image", "inspect", "--format", "{{.Id}}", name], timeout=60)
+def image_id(name, output=None):
+    code, out, err = capture(["docker", "image", "inspect", "--format", "{{.Id}}", name], timeout=60)
+    if output is not None:
+        print(f"docker image inspect {name} exit={code}\nstdout: {out.rstrip()}\nstderr: {err.rstrip()}",
+              file=output, flush=True)
     return out.strip() if code == 0 and out.strip() else None
 
 

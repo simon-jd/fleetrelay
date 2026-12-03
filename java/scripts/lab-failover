@@ -6,9 +6,10 @@ Usage: java/scripts/lab-failover --label L --gateway-a go|java --gateway-b go|ja
                                  [--lock PATH] [--lock-timeout S] [--ledger PATH]
 
 Starts tests/docker/compose.yml as compose project frj-L: gateway-a and gateway-b use the chosen image sets;
-control-api, dispatcher and the four lab devices use the --rest set. Image naming, --build, the refusal of an existing
-project, cleanup (`down -v --remove-orphans` on every exit path), the residual check, the host lock, the attempt
-record and the image provenance check are lab-run's.
+control-api, dispatcher and the four lab devices use the --rest set. `up` does not pass `--profile fault` (the lab's
+base topology; device-crash stays down). Cleanup keeps the profile (`down -v --remove-orphans` on every exit path),
+so a fault-profile container started by anything is still removed. Image naming, --build, the refusal of an existing
+project, the residual check, the host lock, the attempt record and the image provenance check are lab-run's.
 
 1. Waits until lab-device-1..4 are ONLINE, records each device's newest session (device_sessions) and reads every
    device journal.
@@ -191,7 +192,8 @@ def decide(data):
 
 class Lab:
     def __init__(self, project, root, env):
-        self.compose = lab_run.compose_base(project, root)
+        self.compose = lab_run.compose_base(project, root)  # profile fault: exec, ps, logs, down
+        self.compose_up = lab_run.compose_base(project, root, profile=None)
         self.root = root
         self.env = env
         self.api = None
@@ -362,7 +364,7 @@ def run(args, root=None):
         watch = labkit.TopologyWatch(project, ids).start()
         try:
             with attempt.stage("compose-up", up_log):
-                code = labkit.run_logged(lab.compose + ["up", "-d", "--wait"], up_log, root, env=env, timeout=900)
+                code = labkit.run_logged(lab.compose_up + ["up", "-d", "--wait"], up_log, root, env=env, timeout=900)
                 if code != 0:
                     raise labkit.CheckFailed(f"docker compose up exited {code}")
         finally:

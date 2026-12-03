@@ -3,15 +3,19 @@
 Exit codes used by those scripts: 0 the checked thing passed, 1 it failed, 2 the harness or setup failed.
 Docker resources are named frj-<label>-* and removed on every exit path. Host binds stay off the reserved ports.
 """
+import contextlib
+import errno
 import importlib.machinery
 import importlib.util
 import json
 import os
 import pathlib
 import re
+import select
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -128,24 +132,19 @@ def _running(pid):
     return state not in ("Z", "X")
 
 
-def _signal_tree(pid, sig, tree=None):
-    """Signal the process group of pid and every process of the tree (pid and its descendants, collected first).
-
-    killpg alone misses descendants that left the group (setsid, setpgid) and fails when pid leads no group; the
-    explicit list reaches them as well.
-    """
-    pid = int(pid)
-    tree = [pid] + descendants(pid) if tree is None else list(tree)
+def _start_ticks(pid):
+    """starttime from /proc/<pid>/stat (clock ticks after boot), or None when it cannot be read."""
     try:
-        os.killpg(pid, sig)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
-    for target in tree:
-        try:
-            os.kill(target, sig)
-        except (ProcessLookupError, PermissionError):
-            pass
-    return tree
+        with open(f"/proc/{pid}/stat") as handle:
+            fields = handle.read().rsplit(")", 1)[1].split()
+        return fields[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _still_same(pid, start_ticks):
+    """Require a live process and positive identification before signalling it again."""
+    return start_ticks is not None and _running(pid) and _start_ticks(pid) == start_ticks
 
 
 def terminate_on_signals():
@@ -157,6 +156,27 @@ def terminate_on_signals():
         signal.signal(sig, _exit)
 
 
+@contextlib.contextmanager
+def registering_child():
+    """Deliver termination after Popen and its owner's registration. Children keep their normal signal mask."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    pending = []
+    previous = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            handler = signal.getsignal(sig)
+            if handler != signal.SIG_IGN:
+                previous[sig] = signal.signal(sig, lambda signum, frame: pending.append(signum))
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if pending:
+            signal.raise_signal(pending[0])
+
+
 def kill_group(pgid, sig):
     """Signal a process group whose leader we started with start_new_session; never falls back to a bare pid."""
     try:
@@ -165,24 +185,164 @@ def kill_group(pgid, sig):
         pass
 
 
-def stop_pid(pid, grace=10.0):
-    """SIGTERM the process group and every descendant, then SIGKILL whatever of that tree still runs after grace
-    seconds. The tree is collected before the first signal, so a child that survives its parent is still stopped."""
+def _pin_process(pid, handles):
+    """Hold a Linux process identity across the grace period, including after its numeric PID becomes reusable."""
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return None
+    handles.callback(os.close, fd)
+    return fd
+
+
+def _pidfd_running(fd):
+    if fd is None:
+        return False
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    return not poll.poll(0)
+
+
+def _in_group(pid, pgid):
+    try:
+        return os.getpgid(pid) == pgid
+    except ProcessLookupError:
+        return False
+
+
+def _group_members(pgid):
+    with os.scandir("/proc") as entries:
+        return [int(e.name) for e in entries if e.name.isdecimal() and _in_group(int(e.name), pgid)]
+
+
+# linux/pidfd.h. A group probe through the leader's pidfd addresses the original
+# kernel process group even after its leader is reaped and its number is reused.
+_PIDFD_SIGNAL_PROCESS_GROUP = 1 << 2
+_READ_CURRENT_START = object()
+
+
+def stop_pid(pid, grace=10.0, *, expected_start=_READ_CURRENT_START, child=None):
+    """Stop the launch's group and known descendants using identity-checked process handles."""
     pid = int(pid)
-    if not _running(pid):
-        return
-    tree = [pid] + descendants(pid)
-    _signal_tree(pid, signal.SIGTERM, tree)
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        if not any(_running(p) for p in tree):
+    # A Popen retained by its sole waiter reserves the child's PID until wait/reap,
+    # even if the child has exited. A PID read from disk needs the saved start time.
+    if child is not None:
+        if child.pid != pid or child.returncode is not None:
             return
-        time.sleep(0.05)
-    tree += [p for p in descendants(pid) if p not in tree]
-    _signal_tree(pid, signal.SIGKILL, tree)
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and any(_running(p) for p in tree):
-        time.sleep(0.05)
+    else:
+        if expected_start is _READ_CURRENT_START:
+            expected_start = _start_ticks(pid)
+        if expected_start is None or not _running(pid):
+            return
+    with contextlib.ExitStack() as handles:
+        root_fd = _pin_process(pid, handles)
+        if root_fd is None:
+            return
+        pinned = {pid: root_fd}
+        born = {pid: expected_start}
+
+        def surviving(p):
+            if p == pid and child is not None:
+                return _pidfd_running(root_fd)
+            return _still_same(p, born[p]) and _pidfd_running(pinned[p])
+
+        group_leader = _in_group(pid, pid)
+        if child is None and not surviving(pid):
+            return
+
+        group_seen = {(pid, _start_ticks(pid))}
+
+        def collect(candidates, is_member, anchored, seen):
+            # Check membership after opening the handle, then verify the source of
+            # that membership is still the original parent or process group.
+            # Returns whether the scan listed any process identity not seen before,
+            # pinned or not: one that exited before it could be pinned may have
+            # forked first, so only a scan with nothing new proves the group quiet.
+            found = False
+            for child in candidates:
+                if child in pinned and _pidfd_running(pinned[child]):
+                    continue
+                identity = (child, _start_ticks(child))
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                found = True
+                with contextlib.ExitStack() as candidate:
+                    fd = _pin_process(child, candidate)
+                    if _pidfd_running(fd) and is_member(child) and anchored():
+                        pinned[child] = fd
+                        born[child] = _start_ticks(child)
+                        seen.add((child, born[child]))
+                        handles.enter_context(candidate.pop_all())
+            return found
+
+        def collect_tree(parent):
+            if surviving(parent):
+                collect(descendants(parent), lambda p: p in descendants(parent), lambda: surviving(parent), set())
+
+        def original_group():
+            try:
+                signal.pidfd_send_signal(root_fd, 0, None, _PIDFD_SIGNAL_PROCESS_GROUP)
+                return True
+            except ProcessLookupError:
+                return False
+            except OSError as exc:
+                if exc.errno != errno.EINVAL:
+                    raise
+                # Older kernels lack the group probe. A verified live member
+                # of this launch's session still reserves its leader's number.
+                for member in pinned:
+                    try:
+                        if os.getsid(member) == pid and surviving(member):
+                            return True
+                    except ProcessLookupError:
+                        continue
+                raise RuntimeError("cannot confirm the identity of the remaining process group") from exc
+
+        def collect_group():
+            if group_leader:
+                return collect(_group_members(pid), lambda p: _in_group(p, pid), original_group, group_seen)
+            return False
+
+        def send(p, sig):
+            try:
+                signal.pidfd_send_signal(pinned[p], sig)
+            except ProcessLookupError:
+                pass
+
+        collect_tree(pid)
+        collect_group()
+        for p in pinned:
+            if surviving(p):
+                send(p, signal.SIGTERM)
+
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            if not any(surviving(p) for p in pinned):
+                if not collect_group():
+                    return
+            time.sleep(0.05)
+
+        for parent in list(pinned):
+            collect_tree(parent)
+        deadline = time.monotonic() + 5
+        while True:
+            # A member can fork on TERM, exit and leave an orphan in the group.
+            # Rescan after escalation too, in case it forked while signals went out.
+            collect_group()
+            alive = [p for p in pinned if surviving(p)]
+            if not alive:
+                # The last known parent may have forked *after* the scan above.
+                # Scan from this quiescent point. Any process the scan lists for
+                # the first time, even one that exited before it was pinned,
+                # warrants another generation check.
+                if not collect_group():
+                    return
+            for p in alive:
+                send(p, signal.SIGKILL)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("processes still running after escalation")
+            time.sleep(0.05)
 
 
 def _spec_version(java_bin):

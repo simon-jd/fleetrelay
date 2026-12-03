@@ -11,7 +11,9 @@ SERVICE is a lab service of scripts/verify-docker-lab.py: control-api, gateway-a
 device-sim. The selection is passed to that script's own --image-set and --service flags; scripts/ is not modified.
 --build rebuilds every image the selection needs from the current tree with
 `scripts/build-docker-lab.py --only <image service> --image-set <set>` (gateway-a and gateway-b are stream-gateway).
-Without --build a missing image is a setup error.
+The run then requires every selected image it built to still resolve to the id recorded in image_builds; a different
+id fails the attempt (exit 2) before the topology starts, and the failure record names both ids. Without --build a
+missing image is a setup error and ids are not compared with image_builds.
 
 The run takes the host lock (labkit), refuses a used output directory (default build/lab-run/L) and a compose project
 frj-L that already has a container, network or volume, saves java/scripts/host-state, runs
@@ -33,6 +35,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import sys
 
 import harness
@@ -87,6 +90,24 @@ def build_jobs(selection, image_of=IMAGE_OF):
     return sorted({(image_of[service], image_set) for service, image_set in selection.items()})
 
 
+def exported_image_id(path, image):
+    """Read the BuildKit exporter for this tag. Its final index, manifest or image digest identifies the build."""
+    lines = path.read_text(errors="replace").splitlines()
+    done = r"(?: [0-9.]+s)? done"
+    naming = re.compile(r"(#\d+) naming to (?:docker\.io/library/)?" + re.escape(image) + done)
+    steps = [match[1] for line in lines if (match := naming.fullmatch(line))]
+    if len(steps) != 1:
+        raise ValueError(f"expected one completed naming step for {image} in {path.name}")
+    for operation in ("exporting manifest list", "writing image", "exporting manifest"):
+        pattern = re.compile(steps[0] + " " + operation + r" (sha256:[0-9a-f]{64})" + done)
+        ids = {match[1] for line in lines if (match := pattern.fullmatch(line))}
+        if len(ids) > 1:
+            raise ValueError(f"ambiguous {operation} digest for {image} in {path.name}")
+        if ids:
+            return ids.pop()
+    raise ValueError(f"no completed image export for {image} in {path.name}")
+
+
 def build_images(attempt, root, jobs, out):
     """Build each job with scripts/build-docker-lab.py --only; record command, exit and id. SetupError on failure."""
     builds = attempt.record.setdefault("image_builds", [])
@@ -103,18 +124,48 @@ def build_images(attempt, root, jobs, out):
             if code != 0:
                 raise labkit.SetupError(f"build-docker-lab.py --only {image_service} --image-set {image_set} "
                                         f"exited {code}")
-            entry["id"] = labkit.image_id(entry["image"])
+            report = target / "image-builds.json"
+            try:
+                built, = json.loads(report.read_text())
+                if built["image"] != entry["image"] or built["exit_code"] != 0:
+                    raise ValueError("unexpected image or build exit code")
+                build_log = pathlib.Path(built["log"])
+                if build_log.parent.resolve() != target.resolve():
+                    raise ValueError("build log outside the job directory")
+                entry["export_log"] = attempt.relative_output(build_log)
+                entry["id"] = exported_image_id(build_log, entry["image"])
+                inspected = built["inspect"]["Id"]
+                if inspected != entry["id"]:
+                    raise ValueError(f"build exported {entry['id']} but the builder inspected {inspected}")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                message = f"cannot verify build id for {entry['image']} in {report.name}: {exc}"
+                with log.open("a") as output:
+                    print(message, file=output)
+                raise labkit.SetupError(message) from exc
             attempt.save()
 
 
 def resolve_ids(attempt, names):
-    """{image name: id}; a missing image is a setup error."""
+    """{image name: id}; a missing image is a setup error.
+
+    A --build run (attempt.record["build"]) requires every selected image this attempt built to resolve to the id
+    recorded in image_builds. lab-failover and console-e2e call this same function, so the check covers all three.
+    """
+    built_ids = {entry["image"]: entry.get("id") for entry in attempt.record.get("image_builds", [])}
     ids = {}
-    with attempt.stage("select-images"):
+    log = attempt.out / "select-images.log"
+    with attempt.stage("select-images", log), log.open("w") as output:
         for name in sorted(set(names)):
-            ident = labkit.image_id(name)
+            recorded = built_ids.get(name)
+            print(f"image={name} build_id={recorded}", file=output)
+            ident = labkit.image_id(name, output)
             if not ident:
-                raise labkit.SetupError(f"image {name} is missing; build it or pass --build")
+                raise labkit.SetupError(f"could not inspect image {name}; see {log.name}")
+            if attempt.record.get("build"):
+                if not recorded:
+                    raise labkit.SetupError(f"no build id recorded for {name}")
+                if ident != recorded:
+                    raise labkit.SetupError(f"image {name} resolves to {ident}, not the id {recorded} built in this attempt")
             ids[name] = ident
     return ids
 
@@ -174,8 +225,16 @@ def read_reliability(path):
 
 # --- the run ----------------------------------------------------------------------------------------------------
 
-def compose_base(project, root):
-    return ["docker", "compose", "-p", project, "-f", str(root / COMPOSE_FILE), "--profile", "fault"]
+def compose_base(project, root, profile="fault"):
+    """docker compose -p PROJECT -f tests/docker/compose.yml, with --profile when profile is set.
+
+    The default profile is fault, which lab-run's cleanup and lab-failover's cleanup keep so a fault-profile
+    container is still removed. lab-failover's up passes profile=None (the lab's base topology).
+    """
+    command = ["docker", "compose", "-p", project, "-f", str(root / COMPOSE_FILE)]
+    if profile:
+        command += ["--profile", profile]
+    return command
 
 
 def lab_command(label, image_set, overrides, raw, root):
@@ -261,10 +320,11 @@ def run(args, root=None):
         watch = labkit.TopologyWatch(project, ids).start()
         try:
             with attempt.stage("lab", lab_log):
-                code = labkit.run_logged(command, lab_log, root, timeout=3 * 3600)
-                rec["lab_exit"] = code
-                if code != 0:
-                    attempt.fail_step("lab", f"scripts/verify-docker-lab.py exited {code}", lab_log, exit_code=1)
+                with attempt.defer_signals():
+                    code = labkit.run_logged(command, lab_log, root, timeout=3 * 3600, attempt=attempt)
+                    rec["lab_exit"] = code
+                    if code != 0:
+                        attempt.fail_step("lab", f"scripts/verify-docker-lab.py exited {code}", lab_log, exit_code=1)
         finally:
             watch.stop()
         mismatches = observe_provenance(attempt, project, ids, watch)

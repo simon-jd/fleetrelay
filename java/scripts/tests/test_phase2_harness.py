@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import scriptload
 
@@ -430,10 +431,10 @@ class FrstackTest(unittest.TestCase):
         original_spawn = frstack.spawn
         original_wait = frstack.harness.wait_http
         frstack.harness.cleanup = lambda name: cleanups.append(name)
-        frstack.harness.stop_pid = lambda pid, grace=10: stops.append(int(pid))
+        frstack.harness.stop_pid = lambda pid, grace=10, expected_start=None, child=None: stops.append(int(pid))
         frstack.prepare_bin = lambda *args, **kwargs: pathlib.Path("/tmp")
         frstack.start_datastores = lambda *args, **kwargs: ("dsn", "127.0.0.1:9")
-        frstack.spawn = lambda *args, **kwargs: 4242
+        frstack.spawn = lambda *args, **kwargs: mock.Mock(pid=4242)
 
         def explode(_url, _timeout):
             raise RuntimeError("docker exec timed out")
@@ -470,10 +471,10 @@ class FrstackTest(unittest.TestCase):
         original_wait = frstack.harness.wait_http
         original_start = frstack.proc_starttime
         frstack.harness.cleanup = lambda name: None
-        frstack.harness.stop_pid = lambda pid, grace=10: stops.append(int(pid))
+        frstack.harness.stop_pid = lambda pid, grace=10, expected_start=None, child=None: stops.append(int(pid))
         frstack.prepare_bin = lambda *args, **kwargs: pathlib.Path("/tmp")
         frstack.start_datastores = lambda *args, **kwargs: ("dsn", "127.0.0.1:9")
-        frstack.spawn = lambda *args, **kwargs: 999999
+        frstack.spawn = lambda *args, **kwargs: mock.Mock(pid=999999)
         frstack.harness.wait_http = lambda url, timeout: True
 
         def starttime(pid):
@@ -511,10 +512,10 @@ class FrstackTest(unittest.TestCase):
         original_wait = frstack.harness.wait_http
         original_start = frstack.proc_starttime
         frstack.harness.cleanup = lambda name: None
-        frstack.harness.stop_pid = lambda pid, grace=10: stops.append((int(pid), grace))
+        frstack.harness.stop_pid = lambda pid, grace=10, expected_start=None, child=None: stops.append((int(pid), grace))
         frstack.prepare_bin = lambda *args, **kwargs: pathlib.Path("/tmp")
         frstack.start_datastores = lambda *args, **kwargs: ("dsn", "127.0.0.1:9")
-        frstack.spawn = lambda *args, **kwargs: 999999
+        frstack.spawn = lambda *args, **kwargs: mock.Mock(pid=999999)
         frstack.harness.wait_http = lambda url, timeout: False
         frstack.proc_starttime = lambda pid: None
         try:
@@ -552,10 +553,10 @@ class FrstackTest(unittest.TestCase):
         original_wait = frstack.harness.wait_http
         original_start = frstack.proc_starttime
         frstack.harness.cleanup = lambda name: None
-        frstack.harness.stop_pid = lambda pid, grace=10: stops.append(int(pid))
+        frstack.harness.stop_pid = lambda pid, grace=10, expected_start=None, child=None: stops.append(int(pid))
         frstack.prepare_bin = lambda *args, **kwargs: pathlib.Path("/tmp")
         frstack.start_datastores = lambda *args, **kwargs: ("dsn", "127.0.0.1:9")
-        frstack.spawn = lambda *args, **kwargs: 999999
+        frstack.spawn = lambda *args, **kwargs: mock.Mock(pid=999999)
         frstack.harness.wait_http = lambda url, timeout: True
         frstack.proc_starttime = lambda pid: "other" if int(pid) == 4242 else "next"
         try:
@@ -573,6 +574,55 @@ class FrstackTest(unittest.TestCase):
         payload = json.loads(path.read_text())
         self.assertEqual(payload["pids"]["control-api"], 999999)
         self.assertEqual(payload["starttimes"]["control-api"], "next")
+
+    def test_signal_at_launch_registration_reaps_the_owned_service(self):
+        self.interrupt_launch("starttime")
+
+    def test_signal_before_spawn_returns_reaps_the_owned_service(self):
+        self.interrupt_launch("spawn")
+
+    def interrupt_launch(self, phase):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            binary = root / "control-api"
+            binary.write_text("#!/bin/sh\nexec sleep 60\n")
+            binary.chmod(0o700)
+            real_spawn, read_start = frstack.spawn, frstack.proc_starttime
+            children = []
+
+            def spawn(*args):
+                child = real_spawn(*args)
+                children.append(child)
+                if phase == "spawn":
+                    signal.raise_signal(signal.SIGTERM)
+                return child
+
+            def interrupted_start(pid):
+                if phase == "starttime":
+                    signal.raise_signal(signal.SIGTERM)
+                return read_start(pid)
+
+            previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+            try:
+                frstack.harness.terminate_on_signals()
+                with mock.patch.object(frstack.harness, "REPO", root), mock.patch.object(frstack.harness, "cleanup"), \
+                        mock.patch.object(frstack, "prepare_bin", return_value=root), \
+                        mock.patch.object(frstack, "start_datastores", return_value=("dsn", "redis")), \
+                        mock.patch.object(frstack, "spawn", spawn), \
+                        mock.patch.object(frstack, "proc_starttime", interrupted_start):
+                    with self.assertRaises(SystemExit) as stopped:
+                        frstack.main(["up", "--label", "launch-test", "--services", "control-api"])
+                self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
+                self.assertEqual(len(children), 1)
+                self.assertEqual(children[0].poll(), -signal.SIGTERM)
+                state = json.loads(frstack.stack_path(root, "launch-test").read_text())
+                self.assertEqual(state["pids"], {})
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
+                for child in children:
+                    child.kill()
+                    child.wait(timeout=5)
 
     def test_proc_starttime_reads_this_process(self):
         pid = os.getpid()
@@ -597,7 +647,7 @@ class FrstackTest(unittest.TestCase):
         def starttime(pid):
             return alive.get(int(pid))
 
-        def stop(pid, grace=10):
+        def stop(pid, grace=10, expected_start=None):
             stops.append(int(pid))
             alive.pop(int(pid), None)
 

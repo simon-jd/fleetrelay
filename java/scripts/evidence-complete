@@ -12,6 +12,11 @@ and recorded start time.
 
 Exit 1 when
   - an attempt has no published copy;
+  - a published copy (counted or under superseded/) whose label starts with PREFIX has no ledger attempt with the same
+    runner, label and start;
+  - a counted copy's fingerprint differs from the ledger start line's fingerprint or from the worktree's current one;
+  - a counted copy's ledger.jsonl differs from the ledger's lines for that attempt in a field publish does not rewrite
+    (event, runner, label, start, end, exit code, fingerprint);
   - the ledger holds an attempt's end line but its published copy lacks that line, or the copy's run.json still says
     "incomplete" (the copy was made before the attempt ended; publish it again);
   - a published attempt outside EVIDENCE_DIR/superseded/ records a code fingerprint other than the worktree's current one;
@@ -30,6 +35,8 @@ import harness
 import labkit
 
 BUILD_DIRS = ("lab-run", "lab-failover", "console-e2e", "runtime-matrix", "service-image-check")
+# publish rewrites the repository root to <repo> and other home directories to ~ in these fields.
+LEDGER_PATH_FIELDS = {"out", "worktree"}
 
 
 def attempt_key(record):
@@ -84,6 +91,56 @@ def published_attempts(evidence):
     return found
 
 
+def reverse_problems(prefix, evidence, published, ledger_records, current):
+    """Published copies the ledger does not hold, and counted copies that disagree with the ledger.
+
+    A counted copy must use the current fingerprint, the ledger start line must record that same fingerprint, and the
+    copy's ledger.jsonl must match the ledger's lines apart from rewritten paths. superseded/ copies
+    only have to be in the ledger.
+    """
+    problems = []
+    ledger_by_key = {}
+    for line in ledger_records:
+        ledger_by_key.setdefault(attempt_key(line), []).append(line)
+    for directory, record, lines, superseded in published:
+        rel = str(directory.relative_to(evidence))
+        if record is None:
+            for line in lines:
+                if line.get("event") != "start" or not str(line.get("label") or "").startswith(prefix):
+                    continue
+                if attempt_key(line) not in ledger_by_key:
+                    problems.append(f"published attempt {rel} ({line.get('runner')} {line.get('label')} "
+                                    f"{line.get('start')}) is not in the ledger")
+            continue
+        label = str(record.get("label") or "")
+        if not label.startswith(prefix):
+            continue
+        held = ledger_by_key.get(attempt_key(record)) or []
+        if not held:
+            problems.append(f"published attempt {rel} ({record.get('runner')} {label} {record.get('start')}) "
+                            f"is not in the ledger")
+            continue
+        if superseded:
+            continue
+        start = next((line for line in held if line.get("event") == "start"), None)
+        start_fp = None if start is None else start.get("fingerprint")
+        copy_fp = record.get("fingerprint")
+        if not (start_fp == copy_fp == current):
+            problems.append(f"published attempt {rel} fingerprint {copy_fp} differs from the ledger start line's "
+                            f"{start_fp} or the current {current}")
+        if len(lines) != len(held):
+            problems.append(f"published attempt {rel} ledger.jsonl has {len(lines)} line(s), "
+                            f"the ledger has {len(held)}")
+        for index, (got, expected) in enumerate(zip(lines, held), start=1):
+            for field in sorted((got.keys() | expected.keys()) - LEDGER_PATH_FIELDS):
+                actual = json.dumps(got[field], sort_keys=True) if field in got else "<missing>"
+                original = json.dumps(expected[field], sort_keys=True) if field in expected else "<missing>"
+                if actual != original:
+                    problems.append(f"published attempt {rel} ledger.jsonl line {index} {field} {actual} "
+                                    f"differs from the ledger's {original}")
+    return problems
+
+
 def check(prefix, evidence, root, ledger_records, current, this_worktree):
     """Pure decision over the collected data. Returns (problems, matched)."""
     problems, matched = [], []
@@ -114,6 +171,10 @@ def check(prefix, evidence, root, ledger_records, current, this_worktree):
             problems.append(f"attempt {runner} {label} {start} (from {where}) has no published copy")
             continue
         ended = any(l.get("event") == "end" for l in info["ledger"])
+        if len(copies) > 1:
+            locations = ", ".join(str(directory.relative_to(evidence)) for directory, *_ in copies)
+            problems.append(f"attempt {runner} {label} {start} has multiple published copies: {locations}")
+            continue
         for directory, record, lines, superseded in copies:
             rel = str(directory.relative_to(evidence))
             if ended and (not any(l.get("event") == "end" for l in lines) or record.get("verdict") == "incomplete"):
@@ -137,6 +198,7 @@ def check(prefix, evidence, root, ledger_records, current, this_worktree):
             seen.add(key)
             problems.append(f"ledger attempt {line.get('runner')} {label} {line.get('start')} in this worktree "
                             f"records the current fingerprint, but its label lacks the prefix {prefix}")
+    problems.extend(reverse_problems(prefix, evidence, published, ledger_records, current))
     return problems, matched
 
 

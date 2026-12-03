@@ -1,7 +1,10 @@
 """service-image-check decisions, with Docker replaced by a stub."""
+import fcntl
+import json
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 import scriptload
@@ -35,7 +38,7 @@ class FakeDocker:
             fmt = args[args.index("--format") + 1] if "--format" in args else ""
             if "User" in fmt:
                 return completed(0, "fleetrelay\n")
-            return completed(0, "sha\n")
+            return completed(0, "id-" + target + "\n")
         if args[0] == "run":
             return completed(0, "cid\n")
         if args[0] == "port":
@@ -152,6 +155,69 @@ class ServiceImageCheckTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(slept, [15])
         self.assertEqual(self.java_calls, [])
+
+    def _gateway(self, label, fake, builder=None):
+        harness.docker = fake
+        golden = (REPO / "java/scripts/goldens/metrics-stream-gateway.txt").read_bytes()
+        kwargs = {}
+        if builder is not None:
+            kwargs["builder"] = builder
+        code = self.check(
+            "stream-gateway", label=label, fetch=lambda url: golden,
+            sleeper=lambda _seconds: None, wait=lambda url, timeout: True, **kwargs,
+        )
+        return code, json.loads((self.tmp / label / "result.json").read_text())
+
+    def test_stream_gateway_records_image_ids_checks_and_the_verdict(self):
+        code, record = self._gateway("imgchk-unit-gw", FakeDocker())
+        self.assertEqual(code, 0)
+        self.assertEqual(record["verdict"], "passed")
+        self.assertEqual(record["exit_code"], 0)
+        self.assertEqual(record["image"], {"name": "fleetrelay-java-stream-gateway:candidate",
+                                           "id": "id-fleetrelay-java-stream-gateway:candidate"})
+        self.assertEqual(record["other_images"], [
+            {"name": "fleetrelay-lab-control-api:candidate", "id": "id-fleetrelay-lab-control-api:candidate",
+             "role": "dependency"}])
+        self.assertIs(record["built_any_image"], False)
+        names = [item["name"] for item in record["checks"]]
+        for name in ("user", "readyz", "healthcheck-command", "metrics", "read-only", "tmp-only", "runtime-user"):
+            self.assertIn(name, names)
+        self.assertTrue(all(item["ok"] for item in record["checks"]))
+
+    def test_a_missing_image_that_is_built_sets_built_any_image(self):
+        fake = FakeDocker(missing="fleetrelay-java-stream-gateway:candidate")
+
+        def builder(command):
+            fake.missing = None
+            return completed(0)
+
+        code, record = self._gateway("imgchk-unit-built", fake, builder)
+        self.assertEqual(code, 0)
+        self.assertIs(record["built_any_image"], True)
+        self.assertIn("fleetrelay-java-stream-gateway:candidate", record["built_images"])
+
+    def test_a_second_run_into_the_same_output_directory_exits_2(self):
+        code, _record = self._gateway("imgchk-unit-twice", FakeDocker())
+        self.assertEqual(code, 0)
+        again = self.check(
+            "stream-gateway", label="imgchk-unit-twice", fetch=lambda url: b"",
+            sleeper=lambda _seconds: None, wait=lambda url, timeout: True,
+        )
+        self.assertEqual(again, 2)
+
+    def test_the_run_waits_for_the_host_lock_and_exits_2(self):
+        lock = self.tmp / "lab.lock"
+        with open(lock, "a+") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+            started = time.monotonic()
+            code = checker.run(
+                "stream-gateway", label="imgchk-unit-lock", out=self.tmp / "imgchk-unit-lock",
+                ledger=self.tmp / "ledger.jsonl", lock=lock, lock_timeout=0.6,
+            )
+            elapsed = time.monotonic() - started
+        self.assertEqual(code, 2)
+        self.assertGreaterEqual(elapsed, 0.5)
+        self.assertFalse((self.tmp / "imgchk-unit-lock" / "result.json").exists())
 
 
 if __name__ == "__main__":

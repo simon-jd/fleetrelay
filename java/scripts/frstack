@@ -120,7 +120,7 @@ def spawn(binary, env, log_path):
         proc = subprocess.Popen(
             [str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
-    return proc.pid
+    return proc
 
 
 def proc_starttime(pid):
@@ -213,19 +213,7 @@ def _stop_matching(pids, starttimes):
     for service, pid in pids.items():
         recorded = _text(starts.get(service))
         if recorded is not None and proc_starttime(pid) == recorded:
-            harness.stop_pid(int(pid), grace=10)
-
-
-def _stop_started(pids, starttimes):
-    """Stop pids spawned by this up. A changed starttime belongs to a reused pid."""
-    if not isinstance(pids, dict):
-        return
-    starts = starttimes if isinstance(starttimes, dict) else {}
-    for service, pid in pids.items():
-        recorded = _text(starts.get(service))
-        if recorded is not None and proc_starttime(pid) != recorded:
-            continue
-        harness.stop_pid(int(pid), grace=10)
+            harness.stop_pid(int(pid), grace=10, expected_start=recorded)
 
 
 def _drop_dead(pids, starttimes):
@@ -267,6 +255,7 @@ def up(label, java="none", services=None):
         "logs": {},
         "status": "starting",
     }
+    children = {}
     kept = False
     try:
         bin_dir = prepare_bin(root, label, java_services, chosen)
@@ -277,9 +266,12 @@ def up(label, java="none", services=None):
         for service in chosen:
             env = service_env(service, dsn, redis_addr, urls, grpc_addr)
             log_path = directory / f"{service}.log"
-            pid = spawn(bin_dir / service, env, log_path)
-            pids[service] = pid
-            starttimes[service] = proc_starttime(pid)
+            with harness.registering_child():
+                child = spawn(bin_dir / service, env, log_path)
+                children[service] = child
+                pid = child.pid
+                pids[service] = pid
+                starttimes[service] = proc_starttime(pid)
             state["env"][service] = {key: env[key] for key in env if key in (
                 "DATABASE_URL", "REDIS_ADDR", "HTTP_ADDR", "GRPC_ADDR", "METRICS_ADDR",
                 "CONTROL_API_URL", "GATEWAY_GRPC_ADDR",
@@ -294,6 +286,8 @@ def up(label, java="none", services=None):
             url = urls[service] + "/readyz"
             if not harness.wait_http(url, 90):
                 raise ReadyError(f"{service} /readyz did not return 200 at {url}; see {log_path}")
+        if any(start is None for start in starttimes.values()):
+            raise SetupError("could not identify a started service for subsequent shutdown")
         state["status"] = "up"
         write_state(state_path, state)
         kept = True
@@ -313,7 +307,9 @@ def up(label, java="none", services=None):
         return 2
     finally:
         if not kept:
-            _stop_started(pids, starttimes)
+            for child in children.values():
+                harness.stop_pid(child.pid, grace=10, child=child)
+                child.wait(timeout=10)
             _drop_dead(pids, starttimes)
             write_state(state_path, state)
             harness.cleanup(label)

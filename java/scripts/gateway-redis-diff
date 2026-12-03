@@ -576,10 +576,14 @@ def scenario(label, state, extra_pids, lines):
     )
 
     redis_exec(label, "ECHO", "frj-step-3")
-    harness.stop_pid(int(state["pids"]["device-sim"]), grace=5)
+    harness.stop_pid(int(state["pids"]["device-sim"]), grace=5,
+                     expected_start=(state.get("starttimes") or {}).get("device-sim"))
     env = frstack.service_env("device-sim", state["database_url"], state["redis_addr"], state["urls"], grpc)
-    pid = frstack.spawn(state["bin_dir"] + "/device-sim", env, harness.REPO / "build" / "frstack" / label / "device-sim-2.log")
-    extra_pids.append(pid)
+    with harness.registering_child():
+        child = frstack.spawn(state["bin_dir"] + "/device-sim", env,
+                              harness.REPO / "build" / "frstack" / label / "device-sim-2.log")
+        pid = child.pid
+        extra_pids[pid] = child
     wait_until("generation 2", lambda: '"generation":2' in redis_exec(label, "GET", "relay:presence:vacuum-floor-2"), 20)
     # The control-api outbox writes device.session.started after the session POST.
     # Presence can show generation 2 first. Wait so that XADD stays in this step on both sides.
@@ -625,8 +629,9 @@ def scenario(label, state, extra_pids, lines):
     time.sleep(1)
 
     redis_exec(label, "ECHO", "frj-step-6")
-    harness.stop_pid(pid, grace=5)
-    extra_pids.remove(pid)
+    harness.stop_pid(pid, grace=5, child=extra_pids[pid])
+    child.wait(timeout=10)
+    del extra_pids[pid]
     time.sleep(1.5)
 
 
@@ -642,7 +647,7 @@ def capture(label, java):
     lines = []
     stop = threading.Event()
     holder = {}
-    extra = []
+    extra = {}
 
     def run_up():
         try:
@@ -697,8 +702,9 @@ def capture(label, java):
         stop.set()
         monitor.terminate()
         reader.join(timeout=2)
-        for pid in list(extra):
-            harness.stop_pid(int(pid), grace=3)
+        for pid, child in extra.items():
+            harness.stop_pid(pid, grace=3, child=child)
+            child.wait(timeout=10)
     out = monitor_path(label)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
