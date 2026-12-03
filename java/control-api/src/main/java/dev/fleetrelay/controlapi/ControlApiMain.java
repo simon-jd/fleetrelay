@@ -4,6 +4,7 @@ import dev.fleetrelay.config.GoConfig;
 import dev.fleetrelay.config.ListenAddress;
 import dev.fleetrelay.core.Store;
 import dev.fleetrelay.core.memory.MemoryStore;
+import dev.fleetrelay.runtime.GoDns;
 import dev.fleetrelay.store.PgBounds;
 import dev.fleetrelay.store.PostgresStore;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +21,8 @@ public final class ControlApiMain {
     private ControlApiMain() {}
 
     public static void main(String[] args) {
+        // Go resolves a name on every dial; drop the JDK's 10 s negative lookup cache before any lookup.
+        GoDns.noNegativeCache();
         // Go has no locale. Jackson's case-insensitive property matching and every String.toLowerCase() without a
         // locale would otherwise follow the JVM default (Turkish folds U+0130 to i, so "device_\u0130d" would bind).
         Locale.setDefault(Locale.ROOT);

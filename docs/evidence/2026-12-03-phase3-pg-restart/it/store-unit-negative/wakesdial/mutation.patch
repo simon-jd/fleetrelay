@@ -1,0 +1,11 @@
+--- a/java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PgPhysicalDataSource.java
++++ b/java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PgPhysicalDataSource.java
+@@ -166,8 +166,6 @@
+             if (pooled) {
+                 Thread current = Thread.currentThread();
+                 creators.add(current);
+-                backingOff.remove(current);
+-                anyBackingOff = !backingOff.isEmpty();
+                 if (woken.remove(current)) {
+                     // The wake's interrupt (sent under this monitor). A close's interrupt follows closing = true,
+                     // which the check above has already refused.

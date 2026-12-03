@@ -1,0 +1,11 @@
+--- a/java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PostgresStore.java
++++ b/java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PostgresStore.java
+@@ -229,7 +229,7 @@
+             if (physical.creatorBackingOff()) {
+                 var pool = getHikariPoolMXBean();
+                 if (pool == null || pool.getIdleConnections() == 0) {
+-                    int ended = physical.wakeCreators();
++                    int ended = 0;
+                     if (pool instanceof HikariPool hikari) {
+                         for (int i = 0; i < ended; i++) {
+                             // waiting > queue size always holds, so this queues exactly one creator
