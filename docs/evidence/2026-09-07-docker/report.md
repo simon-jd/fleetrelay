@@ -115,7 +115,7 @@ Use `scripts/build-docker-lab.py --baseline <extracted-baseline>` and
 Source base commit `84206e198423529c244ef4ac12072230a004e8df` is old local HEAD; current code and
 baseline both include local changes. Do not claim a permalink or hosted CI run.
 
-Raw archive: `/home/postedism/Desktop/Find work/jd-resume-tailor/backups/fleetrelay-docker-20260907T232637Z-675d445b/verification`.
+Raw archive: `<private-path>`.
 It retains original per-command `performance.json`, runtime statistics, images/
 build logs, service/fault logs, journals, the logical dump, test JSON, coverage,
 failed harness run and exact starting worktree. `summary.json` records hashes.

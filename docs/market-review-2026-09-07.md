@@ -2,17 +2,17 @@
 
 ## Context restored
 
-Current repository: `/home/postedism/Desktop/Go FleetRelay`, branch `main`, local
+Current repository: `<repo>`, branch `main`, local
 HEAD `84206e198423529c244ef4ac12072230a004e8df`. The starting tree already contained
 the September 6 delivery-intent work; this update preserves and extends it.
 Both local commits, service/store code, tests, schema, Compose/CI and production
 ADRs were inspected. No applicable AGENTS.md was found in the repository or its
 ancestor directories. The production specifications remain targets.
 
-The current banks are `Desktop/Find work/jd-resume-tailor/data/experience_bank.json`
+The current banks are `<private-path>`
 and `project_evidence_bank.json`; their existing FleetRelay ID is
 `project-jdinseattle-fleetrelay`. The supplied
-`/home/postedism/Downloads/Project Experience Bank Generator.md` was available and
+`<private-path>` was available and
 read. Its older macOS paths and suggestions to invent production/results are
 superseded by the user's current paths and explicit evidence-only instructions.
 The experience array and evidence schema 1.0 are preserved.

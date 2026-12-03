@@ -4,8 +4,8 @@
 
 Reviewed the clean starting tree at `84206e1`, both commits, README, Go services,
 tests, deployment configuration and production ADRs. The current banks were found
-initially under `/home/postedism/Desktop/Find zwork/jd-resume-tailor/data/`.
-During this task the parent was renamed to **`/home/postedism/Desktop/Find work/jd-resume-tailor/data/`**; the banks were relocated and reread. Neither initially contained
+initially under `<private-path>`.
+During this task the parent was renamed to **`<private-path>`**; the banks were relocated and reread. Neither initially contained
 FleetRelay at the initial read. The experience bank uses an `experiences` array;
 the evidence bank retains schema `1.0`, a `projects` map and an `evidence` array.
 Local Codex history/session files were accessible as leads. A home-directory
