@@ -296,7 +296,7 @@ def run(args, root=None):
                 online = set()
                 if st == 200:
                     try:
-                        online = {d["device_id"] for d in json.loads(data).get("devices", []) if d.get("state") == "ONLINE"}
+                        online = {d["device_id"] for d in (json.loads(data).get("devices") or []) if d.get("state") == "ONLINE"}
                     except (ValueError, AttributeError):
                         online = set()
                 last = {"status": st, "online": sorted(online)}

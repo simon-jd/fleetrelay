@@ -7,21 +7,31 @@
 # The copy below accepts whichever single *.jar the module emitted. A second repackage execution is a bug:
 # it runs the goal twice, and *.jar.original is not a *.jar so it does not count.
 # MAVEN_ARGS adds flags, e.g. "-Pspike" for the phase-0 spike module, which is outside the default reactor.
+# MAVEN_CACHE_ID is the BuildKit cache id for the wrapper distribution and the local repository. The default
+# fleetrelay-java-m2 is what the lab builds use (they pass no cache argument). An empty-cache build passes a fresh id.
+# The build stage installs unzip so the wrapper downloads the .zip and checks distributionSha256Sum. Without unzip the
+# wrapper falls back to the .tar.gz, and that check (the .zip digest) fails.
 #
 # Runtime contract (matches tests/docker/compose.yml): read-only root fs, only /tmp writable (tmpfs, mounted noexec),
-# all caps dropped, no-new-privileges, 1 CPU / 256 MiB / 128 pids, healthcheck `wget -q -O /dev/null http://127.0.0.1:PORT/readyz`.
+# all caps dropped, no-new-privileges, 1 CPU / 256 MiB / 128 pids. Compose adds
+# `wget -q -O /dev/null http://127.0.0.1:PORT/readyz` on the HTTP services. Those images leave Healthcheck unset.
+# Only the device-sim image has a HEALTHCHECK: healthy after the first accepted session writes
+# /tmp/fleetrelay-device-sim.ready. SERVICE selects that stage (control-api, dispatcher, stream-gateway, device-sim,
+# spike). The global ARG is what `FROM final-${SERVICE}` reads; the lab and the spike build pass SERVICE and nothing else.
 ARG JAVA_VERSION=25
+ARG SERVICE
 
 FROM eclipse-temurin:${JAVA_VERSION}-jdk AS build
 ARG SERVICE
 ARG MAVEN_ARGS=""
+ARG MAVEN_CACHE_ID=fleetrelay-java-m2
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY api/ api/
 COPY java/ java/
-# The cache mount keeps ~/.m2 (wrapper distribution + dependencies) across builds; it is not part of any layer. Its own
-# id keeps it apart from other projects' /root/.m2 caches; "locked" serialises the parallel lab builds, because
-# concurrent Maven processes must not write one local repository.
-RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked \
+# The cache mount keeps ~/.m2 across builds; it is not part of any layer. "locked" serialises the parallel lab builds,
+# because concurrent Maven processes must not write one local repository. The id is MAVEN_CACHE_ID (default above).
+RUN --mount=type=cache,id=${MAVEN_CACHE_ID},target=/root/.m2,sharing=locked \
     test -n "${SERVICE}" \
  && chmod +x java/mvnw \
  && java/mvnw -f java/pom.xml -B -q ${MAVEN_ARGS} -pl "${SERVICE}" -am package -DskipTests \
@@ -43,7 +53,7 @@ RUN set -eu; \
     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ; \
     ls -l /src/native
 
-FROM eclipse-temurin:${JAVA_VERSION}-jre
+FROM eclipse-temurin:${JAVA_VERSION}-jre AS runtime
 # The user and group must be named fleetrelay: scripts/verify-docker-lab.py asserts Config.User == "fleetrelay",
 # exactly as for the Go image (go-service.Dockerfile). uid 100 / gid 101 are what the Go images get from alpine's
 # adduser -S, so the device-sim journal volume (/var/lib/fleetrelay) stays writable when a lab run swaps a Go image
@@ -73,3 +83,20 @@ USER fleetrelay
 # stage); it sits here, not in JAVA_TOOL_OPTIONS, so a variant that replaces those options keeps epoll.
 # --enable-native-access allows that System.loadLibrary call instead of warning on every start.
 ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=/app/native", "-jar", "/app/app.jar"]
+
+# Same runtime configuration as above. No HEALTHCHECK instruction: `docker image inspect` Healthcheck stays null
+# (`HEALTHCHECK NONE` would set a value, which these images must not have).
+FROM runtime AS final-control-api
+FROM runtime AS final-dispatcher
+FROM runtime AS final-stream-gateway
+FROM runtime AS final-spike
+
+# device-sim only. The marker is a JVM system property, not an environment variable. /tmp is the lab's only writable
+# path (tmpfs, noexec). start-period covers a cold JVM on 1 CPU / 256 MiB plus gateway start; start-interval is short
+# so `compose up --wait` returns when the marker appears. Failures inside the start period do not count as unhealthy.
+FROM runtime AS final-device-sim
+ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=/app/native", "-Dfleetrelay.devicesim.readyFile=/tmp/fleetrelay-device-sim.ready", "-jar", "/app/app.jar"]
+HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --start-interval=1s --retries=10 \
+    CMD ["test", "-f", "/tmp/fleetrelay-device-sim.ready"]
+
+FROM final-${SERVICE}

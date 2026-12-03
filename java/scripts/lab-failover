@@ -257,7 +257,7 @@ def online(api):
     code, result = http(api, "/v1/devices")
     if code != 200 or not isinstance(result, dict):
         return False
-    return set(DEVICE_IDS) <= {d["device_id"] for d in result.get("devices", []) if d.get("state") == "ONLINE"}
+    return set(DEVICE_IDS) <= {d["device_id"] for d in (result.get("devices") or []) if d.get("state") == "ONLINE"}
 
 
 SESSION_COLUMNS = ("device_id, gateway_id, session_generation, extract(epoch from started_at)::float8 AS started_epoch, "

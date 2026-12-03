@@ -8,11 +8,15 @@ import dev.fleetrelay.runtime.Ctx;
 import fleetrelay.v1.Relay;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * {@code main} and {@code run} of {@code cmd/device-sim/main.go}: the reconnect loop across {@code GATEWAY_GRPC_ADDR}
@@ -34,6 +38,11 @@ final class Simulator {
     static final Duration HEARTBEAT_PERIOD = Duration.ofSeconds(5);
     static final Duration FIRST_BACKOFF = Duration.ofSeconds(1);
     static final Duration MAX_BACKOFF = Duration.ofSeconds(8);
+    /**
+     * When this system property names a path, the first {@code ServerHello} writes that file once. Unset: nothing is
+     * written. The device-sim image sets it; no environment variable is added.
+     */
+    static final String READY_FILE_PROPERTY = "fleetrelay.devicesim.readyFile";
     static final List<String> CAPABILITIES =
             List.of("START_TASK", "PAUSE_TASK", "RESUME_TASK", "RETURN_HOME", "CANCEL_TASK", "QUERY_STATE");
 
@@ -75,6 +84,8 @@ final class Simulator {
     private final TickerFactory tickers;
     private final Exit exit;
     private final Dialer dialer;
+    /** Set when the ready-file write has been attempted, so a later session does not rewrite or log again. */
+    private final AtomicBoolean readinessNoted = new AtomicBoolean();
 
     Simulator(GoConfig config, DeviceState state, Slog log, Sleeper sleeper, TickerFactory tickers, Exit exit,
               Dialer dialer) {
@@ -143,6 +154,8 @@ final class Simulator {
                 return new IllegalStateException("missing server hello");
             }
             long generation = first.getHello().getSessionGeneration();
+            // The gateway sends ServerHello only after the device-row commit has returned.
+            noteSessionAccepted();
             startHeartbeat(sessionCtx, stream, generation);
             while (true) {
                 Relay.ConnectResponse m = stream.recv();
@@ -184,6 +197,26 @@ final class Simulator {
     static String resultName(Relay.CommandAck ack) {
         Relay.AckResult r = Relay.AckResult.forNumber(ack.getResultValue());
         return r != null ? r.name() : Integer.toString(ack.getResultValue());
+    }
+
+    /**
+     * One attempt per process, after the first {@code ServerHello}. A failed write is logged once and ignored; the
+     * session continues, and the file is never deleted or rewritten.
+     */
+    private void noteSessionAccepted() {
+        String path = System.getProperty(READY_FILE_PROPERTY);
+        if (path == null || path.isBlank()) {
+            return;
+        }
+        if (!readinessNoted.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            Files.writeString(Path.of(path), "ready\n", StandardCharsets.UTF_8);
+            log.info("device simulator ready", "path", path);
+        } catch (Exception failure) {
+            log.warn("device simulator ready file", "error", failure);
+        }
     }
 
     private void startHeartbeat(Ctx sessionCtx, RelayStream stream, long generation) {

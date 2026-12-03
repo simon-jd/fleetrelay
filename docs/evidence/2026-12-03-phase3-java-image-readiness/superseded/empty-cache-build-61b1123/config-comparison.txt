@@ -1,0 +1,7 @@
+Image Config (docker image inspect -f '{{json .Config}}') of the images built here, compared key by key with
+reference/config-<service>.json: the same service built from java-track 61b1123's Dockerfile with only its build
+stage patched (unzip installed, private cache id), so the runtime stage is 61b1123's.
+control-api: identical
+dispatcher: identical
+stream-gateway: identical
+device-sim: {"Entrypoint": {"reference": ["java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=/app/native", "-jar", "/app/app.jar"], "this package": ["java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=/app/native", "-Dfleetrelay.devicesim.readyFile=/tmp/fleetrelay-device-sim.ready", "-jar", "/app/app.jar"]}, "Healthcheck": {"reference": null, "this package": {"Interval": 10000000000, "Retries": 10, "StartInterval": 1000000000, "StartPeriod": 120000000000, "Test": ["CMD", "test", "-f", "/tmp/fleetrelay-device-sim.ready"], "Timeout": 3000000000}}}

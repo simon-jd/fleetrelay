@@ -1,0 +1,10 @@
+--- deploy/docker/java-service.Dockerfile (this package)
++++ private copy (negative control b)
+@@ -96,7 +96,5 @@
+ # so `compose up --wait` returns when the marker appears. Failures inside the start period do not count as unhealthy.
+ FROM runtime AS final-device-sim
+ ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=/app/native", "-Dfleetrelay.devicesim.readyFile=/tmp/fleetrelay-device-sim.ready", "-jar", "/app/app.jar"]
+-HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --start-interval=1s --retries=10 \
+-    CMD ["test", "-f", "/tmp/fleetrelay-device-sim.ready"]
+ 
+ FROM final-${SERVICE}
