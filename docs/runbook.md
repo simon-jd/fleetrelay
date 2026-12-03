@@ -329,3 +329,73 @@ docker compose -p fleetrelay-evidence-lab -f tests/docker/compose.yml --profile 
 The [executed report](evidence/2026-09-07-docker/report.md) separates container,
 simulator, hardware, cloud and production evidence. No hosting, cloud account,
 physical device or production traffic is involved.
+
+<!-- java-runbook -->
+## Java implementation
+
+The Java services are a Maven multi-module build under `java/`. Build them only through `java/scripts/mvn`, which selects a JDK at specification version 25 or newer (`java/scripts/mvn` lines 1-3 and 16-24). Passing `verify` to that script and leaving out `-DskipTests` runs the unit tests and the integration tests. The integration tests need Docker.
+
+`scripts/build-docker-lab.py` with `--image-set java` builds four images from `deploy/docker/java-service.Dockerfile`: `fleetrelay-java-control-api:candidate`, `fleetrelay-java-stream-gateway:candidate`, `fleetrelay-java-dispatcher:candidate`, and `fleetrelay-java-device-sim:candidate` (`scripts/build-docker-lab.py` lines 4-6 and 11-14). Those are the image names in `deploy/compose/docker-compose.java.yml`. On a shared host, hold the lab lock `/tmp/frj-docker-lab.lock` while retagging these images. The lab runners require each running `fleetrelay-*` container to use the image id its tag resolved to (`java/scripts/labkit.py` lines 742-759; `java/scripts/lab-run` lines 24-26 and 248-258). The lock itself is `java/scripts/labkit.py` lines 3-4 and 46.
+
+Environment variables, listen ports, `/healthz`, `/readyz`, and the Prometheus metrics are the Go services'. The names and responses are in `docs/java-port/contract-inventory.md` sections 2, 3, 4, 9, and 10. The Java compose file does not change them: its header says ports, environment, and healthchecks come from `deploy/compose/docker-compose.yml` unchanged (`deploy/compose/docker-compose.java.yml` lines 4-5).
+
+```bash
+java/scripts/mvn -B -DskipTests package
+flock /tmp/frj-docker-lab.lock python3 scripts/build-docker-lab.py --image-set java --output build/docker-lab-java
+docker image ls 'fleetrelay-java-*'
+```
+
+The compose demo stacks `deploy/compose/docker-compose.java.yml` on `deploy/compose/docker-compose.yml`. It binds fixed host ports, and it was not started on the shared build host. The up and down lines in the next block were checked with `config -q` only. The published host ports are 8080 (control-api), 8081 and 9090 (gateway-a), 8083 and 9091 (gateway-b), 8082 (dispatcher metrics), 3000 (console), 4317 and 4318 (collector), 9092 (Prometheus), and 3001 (Grafana) (`deploy/compose/docker-compose.yml` lines 70, 95, 118, 138, 186, 202, 212, and 226). The Java override does not change them. After a start, the checks are that "Start and verify" section, on the same ports and endpoints. The block copies `deploy/compose/.env.example` to the env file the Go section creates.
+
+```bash
+cp deploy/compose/.env.example deploy/compose/.env
+docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.java.yml up --build -d
+docker compose --env-file deploy/compose/.env -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.java.yml down
+```
+
+`java/scripts/lab-run` wraps `scripts/verify-docker-lab.py` at `--phase reliability` and passes `--image-set` plus repeatable `--service` (`java/scripts/lab-run` lines 10-11 and 19-20). Each service is control-api, gateway-a, gateway-b, dispatcher, or device-sim, and each value is go or java.
+
+The compose project is `frj-<label>`. The default output directory is build/<runner>/<label> (`java/scripts/labkit.py` lines 288-289): build/lab-run/<label> (`java/scripts/lab-run` line 18), build/lab-failover/<label> (`java/scripts/lab-failover` line 327), and build/console-e2e/<label> (`java/scripts/console-e2e` line 198). The attempt record is `run.json` (`java/scripts/lab-run` line 27; `java/scripts/labkit.py` lines 49-52). The host lock is `/tmp/frj-docker-lab.lock` (`java/scripts/labkit.py` lines 3-4 and 46). Cleanup runs on every exit path (`java/scripts/lab-run` lines 20-22, `java/scripts/lab-failover` lines 10-11, `java/scripts/console-e2e` line 27). Exit 0 is pass, 1 is a failed check, and 2 is a harness or setup error (`java/scripts/labkit.py` lines 18-19).
+
+The attempt ledger defaults to `.local/state/frj-docker-lab/attempts.jsonl` in the account home directory recorded by the password database. A changed HOME environment variable does not move it (`java/scripts/labkit.py` lines 10-11 and 140-142). `--ledger` selects another file. A label that starts with `p3-` is reserved: it uses only that default ledger, it must be unique there, and its output stays under build/<runner>/ (`java/scripts/labkit.py` lines 11-12 and 145-158). Operators must not use a `p3-` label.
+
+`java/scripts/lab-failover` passes only when every submission was accepted, every accepted command succeeded, at least one command crossed the failover, every device's newest session is on the surviving gateway, every command id is a key of that device's journal executed map, each device's simulated effect count grew by exactly the number of this run's command ids on that device, and the image provenance check passed (`java/scripts/lab-failover` lines 27-34).
+
+`java/scripts/console-e2e` runs the demo topology with the override in `tests/e2e/docker-compose.override.yml`. That file publishes host ports 13000, 13001, 18080-18083, and 19090-19092 (lines 3-28). The runner refuses to start, exit 2, when one of those host ports is already in use (`java/scripts/console-e2e` lines 15-16). Unlike the compose demo, it was run on the shared build host: these fixed high ports are not the services' default ports, and the runner checks that they are free first.
+
+Each runner refuses a label whose output directory already holds `run.json` or `result.json` (`java/scripts/labkit.py` lines 292-302), and a compose project `frj-<label>` that already has a container, network, or volume (`java/scripts/labkit.py` lines 698-701; `java/scripts/lab-run` lines 18-19). Pick a new label for each attempt. Transcripts of the commands in this section are in `docs/evidence/2026-12-03-java-runbook/`.
+
+The next block runs the reliability phase on all Java images, then a mix: the image set is go, with gateway-b and device-sim overridden to java, so control-api, gateway-a, and dispatcher stay on the Go images.
+
+```bash
+java/scripts/lab-run --label rb-java --image-set java --build --ledger build/lab-ledger.jsonl
+java/scripts/lab-run --label rb-mix --image-set go --service gateway-b=java --service device-sim=java --build --ledger build/lab-ledger.jsonl
+```
+
+Gateway failover with a Go gateway-a and a Java gateway-b. `--rest java` puts control-api, dispatcher, and the device simulators on the Java images (`java/scripts/lab-failover` lines 8-9).
+
+```bash
+java/scripts/lab-failover --label rb-failover --gateway-a go --gateway-b java --rest java --build --ledger build/lab-ledger.jsonl
+```
+
+Console end-to-end against the Java images.
+
+```bash
+java/scripts/console-e2e --label rb-console --image-set java --build --ledger build/lab-ledger.jsonl
+```
+
+An operator sees these differences from the Go services.
+
+JVM and Spring start-up is slower than Go. `docs/java-port/phase2/P2-8.md` line 179 records, for device-sim on a loaded host, 1.26-3.97 s to the first slog line and a first gateway contact 2.4-5.4 s after spawn against Go's 1.01 s. The Java device simulator reaches its first accepted session later (`docs/java-port/phase3/P3-19.md` line 21). The device-sim image is healthy only after that session: the healthcheck tests `/tmp/fleetrelay-device-sim.ready`, with a start period of 120 s (`deploy/docker/java-service.Dockerfile` lines 94-100; `docs/java-port/phase3/P3-19.md` lines 84-88).
+
+SIGTERM or SIGINT to process exit takes about 364 ms for device-sim, against 1-17 ms in Go, and the exit code is 0 (`docs/java-port/phase2/P2-8.md` line 180). control-api installs no signal handler, so SIGTERM ends it with exit 143 (`docs/adr/020-java-port.md` lines 244 and 329). In the JVM start window before main runs, SIGHUP, SIGINT, and SIGTERM exit 129, 130, and 143 (`docs/java-port/phase2/P2-8.md` line 37). Shutdown order is the order in `docs/adr/020-java-port.md` lines 239-244.
+
+The dispatcher holds one extra PostgreSQL backend for leadership (`docs/adr/021-dispatcher-leadership-connection.md`).
+
+The images set `JAVA_TOOL_OPTIONS` in `deploy/docker/java-service.Dockerfile` line 80: MaxRAMPercentage=50, InitialRAMPercentage=25, Xss512k, MaxDirectMemorySize=32m, ReservedCodeCacheSize=48m, MaxMetaspaceSize=128m, and ExitOnOutOfMemoryError. The lab limit on each application container is 256 MiB (`tests/docker/compose.yml` line 10; `deploy/docker/java-service.Dockerfile` lines 16 and 75). The compose demo sets no memory or CPU limit, so these percentages are of the host's memory: each JVM container starts with a heap of a quarter of host memory and may grow to half. To get close to the lab sizing, give the demo containers a memory limit, or override `JAVA_TOOL_OPTIONS`; replacing it drops every other cap on that line (`deploy/docker/java-service.Dockerfile` line 79).
+
+Behaviour differences are listed in `docs/java-port/contract-inventory.md` section 16 (the heading is at line 730). This section does not restate them.
+
+Production deployment and the phase 4-7 measurements are not covered here.
+<!-- /java-runbook -->
+

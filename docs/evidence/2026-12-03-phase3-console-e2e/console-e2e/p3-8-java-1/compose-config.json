@@ -1,0 +1,714 @@
+{
+  "name": "frj-p3-8-java-1",
+  "networks": {
+    "fleetrelay": {
+      "name": "frj-p3-8-java-1_fleetrelay",
+      "ipam": {}
+    }
+  },
+  "services": {
+    "control-api": {
+      "build": {
+        "context": "<repo>",
+        "dockerfile": "deploy/docker/java-service.Dockerfile",
+        "args": {
+          "SERVICE": "control-api"
+        }
+      },
+      "command": null,
+      "depends_on": {
+        "migrate": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "otel-collector": {
+          "condition": "service_started",
+          "required": true
+        },
+        "redis": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "DATABASE_URL": "postgres://fleetrelay:fleetrelay-dev-only@postgres:5432/fleetrelay?sslmode=disable",
+        "DEV_OPERATOR_TOKEN": "dev-operator-token",
+        "DEV_VIEWER_TOKEN": "dev-viewer-token",
+        "GRPC_ADDR": ":9080",
+        "HTTP_ADDR": ":8080",
+        "INTERNAL_SHARED_TOKEN": "fleetrelay-compose-internal-only",
+        "JWT_DEV_SECRET": "replace-this-local-development-secret",
+        "LOG_LEVEL": "info",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "otel-collector:4317",
+        "OTEL_EXPORTER_OTLP_INSECURE": "true",
+        "REDIS_ADDR": "redis:6379"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:8080/healthz"
+        ],
+        "timeout": "3s",
+        "interval": "10s",
+        "retries": 12,
+        "start_period": "15s"
+      },
+      "image": "fleetrelay-java-control-api:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 8080,
+          "published": "18080",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "device-sim": {
+      "build": {
+        "context": "<repo>",
+        "dockerfile": "deploy/docker/java-service.Dockerfile",
+        "args": {
+          "SERVICE": "device-sim"
+        }
+      },
+      "command": null,
+      "depends_on": {
+        "gateway-a": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "gateway-b": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "ADAPTER_DELAY_MS": "10000",
+        "DEVICE_ID": "vacuum-floor-1",
+        "GATEWAY_GRPC_ADDR": "gateway-a:9090,gateway-b:9090",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "otel-collector:4317",
+        "OTEL_EXPORTER_OTLP_INSECURE": "true"
+      },
+      "image": "fleetrelay-java-device-sim:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "device-sim-floor-2": {
+      "build": {
+        "context": "<repo>",
+        "dockerfile": "deploy/docker/java-service.Dockerfile",
+        "args": {
+          "SERVICE": "device-sim"
+        }
+      },
+      "command": null,
+      "depends_on": {
+        "gateway-b": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "DEVICE_ID": "vacuum-floor-2",
+        "GATEWAY_GRPC_ADDR": "gateway-b:9090,gateway-a:9090"
+      },
+      "image": "fleetrelay-java-device-sim:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "device-sim-floor-3": {
+      "build": {
+        "context": "<repo>",
+        "dockerfile": "deploy/docker/java-service.Dockerfile",
+        "args": {
+          "SERVICE": "device-sim"
+        }
+      },
+      "command": null,
+      "depends_on": {
+        "gateway-a": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "DEVICE_ID": "vacuum-floor-3",
+        "GATEWAY_GRPC_ADDR": "gateway-a:9090,gateway-b:9090"
+      },
+      "image": "fleetrelay-java-device-sim:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "dispatcher": {
+      "build": {
+        "context": "<repo>",
+        "dockerfile": "deploy/docker/java-service.Dockerfile",
+        "args": {
+          "SERVICE": "dispatcher"
+        }
+      },
+      "command": null,
+      "depends_on": {
+        "control-api": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "redis": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "CONTROL_API_ADDR": "control-api:9080",
+        "DATABASE_URL": "postgres://fleetrelay:fleetrelay-dev-only@postgres:5432/fleetrelay?sslmode=disable",
+        "DEV_OPERATOR_TOKEN": "dev-operator-token",
+        "DEV_VIEWER_TOKEN": "dev-viewer-token",
+        "INTERNAL_SHARED_TOKEN": "fleetrelay-compose-internal-only",
+        "LOG_LEVEL": "info",
+        "METRICS_ADDR": ":8082",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "otel-collector:4317",
+        "OTEL_EXPORTER_OTLP_INSECURE": "true",
+        "REDIS_ADDR": "redis:6379"
+      },
+      "image": "fleetrelay-java-dispatcher:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 8082,
+          "published": "18082",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "gateway-a": {
+      "build": {
+        "context": "<repo>",
+        "dockerfile": "deploy/docker/java-service.Dockerfile",
+        "args": {
+          "SERVICE": "stream-gateway"
+        }
+      },
+      "command": null,
+      "depends_on": {
+        "control-api": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "redis": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "CONTROL_API_URL": "http://control-api:8080",
+        "DATABASE_URL": "postgres://fleetrelay:fleetrelay-dev-only@postgres:5432/fleetrelay?sslmode=disable",
+        "DEV_OPERATOR_TOKEN": "dev-operator-token",
+        "DEV_VIEWER_TOKEN": "dev-viewer-token",
+        "GATEWAY_ID": "gateway-a",
+        "GRPC_ADDR": ":9090",
+        "HTTP_ADDR": ":8081",
+        "INTERNAL_SHARED_TOKEN": "fleetrelay-compose-internal-only",
+        "LOG_LEVEL": "info",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "otel-collector:4317",
+        "OTEL_EXPORTER_OTLP_INSECURE": "true",
+        "REDIS_ADDR": "redis:6379",
+        "WS_ORIGINS": "localhost:3000"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:8081/healthz"
+        ],
+        "timeout": "3s",
+        "interval": "10s",
+        "retries": 12
+      },
+      "image": "fleetrelay-java-stream-gateway:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 8081,
+          "published": "18081",
+          "protocol": "tcp"
+        },
+        {
+          "mode": "ingress",
+          "target": 9090,
+          "published": "19090",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "gateway-b": {
+      "build": {
+        "context": "<repo>",
+        "dockerfile": "deploy/docker/java-service.Dockerfile",
+        "args": {
+          "SERVICE": "stream-gateway"
+        }
+      },
+      "command": null,
+      "depends_on": {
+        "control-api": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "redis": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "CONTROL_API_URL": "http://control-api:8080",
+        "DATABASE_URL": "postgres://fleetrelay:fleetrelay-dev-only@postgres:5432/fleetrelay?sslmode=disable",
+        "DEV_OPERATOR_TOKEN": "dev-operator-token",
+        "DEV_VIEWER_TOKEN": "dev-viewer-token",
+        "GATEWAY_ID": "gateway-b",
+        "GRPC_ADDR": ":9090",
+        "HTTP_ADDR": ":8081",
+        "INTERNAL_SHARED_TOKEN": "fleetrelay-compose-internal-only",
+        "LOG_LEVEL": "info",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "otel-collector:4317",
+        "OTEL_EXPORTER_OTLP_INSECURE": "true",
+        "REDIS_ADDR": "redis:6379",
+        "WS_ORIGINS": "localhost:3000"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:8081/healthz"
+        ],
+        "timeout": "3s",
+        "interval": "10s",
+        "retries": 12
+      },
+      "image": "fleetrelay-java-stream-gateway:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 8081,
+          "published": "18083",
+          "protocol": "tcp"
+        },
+        {
+          "mode": "ingress",
+          "target": 9090,
+          "published": "19091",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "grafana": {
+      "command": null,
+      "depends_on": {
+        "prometheus": {
+          "condition": "service_started",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "GF_SECURITY_ADMIN_PASSWORD": "fleetrelay-dev-only",
+        "GF_SECURITY_ADMIN_USER": "admin",
+        "GF_USERS_ALLOW_SIGN_UP": "false"
+      },
+      "image": "grafana/grafana:12.1.1",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 3000,
+          "published": "13001",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<repo>/deploy/observability/grafana/provisioning",
+          "target": "/etc/grafana/provisioning",
+          "read_only": true,
+          "bind": {}
+        },
+        {
+          "type": "bind",
+          "source": "<repo>/deploy/observability/grafana/dashboards",
+          "target": "/var/lib/grafana/dashboards",
+          "read_only": true,
+          "bind": {}
+        },
+        {
+          "type": "volume",
+          "source": "grafana-data",
+          "target": "/var/lib/grafana",
+          "volume": {}
+        }
+      ]
+    },
+    "migrate": {
+      "command": [
+        "psql",
+        "-X",
+        "--set",
+        "ON_ERROR_STOP=1",
+        "--single-transaction",
+        "--file",
+        "/migrations/apply.sql"
+      ],
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "PGDATABASE": "fleetrelay",
+        "PGHOST": "postgres",
+        "PGPASSWORD": "fleetrelay-dev-only",
+        "PGUSER": "fleetrelay"
+      },
+      "image": "postgres:17.6-alpine",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<repo>/migrations",
+          "target": "/migrations",
+          "read_only": true,
+          "bind": {}
+        }
+      ]
+    },
+    "otel-collector": {
+      "command": [
+        "--config=/etc/otelcol-contrib/config.yaml"
+      ],
+      "entrypoint": null,
+      "image": "otel/opentelemetry-collector-contrib:0.135.0",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<repo>/deploy/observability/otel-collector.yml",
+          "target": "/etc/otelcol-contrib/config.yaml",
+          "read_only": true,
+          "bind": {}
+        }
+      ]
+    },
+    "postgres": {
+      "command": null,
+      "entrypoint": null,
+      "environment": {
+        "POSTGRES_DB": "fleetrelay",
+        "POSTGRES_PASSWORD": "fleetrelay-dev-only",
+        "POSTGRES_USER": "fleetrelay"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"
+        ],
+        "timeout": "3s",
+        "interval": "5s",
+        "retries": 12
+      },
+      "image": "postgres:17.6-alpine",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "postgres-data",
+          "target": "/var/lib/postgresql/data",
+          "volume": {}
+        }
+      ]
+    },
+    "prometheus": {
+      "command": [
+        "--config.file=/etc/prometheus/prometheus.yml",
+        "--storage.tsdb.retention.time=7d",
+        "--web.enable-lifecycle"
+      ],
+      "depends_on": {
+        "control-api": {
+          "condition": "service_started",
+          "required": true
+        },
+        "dispatcher": {
+          "condition": "service_started",
+          "required": true
+        },
+        "gateway-a": {
+          "condition": "service_started",
+          "required": true
+        },
+        "gateway-b": {
+          "condition": "service_started",
+          "required": true
+        },
+        "otel-collector": {
+          "condition": "service_started",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "image": "prom/prometheus:v3.6.0",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 9090,
+          "published": "19092",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<repo>/deploy/observability/prometheus.yml",
+          "target": "/etc/prometheus/prometheus.yml",
+          "read_only": true,
+          "bind": {}
+        },
+        {
+          "type": "bind",
+          "source": "<repo>/deploy/observability/alerts.yml",
+          "target": "/etc/prometheus/alerts.yml",
+          "read_only": true,
+          "bind": {}
+        },
+        {
+          "type": "volume",
+          "source": "prometheus-data",
+          "target": "/prometheus",
+          "volume": {}
+        }
+      ]
+    },
+    "redis": {
+      "command": [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec"
+      ],
+      "entrypoint": null,
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "redis-cli",
+          "ping"
+        ],
+        "timeout": "3s",
+        "interval": "5s",
+        "retries": 12
+      },
+      "image": "redis:8.2-alpine",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "redis-data",
+          "target": "/data",
+          "volume": {}
+        }
+      ]
+    },
+    "web": {
+      "build": {
+        "context": "<repo>/web",
+        "dockerfile": "Dockerfile"
+      },
+      "command": null,
+      "depends_on": {
+        "control-api": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "gateway-a": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1/"
+        ],
+        "timeout": "3s",
+        "interval": "10s",
+        "retries": 12
+      },
+      "image": "fleetrelay-lab-web:candidate",
+      "init": true,
+      "networks": {
+        "fleetrelay": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 80,
+          "published": "13000",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    }
+  },
+  "volumes": {
+    "grafana-data": {
+      "name": "frj-p3-8-java-1_grafana-data"
+    },
+    "postgres-data": {
+      "name": "frj-p3-8-java-1_postgres-data"
+    },
+    "prometheus-data": {
+      "name": "frj-p3-8-java-1_prometheus-data"
+    },
+    "redis-data": {
+      "name": "frj-p3-8-java-1_redis-data"
+    }
+  },
+  "x-service-defaults": {
+    "init": true,
+    "networks": [
+      "fleetrelay"
+    ],
+    "restart": "unless-stopped",
+    "security_opt": [
+      "no-new-privileges:true"
+    ]
+  },
+  "x-service-env": {
+    "DATABASE_URL": "postgres://fleetrelay:fleetrelay-dev-only@postgres:5432/fleetrelay?sslmode=disable",
+    "DEV_OPERATOR_TOKEN": "dev-operator-token",
+    "DEV_VIEWER_TOKEN": "dev-viewer-token",
+    "INTERNAL_SHARED_TOKEN": "fleetrelay-compose-internal-only",
+    "LOG_LEVEL": "info",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "otel-collector:4317",
+    "OTEL_EXPORTER_OTLP_INSECURE": "true",
+    "REDIS_ADDR": "redis:6379"
+  }
+}
