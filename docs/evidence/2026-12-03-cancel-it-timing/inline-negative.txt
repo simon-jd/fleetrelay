@@ -1,0 +1,126 @@
+Negative controls for OpenCancelIT.inlineCloseLeavesHikariWorkers after the state-based hold.
+Each control is a private copy. The worktree sources were not used for these runs.
+Command (offline, one method), from the copy:
+
+env FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -o -pl fleetrelay-store -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=OpenCancelIT#inlineCloseLeavesHikariWorkers -Dfailsafe.failIfNoSpecifiedTests=false
+
+The two terminated-adder copies also set FLEETRELAY_DIAG_DRAIN=1 and FLEETRELAY_DIAG_TRACE=1.
+JDK: Temurin 25.0.5+8. Maven 3.9.16 via java/scripts/mvn.
+Base SHA 955426ebb9d6e34901311929f29822a82ec8ed9b.
+
+N-2 harness. The copy drops the inline-close option (the test calls run with a null option,
+so the child is not started with -Dfleetrelay.store.inline-close=true and the harness hooks
+stay unset). The store still honors the property; the property is just not set.
+Maven exit 1. BUILD FAILURE.
+OpenCancelIT.inlineCloseLeavesHikariWorkers:49
+java.lang.AssertionError: Expecting code to raise a throwable.
+Tests run 1, Failures 1, Errors 0. Time elapsed 6.034 s.
+Child log: no inline-hold line.
+  opener interrupted=true
+  joined in 24 ms
+  connector tasks=0, holder tokens=0
+  JVM-LIVE-ACK
+Thread dump: 0 lines containing fleetrelay-pg-worker.
+The failure is the workers assertion. Exit was 0, the log lines above are present, and the
+dump file exists, so the control did not pass by a crash, a join timeout, or a missing dump.
+The hold-line assertion is after the workers assertion and was not reached.
+
+N-2 store. The harness still passes -Dfleetrelay.store.inline-close=true and still queues the
+adder hold. The store copy ignores the property (runHere is forced false), so release runs on
+the private fleetrelay-pg-close thread. That thread is not interrupted. The hold returns when
+the thread is parked in awaitTermination (released=waiting), and the pool then finishes.
+Maven exit 1. BUILD FAILURE.
+OpenCancelIT.inlineCloseLeavesHikariWorkers:49
+java.lang.AssertionError: Expecting code to raise a throwable.
+Tests run 1, Failures 1, Errors 0. Time elapsed 5.907 s.
+Child log:
+  inline-hold accepted=true released=waiting active=1 queued=0 size=1
+  opener interrupted=true
+  joined in 56 ms
+  connector tasks=0, holder tokens=0
+  JVM-LIVE-ACK
+Thread dump: 0 lines containing fleetrelay-pg-worker.
+56 ms is under the harness slow-cancellation check (1500 ms). The same workers assertion
+failed before the released=left check. The previous design waited out a fixed 300 ms on this
+path (join 338 ms). This run does not.
+
+N-3 old race. The unfixed test and harness, against the terminated-adder interleaving
+(adder executor stopped with shutdownNow, caller spins until terminated, before pool.close).
+Maven exit 1. BUILD FAILURE.
+OpenCancelIT.inlineCloseLeavesHikariWorkers:44
+java.lang.AssertionError: Expecting code to raise a throwable.
+Tests run 1, Failures 1, Errors 0. Time elapsed 7.115 s.
+Child log:
+  adder Terminated before pool.close (pool size 0; before the stop: Running, pool size 1,
+    active 1, queued 2)
+  before pool.close: thread ctx-call, interrupted=true, closer still Running, housekeeper
+    not shut down, worker-count=2
+    housekeeper parked in DelayedWorkQueue.take
+    closer parked in LinkedBlockingQueue.poll
+  after pool.close: closer Terminated, housekeeper shutdown=true terminated=true,
+    worker-count=0
+  opener interrupted=true
+  joined in 67 ms
+  connector tasks=0, holder tokens=0
+  JVM-LIVE-ACK
+Thread dump: 0 lines containing fleetrelay-pg-worker.
+This is the original failure text.
+
+N-3 fixed test against the same forcing.
+Maven exit 1. BUILD FAILURE.
+OpenCancelIT.inlineCloseLeavesHikariWorkers:49
+java.lang.AssertionError: Expecting code to raise a throwable.
+Tests run 1, Failures 1, Errors 0. Time elapsed 5.921 s.
+Child log: no inline-hold line.
+  before the stop: Running, pool size 1, active 1, queued 3, completed 1
+  after the stop: Terminated, pool size 0, completed 2
+  The hold was queued behind the running creator. shutdownNow drops queued tasks, so the
+  hold never ran.
+  before pool.close: adder Terminated, closer Running, housekeeper not shut down,
+    worker-count=2
+  after pool.close: closer Terminated, housekeeper shutdown=true terminated=true,
+    worker-count=0
+  opener interrupted=true
+  joined in 68 ms
+  connector tasks=0, holder tokens=0
+  JVM-LIVE-ACK
+Thread dump: 0 lines containing fleetrelay-pg-worker.
+The forcing stops the adder before the hold runs. awaitTermination then sees a terminated
+executor and returns without the interrupt. The control fails at the workers assertion.
+It does not pass.
+
+N-3 fixed test, closer delayed 1 s between the adder stop and awaitTermination.
+A private copy of the harness keeps the hold on the real adder and replaces
+addConnectionExecutor with a subclass whose shutdown stops the real executor and then spins
+for 1 s. The spin does not clear the interrupt flag. awaitTermination is forwarded to the
+real executor after the spin.
+Maven exit 0. BUILD SUCCESS.
+Tests run 1, Failures 0, Errors 0. Time elapsed 6.975 s.
+Child log:
+  diag adder-stop-pause-ms=1000
+  opener interrupted=true
+  joined in 1024 ms
+  inline-hold accepted=true released=left active=1 queued=0 size=1
+  connector tasks=0, holder tokens=0
+  JVM-LIVE-ACK
+Thread dump: 2 lines containing fleetrelay-pg-worker.
+1024 ms is under the 1500 ms slow-cancellation check. The hold stayed through the spin
+because the closer was still inside HikariPool.shutdown and was not parked in
+Condition.awaitNanos. It released with left after shutdown was left. The defect is observed.
+
+N-3 previous design, same 1 s spin. The harness is the fixed 300 ms hold (the line has no
+release reason). The task returns during the spin, the executor reaches Terminated, and
+awaitTermination returns without seeing the interrupt.
+Maven exit 1. BUILD FAILURE.
+OpenCancelIT.inlineCloseLeavesHikariWorkers:49
+java.lang.AssertionError: Expecting code to raise a throwable.
+Tests run 1, Failures 1, Errors 0. Time elapsed 6.978 s.
+Child log:
+  diag adder-stop-pause-ms=1000
+  inline-hold accepted=true active=1 queued=3 size=1
+  opener interrupted=true
+  joined in 1032 ms
+  connector tasks=0, holder tokens=0
+  JVM-LIVE-ACK
+Thread dump: 0 lines containing fleetrelay-pg-worker.
+The previous 300 ms hold does not keep the defect observable across this 1 s gap.

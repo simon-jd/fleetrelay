@@ -1,0 +1,18 @@
+Repository root. Integration flag: FLEETRELAY_REQUIRE_INTEGRATION=1.
+JDK for these runs: Temurin 25.0.5+8. Maven: Apache Maven 3.9.16 via java/scripts/mvn.
+Base SHA: 955426ebb9d6e34901311929f29822a82ec8ed9b.
+Load: 16 busy platform threads for the 50-run loops: java -Dp49-load=1 -cp <classes> P49Load 16, source P49Load.java in this directory, compiled with javac from the same JDK. The load was stopped afterwards.
+
+Warmup, once each, online:
+
+java/scripts/mvn -B -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+java/scripts/mvn -B -pl fleetrelay-store -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=OpenCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+Loaded loops, 50 times each, offline (-o), same goals and filters:
+
+java/scripts/mvn -B -o -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+java/scripts/mvn -B -o -pl fleetrelay-store -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=OpenCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+Those runs printed readyz-elapsed-ms, readyz-from-arm-ms, ping-cancel-elapsed-ms, and the inline-close worker counts. The prints were removed afterwards. The tables in this directory are the copy. No test source and no main source is changed.
