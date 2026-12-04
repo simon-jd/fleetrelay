@@ -1,0 +1,15 @@
+--- a/java/stream-gateway/src/test/java/dev/fleetrelay/gateway/GatewayReadyzRedisCancelIT.java
++++ b/java/stream-gateway/src/test/java/dev/fleetrelay/gateway/GatewayReadyzRedisCancelIT.java
+@@ -99,7 +99,11 @@
+                     assertFalse(done.isDone(), "readyz is still waiting for the stalled PING");
+                     long left = System.nanoTime();
+                     client.close();
+-                    done.get(PROMPT.toMillis(), TimeUnit.MILLISECONDS);
++                    try {
++                        done.get(5, TimeUnit.SECONDS);
++                    } finally {
++                        System.out.println("readyz-elapsed-ms=" + ((System.nanoTime() - left) / 1_000_000L));
++                    }
+                     assertTrue(System.nanoTime() - left < PROMPT.toNanos());
+                     assertEquals(503, response.status);
+                     assertEquals("unavailable\n", response.body.toString(StandardCharsets.UTF_8));
