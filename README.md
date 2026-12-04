@@ -160,6 +160,8 @@ The [documentation index](docs/README.md) distinguishes target specifications fr
 
 `java/` holds a Java 25 / Spring Boot 4 port of the four services ([ADR-020](docs/adr/020-java-port.md)). The Go services stay the reference: the Java services keep the REST, WebSocket, gRPC, Redis, metric and environment-variable contracts, except for the deliberate deviations recorded in [contract inventory §16](docs/java-port/contract-inventory.md). Every Go test function has a Java counterpart ([test mapping](docs/java-port/test-mapping.md)). The phase-2 run of the commands below is recorded in [docs/evidence/2026-11-28-phase2-verify](docs/evidence/2026-11-28-phase2-verify/README.md).
 
+Phase 3 drove the Go and the Java services with the same external tests: the Docker lab reliability run with Java images, the Go/Java cross matrix, mixed Go and Java gateways with a gateway failover, and the React console e2e. The [phase-3 verification report](docs/java-port/phase3/verification-report.md) gives each result with the tree and the evidence it comes from, lists every Go/Java behaviour difference found or closed in phase 3 with its symptom, cause and fix, and states what phase 3 does not prove. The phase-3 package docs are indexed in [docs/java-port/phase3/README.md](docs/java-port/phase3/README.md).
+
 Run from the repository root. The harness needs Docker, Go, Python 3 and a JDK 25; `java/scripts/mvn` selects a JDK 25 even when `JAVA_HOME` is older.
 
 ```bash
