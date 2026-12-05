@@ -3,6 +3,7 @@ package dev.fleetrelay.dispatcher;
 import dev.fleetrelay.config.GoConfig;
 import dev.fleetrelay.config.ListenAddress;
 import dev.fleetrelay.runtime.Ctx;
+import dev.fleetrelay.runtime.GoDns;
 import dev.fleetrelay.runtime.GoSignal;
 import dev.fleetrelay.store.DispatcherLeadership;
 import dev.fleetrelay.store.PostgresStore;
@@ -26,6 +27,8 @@ public class DispatcherApplication {
     private static final Logger LOG = LoggerFactory.getLogger(DispatcherApplication.class);
 
     public static void main(String[] args) {
+        // Go resolves a name on every dial; drop the JDK's 10 s negative lookup cache before any lookup.
+        GoDns.noNegativeCache();
         SpringApplication application = new SpringApplication(DispatcherApplication.class);
         application.setWebApplicationType(WebApplicationType.NONE);
         application.setBannerMode(Banner.Mode.OFF);
