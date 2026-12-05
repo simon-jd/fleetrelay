@@ -9,7 +9,7 @@
 - Attempt ledger: one JSON line when an attempt starts and one when it ends, appended under an flock on the ledger.
   The default ledger is .local/state/frj-docker-lab/attempts.jsonl in the home directory of the password database
   (not $HOME). Labels starting with p3- use only the default ledger, are unique in it, and keep their output under
-  build/<runner>/.
+  build/<runner>/. Labels starting with p4- follow the same ledger rules and keep their output under build/perf/.
 - Code fingerprint: SHA-256 over the sorted lines "<path> <SHA-256 of the file>" for every file git lists
   (cached, others, exclude-standard) except docs/ and the root README.md; deleted files are skipped.
 - Compose cleanup and residual check by the com.docker.compose.project label; image provenance by docker inspect.
@@ -45,13 +45,14 @@ import harness
 
 DEFAULT_LOCK = "/tmp/frj-docker-lab.lock"
 LEDGER_RELATIVE = pathlib.Path(".local/state/frj-docker-lab/attempts.jsonl")
-RESERVED = "p3-"
+RESERVED = ("p3-", "p4-")
 RESULT_FILE = {
     "lab-run": "run.json",
     "lab-failover": "run.json",
     "console-e2e": "run.json",
     "runtime-matrix": "result.json",
     "service-image-check": "result.json",
+    "perf": "run.json",
 }
 RUNNERS = tuple(RESULT_FILE)
 RUN_FILES = ("run.json", "result.json")
@@ -146,15 +147,24 @@ def reserved(label):
     return label.startswith(RESERVED)
 
 
+def reserved_prefix(label):
+    """The reserved prefix of label (p3- or p4-), or None."""
+    for prefix in RESERVED:
+        if label.startswith(prefix):
+            return prefix
+    return None
+
+
 def resolve_ledger(label, cli_ledger=None, env=None):
-    """The ledger an attempt (or, for evidence-complete, a prefix) uses. p3- labels take only the default one."""
+    """The ledger an attempt (or, for evidence-complete, a prefix) uses. p3- and p4- labels take only the default one."""
     env = os.environ if env is None else env
     env_ledger = env.get("FRJ_LAB_LEDGER")
-    if reserved(label):
+    prefix = reserved_prefix(label)
+    if prefix:
         if cli_ledger:
-            raise SetupError("labels starting with p3- use the default ledger; --ledger is refused")
+            raise SetupError(f"labels starting with {prefix} use the default ledger; --ledger is refused")
         if env_ledger:
-            raise SetupError("labels starting with p3- use the default ledger; FRJ_LAB_LEDGER is refused")
+            raise SetupError(f"labels starting with {prefix} use the default ledger; FRJ_LAB_LEDGER is refused")
         return default_ledger()
     if cli_ledger:
         return pathlib.Path(cli_ledger)
@@ -205,7 +215,7 @@ def _append_line(handle, record):
 
 
 def ledger_start(path, record):
-    """Append a start line; for a p3- label refuse (SetupError) a label the ledger already holds. One lock covers both."""
+    """Append a start line; for a p3- or p4- label refuse (SetupError) a label the ledger already holds. One lock covers both."""
     with _locked_ledger(path) as handle:
         if reserved(record["label"]):
             handle.seek(0)
@@ -290,13 +300,19 @@ def default_out(root, runner, label):
 
 
 def check_out_dir(root, runner, label, out):
-    """Refuse (SetupError) a directory that already holds a run, and a p3- output outside build/<runner>/."""
+    """Refuse (SetupError) a directory that already holds a run, a p3- output outside build/<runner>/, and a p4- output outside build/perf/."""
     out = pathlib.Path(out)
-    if reserved(label):
+    prefix = reserved_prefix(label)
+    if prefix == "p3-":
         base = (pathlib.Path(root) / "build" / runner).resolve()
         resolved = out.resolve()
         if resolved == base or base not in resolved.parents:
             raise SetupError(f"a p3- label keeps its output under build/{runner}/, not {out}")
+    elif prefix == "p4-":
+        base = (pathlib.Path(root) / "build" / "perf").resolve()
+        resolved = out.resolve()
+        if runner != "perf" or resolved == base or base not in resolved.parents:
+            raise SetupError(f"a p4- label keeps its output under build/perf/, not {out}")
     for name in RUN_FILES:
         if (out / name).exists():
             raise SetupError(f"{out} already holds {name}; use a new label")
@@ -473,7 +489,7 @@ class Attempt:
         self._previous = {}
 
 
-def run_attempt(attempt, body, cleanup, lock=None, lock_timeout=3600):
+def run_attempt(attempt, body, cleanup, lock=None, lock_timeout=3600, before_begin=None):
     """The common skeleton: lock, begin, body (returns the exit code), cleanup on every path, end.
 
     body(attempt) raises SetupError (exit 2) or CheckFailed (exit 1) after recording the failed step, or returns 0/1.
@@ -487,6 +503,8 @@ def run_attempt(attempt, body, cleanup, lock=None, lock_timeout=3600):
         context = host_lock(lock, lock_timeout) if lock is not None else contextlib.nullcontext()
         with context:
             attempt.can_interrupt = False
+            if before_begin is not None:
+                before_begin(attempt)
             attempt.begin()
             try:
                 with attempt.interruptible():

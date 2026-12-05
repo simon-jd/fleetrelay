@@ -1,0 +1,887 @@
+#!/usr/bin/env python3
+"""Start-to-/readyz and first-command timings.
+
+Service mode brings dependencies up, then launches `docker start` of an already created
+container and, from that moment, reads the container's address on the project network.
+It GETs http://<container address>:<port>/readyz every 10 ms as soon as the address is
+known, while `docker start` may still be running. It never uses a published port.
+Each repetition checks every image id against images.json before `docker start` and, right
+after the first 200, checks the measured container and its dependencies (image id, HostConfig
+and cgroup cpuset, CPU and memory) against the stack file. A mismatch fails the repetition.
+Repetitions of one service alternate go/java through perfkit.pairs (AB, then BA, and so on).
+Both sides use this same path. The device simulator in first-command mode is always the Go image.
+
+The first log line is the earlier of the first stdout line and the first stderr line from
+`docker logs --timestamps` (the logs command writes the container's stderr on its own stderr).
+
+Per repetition, startup.json records started_at_to_ready_ms, start_call_to_ready_ms, polls,
+address_known_ms and first_poll_ms (each with from_started_at and from_start_call),
+docker_start_return_ms from the start call, and ready_on_first_poll. A true
+ready_on_first_poll means the service was already ready on the first request, so that
+ready time is an upper bound and first_poll_ms is the runner's floor.
+
+Results: <attempt>/startup.json (one object per repetition) and startup-polls.jsonl.
+"""
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timedelta, timezone
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "java" / "scripts"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import labkit
+import perfkit
+
+SetupError = labkit.SetupError
+CheckFailed = labkit.CheckFailed
+
+SERVICE_PORTS = {
+    "control-api": 8080,
+    "gateway-a": 8081,
+    "gateway-b": 8081,
+    "dispatcher": 8082,
+}
+# Inspect loop while docker start is in flight. Never sleep longer than this.
+ADDRESS_WAIT_S = 0.005
+ORDER_FIRST = {"AB": "go", "BA": "java"}
+DEVICE_ID = "lab-device-1"
+TERMINAL_COMMAND = {"FAILED", "EXPIRED", "CANCELLED", "ACK_TIMEOUT"}
+
+
+class NotReady(Exception):
+    def __init__(self, message, polls, log):
+        super().__init__(message)
+        self.polls = polls
+        self.log = log
+
+
+def http_status(url, timeout=0.2):
+    """HTTP status, or the error status. Connection failures propagate and are not a status."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return exc.code
+
+
+def poll_until_ready(url, *, interval_s=0.01, timeout_s=180, get=None, clock=None, sleep=None,
+                     request_timeout=0.2, wall=None):
+    """GET `url` until the status is 200.
+
+    503 and connection errors are not ready. Returns polls, the monotonic time of the 200
+    and the poll log. Raises NotReady when `timeout_s` elapses first.
+    """
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    wall = wall or (lambda: datetime.now(timezone.utc))
+    if get is None:
+        def get(one):
+            return http_status(one, timeout=request_timeout)
+    start = clock()
+    deadline = start + timeout_s
+    polls = 0
+    log = []
+    while True:
+        polls += 1
+        error = None
+        try:
+            status = get(url)
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            status = None
+            error = type(exc).__name__
+        ready_mono = clock()
+        ready_wall = wall()
+        log.append({"url": url, "status": status, "error": error, "mono": ready_mono, "wall": ready_wall})
+        if status == 200:
+            return {
+                "polls": polls,
+                "ready_mono": ready_mono,
+                "ready_wall": ready_wall,
+                "elapsed_s": ready_mono - start,
+                "log": log,
+            }
+        if clock() >= deadline:
+            raise NotReady(f"{url} did not return 200", polls, log)
+        sleep(interval_s)
+
+
+def parse_docker_time(value):
+    """Docker's RFC3339 timestamp, including a fractional part longer than microseconds."""
+    text = str(value).strip().split(" ", 1)[0]
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    if "." in text:
+        left, right = text.split(".", 1)
+        tz_at = None
+        for index, char in enumerate(right):
+            if char in "+-" and index > 0:
+                tz_at = index
+                break
+        if tz_at is None:
+            frac, tz = right, "+00:00"
+        else:
+            frac, tz = right[:tz_at], right[tz_at:]
+        text = f"{left}.{(frac + '000000')[:6]}{tz}"
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def http_host(address):
+    if ":" in address and not address.startswith("["):
+        return "[" + address + "]"
+    return address
+
+
+def operator_token(compose_path):
+    """DEV_OPERATOR_TOKEN from the base compose file. There is no other source."""
+    for line in pathlib.Path(compose_path).read_text().splitlines():
+        stripped = line.strip()
+        if stripped.startswith("DEV_OPERATOR_TOKEN:"):
+            value = stripped.split(":", 1)[1].strip().strip("'\"")
+            if value:
+                return value
+    raise SetupError("base compose file has no DEV_OPERATOR_TOKEN")
+
+
+def http_json(url, token=None, payload=None, timeout=3):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST" if payload is not None else "GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read()
+            return response.status, json.loads(body) if body else None
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        try:
+            parsed = json.loads(raw) if raw else None
+        except ValueError:
+            parsed = raw.decode("utf-8", "replace") if raw else None
+        return exc.code, parsed
+
+
+def _compose(project, root, env, attempt, args, log_name):
+    argv = perfkit.compose_argv(project, root) + list(args)
+    code = labkit.run_logged(argv, attempt.out / log_name, root, env=env, timeout=900, attempt=attempt)
+    if code not in (0, None):
+        raise SetupError(f"compose exited {code}")
+    return code
+
+
+def _check_cpusets(root, env):
+    stack_cfg = perfkit.merged_config(root, None, env=env)
+    merged_cfg = perfkit.merged_config(root, None, env=env)
+    perfkit.check_plan_cpusets(stack_cfg, merged_cfg, "lab")
+
+
+def _wait_migrate(project, env, timeout_s=180):
+    deadline = time.monotonic() + timeout_s
+    last = None
+    while time.monotonic() < deadline:
+        found = perfkit.inspect_project_containers(project)
+        info = found.get("migrate")
+        if info is not None:
+            state = info.get("State") or {}
+            last = state.get("Status")
+            if state.get("Status") == "exited":
+                if state.get("ExitCode") != 0:
+                    raise SetupError("migrate dependency did not exit 0")
+                return info
+        time.sleep(0.2)
+    raise SetupError(f"migrate dependency did not finish ({last})")
+
+
+def dependency_readiness(found, services, project, get):
+    """Health of each dependency, and control-api /readyz 200 when it is one of them."""
+    report = {}
+    for service in services:
+        info = found.get(service)
+        if info is None:
+            raise SetupError(f"dependency {service} has no container")
+        state = info.get("State") or {}
+        health = (state.get("Health") or {}).get("Status")
+        item = {"status": state.get("Status"), "health": health, "exit_code": state.get("ExitCode")}
+        if service == "migrate":
+            if state.get("ExitCode") != 0 or state.get("Status") != "exited":
+                raise SetupError("migrate dependency is not ready")
+        elif service == "control-api":
+            address = perfkit.container_address(info, project)
+            item["address"] = address
+            status = get(f"http://{http_host(address)}:8080/readyz")
+            item["readyz"] = status
+            if status != 200:
+                raise SetupError("control-api dependency is not ready")
+        else:
+            if health != "healthy":
+                raise SetupError(f"{service} dependency is not healthy")
+        report[service] = item
+    return report
+
+
+def dependencies_of(service):
+    deps = ["postgres", "redis", "migrate"]
+    if service != "control-api":
+        deps.append("control-api")
+    return deps
+
+
+def bring_up_dependencies(service, project, root, env, attempt, ordinal):
+    _check_cpusets(root, env)
+    tag = f"r{ordinal}"
+    if service == "control-api":
+        _compose(project, root, env, attempt, ["up", "-d", "--wait", "postgres", "redis"], f"{tag}-deps-up.log")
+        _compose(project, root, env, attempt, ["up", "-d", "migrate"], f"{tag}-migrate-up.log")
+        _wait_migrate(project, env)
+    else:
+        _compose(project, root, env, attempt,
+                 ["up", "-d", "--wait", "postgres", "redis", "control-api"], f"{tag}-deps-up.log")
+    found = perfkit.inspect_project_containers(project)
+    readiness = dependency_readiness(found, dependencies_of(service), project, http_status)
+    return readiness
+
+
+def container_id(project, root, env, service, attempt):
+    code, out, err = labkit.capture(
+        perfkit.compose_argv(project, root) + ["ps", "-aq", service],
+        cwd=root, env=env, timeout=60, attempt=attempt,
+    )
+    if code != 0:
+        raise SetupError(f"compose ps failed: {err.strip()}")
+    ids = [line.strip() for line in out.splitlines() if line.strip()]
+    if len(ids) != 1:
+        raise SetupError(f"compose ps returned {len(ids)} containers for {service}")
+    return ids[0]
+
+
+def _first_stream_stamp(stream):
+    """Timestamp of the first line of one docker logs stream, or None."""
+    if not isinstance(stream, str):
+        return None
+    text = stream.strip()
+    if not text:
+        return None
+    token = text.splitlines()[0].split(" ", 1)[0]
+    try:
+        return parse_docker_time(token)
+    except (TypeError, ValueError):
+        return None
+
+
+def first_log_line_ms(container, started_at, attempt, capture=None):
+    """Milliseconds from StartedAt to the earlier first line of stdout and stderr.
+
+    `docker logs` writes the container's stderr on its own stderr, so a service that logs
+    only there has no stdout line. The first line of each stream is considered, and the
+    earlier of those two timestamps is the first log line.
+    """
+    capture = capture or labkit.capture
+    code, out, err = capture(
+        ["docker", "logs", "--timestamps", container], timeout=60, attempt=attempt,
+    )
+    if code != 0:
+        return None
+    stamps = [stamp for stamp in (_first_stream_stamp(out), _first_stream_stamp(err)) if stamp is not None]
+    if not stamps:
+        return None
+    return (min(stamps) - started_at).total_seconds() * 1000.0
+
+
+def _address_of(info, project):
+    """Project-network address, or None while docker has not assigned one."""
+    if not isinstance(info, dict):
+        return None
+    try:
+        return perfkit.container_address(info, project)
+    except SetupError:
+        return None
+
+
+def _started_at_of(info):
+    """State.StartedAt once the container has actually started, else None.
+
+    A created container reports year 1. That value is not a start time.
+    """
+    if not isinstance(info, dict):
+        return None
+    raw = (info.get("State") or {}).get("StartedAt")
+    if not raw:
+        return None
+    try:
+        parsed = parse_docker_time(raw)
+    except (TypeError, ValueError):
+        return None
+    if parsed.year < 2000:
+        return None
+    return parsed
+
+
+def _span_ms(later, earlier):
+    if isinstance(later, datetime):
+        return (later - earlier).total_seconds() * 1000.0
+    return (later - earlier) * 1000.0
+
+
+def _read_pipes(proc, timeout):
+    try:
+        _out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise
+    except Exception as exc:
+        return str(exc)
+    return err or ""
+
+
+def _abandon(proc):
+    """Stop a docker start CLI that this repetition will not reap. The container is separate."""
+    killer = getattr(proc, "kill", None)
+    if killer is not None:
+        try:
+            if proc.poll() is None:
+                killer()
+        except Exception:
+            pass
+    try:
+        proc.communicate(timeout=5)
+    except Exception:
+        waiter = getattr(proc, "wait", None)
+        if waiter is None:
+            return
+        try:
+            waiter(timeout=5)
+        except Exception:
+            pass
+
+
+def measure_started_service(cid, project, port, *, popen, inspect, get=None, clock=None, sleep=None,
+                            wall=None, timeout_s=180, interval_s=0.01):
+    """Start `cid` and poll /readyz as soon as the running container's address is known.
+
+    `popen` is subprocess.Popen. `inspect(cid)` returns one inspect object. `get` is the
+    status callable used for /readyz. The address loop sleeps at most ADDRESS_WAIT_S.
+    /readyz stays on `interval_s` (10 ms). A created container can already have a
+    project-network address while State.StartedAt is year 1; that address is not polled.
+    Polls start once the address is set and StartedAt is a real start time, which is
+    still before `docker start` returns. docker start is reaped afterwards; a non-zero
+    exit fails the repetition even when a poll already returned 200.
+
+    Returns (timing, poll log, inspect object, StartedAt). `timing` is JSON-safe.
+    """
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    wall = wall or (lambda: datetime.now(timezone.utc))
+    proc = None
+    reaped = False
+    try:
+        mono_before = clock()
+        wall_before = time.time()
+        try:
+            proc = popen(
+                ["docker", "start", cid],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise SetupError(f"docker start failed: {exc}") from exc
+        seen_mono = None
+
+        def note_return():
+            nonlocal seen_mono
+            if seen_mono is not None:
+                return
+            try:
+                code = proc.poll()
+            except Exception:
+                return
+            if code is not None:
+                seen_mono = clock()
+
+        deadline = mono_before + timeout_s
+        info = None
+        address = None
+        started_at = None
+        while True:
+            note_return()
+            try:
+                code_now = proc.poll()
+            except Exception:
+                code_now = None
+            if code_now not in (None, 0):
+                err = ""
+                try:
+                    err = _read_pipes(proc, 5)
+                    reaped = True
+                except Exception as exc:
+                    err = str(exc)
+                detail = err.strip() if isinstance(err, str) else str(err)
+                raise SetupError(f"docker start failed: {detail or code_now}")
+            try:
+                info = inspect(cid)
+            except SetupError:
+                raise
+            if isinstance(info, list):
+                info = info[0] if info else None
+            address = _address_of(info, project)
+            started_at = _started_at_of(info)
+            # Year-1 StartedAt means the container is created, not started. Its address
+            # is already assigned on a compose network, and a poll then cannot reach it.
+            if address and started_at is not None:
+                break
+            now = clock()
+            if now >= deadline:
+                err = ""
+                try:
+                    if proc.poll() is None:
+                        killer = getattr(proc, "kill", None)
+                        if killer is not None:
+                            killer()
+                    err = _read_pipes(proc, 5)
+                    reaped = True
+                except Exception as exc:
+                    err = str(exc)
+                detail = err.strip() if isinstance(err, str) else ""
+                raise SetupError(f"container address did not appear{': ' + detail if detail else ''}")
+            pause = min(ADDRESS_WAIT_S, max(0.0, deadline - now))
+            if pause:
+                sleep(pause)
+
+        known_mono = clock()
+        known_wall = wall()
+        url = f"http://{http_host(address)}:{port}/readyz"
+
+        def watching_get(one):
+            note_return()
+            try:
+                if get is None:
+                    return http_status(one, timeout=0.2)
+                return get(one)
+            finally:
+                note_return()
+
+        def watching_sleep(seconds):
+            note_return()
+            sleep(seconds)
+            note_return()
+
+        try:
+            polled = poll_until_ready(
+                url, interval_s=interval_s, timeout_s=timeout_s,
+                get=watching_get, clock=clock, sleep=watching_sleep, wall=wall,
+            )
+        except NotReady as exc:
+            err = ""
+            code = None
+            try:
+                code = proc.poll()
+                if code is None:
+                    killer = getattr(proc, "kill", None)
+                    if killer is not None:
+                        killer()
+                err = _read_pipes(proc, 5)
+                reaped = True
+            except Exception as inner:
+                err = str(inner)
+            if code not in (None, 0):
+                detail = err.strip() if isinstance(err, str) else str(err)
+                raise SetupError(f"docker start failed: {detail or code}") from exc
+            raise SetupError(str(exc)) from exc
+
+        note_return()
+        try:
+            if proc.poll() is None:
+                err = _read_pipes(proc, 120)
+            else:
+                err = _read_pipes(proc, 5)
+        except subprocess.TimeoutExpired:
+            err = ""
+            killer = getattr(proc, "kill", None)
+            if killer is not None:
+                try:
+                    killer()
+                except Exception:
+                    pass
+            try:
+                err = _read_pipes(proc, 5)
+                reaped = True
+            except Exception as exc:
+                err = str(exc)
+            raise SetupError(f"docker start timed out: {err}") from None
+        reaped = True
+        if seen_mono is None:
+            seen_mono = clock()
+        code = proc.returncode
+        if code != 0:
+            detail = err.strip() if isinstance(err, str) else str(code)
+            raise SetupError(f"docker start failed: {detail or code}")
+        first = polled["log"][0]
+        timing = {
+            "started_at_to_ready_ms": _span_ms(polled["ready_wall"], started_at),
+            "start_call_to_ready_ms": _span_ms(polled["ready_mono"], mono_before),
+            "address_known_ms": {
+                "from_started_at": _span_ms(known_wall, started_at),
+                "from_start_call": _span_ms(known_mono, mono_before),
+            },
+            "first_poll_ms": {
+                "from_started_at": _span_ms(first["wall"], started_at),
+                "from_start_call": _span_ms(first["mono"], mono_before),
+            },
+            "docker_start_return_ms": _span_ms(seen_mono, mono_before),
+            "ready_on_first_poll": first.get("status") == 200,
+            "polls": polled["polls"],
+            "address": address,
+            "wall_before_start": wall_before,
+        }
+        return timing, polled["log"], info, started_at
+    finally:
+        if proc is not None and not reaped:
+            _abandon(proc)
+
+
+def service_create_argv(project, root, service):
+    """Argv that creates one service container without starting it or its dependencies.
+
+    An existing container is left as it is, so dependencies that are already running stay up.
+    """
+    return perfkit.compose_argv(project, root) + [
+        "up", "--no-start", "--no-deps", "--no-recreate", service,
+    ]
+
+
+def run_service_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images, *,
+                           inspect_project=None, read_text=None, inspect_image=None,
+                           popen=None, inspect=None, get=None):
+    """One repetition. `side` selects images only; the clocks and the poll are the same for both sides.
+
+    Image ids are compared with images.json before docker start. After the first 200, the measured
+    container and each dependency are compared with the stack file. inspect_project, read_text and
+    inspect_image default to the perfkit functions; popen, inspect and get are the start-to-readyz hooks.
+    """
+    if inspect_project is None:
+        inspect_project = perfkit.inspect_project_containers
+    if read_text is None:
+        read_text = perfkit.read_host_text
+    if popen is None:
+        popen = subprocess.Popen
+    if inspect is None:
+        inspect = perfkit.docker_inspect_container
+    rep_env = perfkit.stack_environment(dict(env), side, "go", images) if images is not None else dict(env)
+    perfkit.claim_empty_project(project, attempt)
+    readiness = bring_up_dependencies(service, project, root, rep_env, attempt, ordinal)
+    argv = service_create_argv(project, root, service)
+    code = labkit.run_logged(
+        argv, attempt.out / f"r{ordinal}-create.log", root, env=rep_env, timeout=900, attempt=attempt,
+    )
+    if code not in (0, None):
+        raise SetupError(f"compose exited {code}")
+    cid = container_id(project, root, rep_env, service, attempt)
+    image_ids = _image_ids(side, images, inspect_image=inspect_image)
+    limits_cfg = perfkit.merged_config(root, None, env=rep_env, include_stack=False)
+    expected = perfkit.expected_stack(limits_cfg, image_ids, cpuset_plan="lab")
+    timing, log, info, started_at = measure_started_service(
+        cid, project, SERVICE_PORTS[service],
+        popen=popen,
+        inspect=inspect,
+        get=get,
+    )
+    found = inspect_project(project)
+    checked = [service, *dependencies_of(service)]
+    for name in checked:
+        container = found.get(name) if isinstance(found, dict) else None
+        if isinstance(container, list):
+            container = container[0] if container else None
+        if not isinstance(container, dict):
+            raise CheckFailed(f"{name} has no container")
+        if name not in expected:
+            raise CheckFailed(f"{name} differs")
+        perfkit.verify_container(name, container, expected[name], read_text)
+    return {
+        "mode": "service",
+        "repetition": ordinal,
+        "side": side,
+        "service": service,
+        "project": project,
+        "started_at_to_ready_ms": timing["started_at_to_ready_ms"],
+        "start_call_to_ready_ms": timing["start_call_to_ready_ms"],
+        "address_known_ms": timing["address_known_ms"],
+        "first_poll_ms": timing["first_poll_ms"],
+        "docker_start_return_ms": timing["docker_start_return_ms"],
+        "ready_on_first_poll": timing["ready_on_first_poll"],
+        "first_log_line_ms": first_log_line_ms(cid, started_at, attempt),
+        "polls": timing["polls"],
+        "address": timing["address"],
+        "image_id": (info or {}).get("Image") if isinstance(info, dict) else None,
+        "expected_image_id": image_ids.get(service),
+        "verified": sorted(checked),
+        "dependencies": readiness,
+        "wall_before_start": timing["wall_before_start"],
+    }, log
+
+
+def devices_online(base, token, device_id=DEVICE_ID):
+    try:
+        status, body = http_json(base + "/v1/devices", token, timeout=2)
+    except (OSError, urllib.error.URLError, TimeoutError):
+        return False
+    if status != 200 or not isinstance(body, dict):
+        return False
+    devices = body.get("devices") or []
+    return any(item.get("device_id") == device_id and item.get("state") == "ONLINE" for item in devices)
+
+
+def acquire_lease(base, token, device_id):
+    status, body = http_json(base + "/v1/leases/acquire", token, {"device_id": device_id})
+    if status not in (200, 201) or not isinstance(body, dict) or not body.get("lease_id"):
+        raise CheckFailed(f"lease acquire failed ({status})")
+    return body["lease_id"]
+
+
+def submit_command(base, token, device_id, lease_id):
+    payload = {
+        "device_id": device_id,
+        "lease_id": lease_id,
+        "idempotency_key": str(uuid.uuid4()),
+        "command_type": "PAUSE_TASK",
+        "payload": {"fixture": "docker-lab"},
+        "delivery_policy": "REQUIRE_ONLINE",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat(),
+    }
+    status, body = http_json(base + "/v1/commands", token, payload)
+    if status < 200 or status >= 300 or not isinstance(body, dict) or not body.get("command_id"):
+        raise CheckFailed(f"command submit failed ({status})")
+    return body["command_id"]
+
+
+def poll_command(base, token, command_id, *, interval_s=0.01, timeout_s=60, clock=None, sleep=None):
+    """GET /v1/commands/<id> every 10 ms until SUCCEEDED."""
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    url = f"{base}/v1/commands/{command_id}"
+    deadline = clock() + timeout_s
+    polls = 0
+    log = []
+    while True:
+        polls += 1
+        error = None
+        status = None
+        body = None
+        try:
+            status, body = http_json(url, token, timeout=0.2)
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            error = type(exc).__name__
+        ready_mono = clock()
+        command_status = body.get("status") if isinstance(body, dict) else None
+        log.append({"url": url, "status": status, "command_status": command_status, "error": error, "mono": ready_mono})
+        if status == 200 and command_status == "SUCCEEDED":
+            return {"polls": polls, "ready_mono": ready_mono, "log": log}
+        if status == 200 and command_status in TERMINAL_COMMAND:
+            raise CheckFailed(f"command did not succeed ({command_status})")
+        if clock() >= deadline:
+            raise SetupError(f"command {command_id} did not succeed")
+        sleep(interval_s)
+
+
+def _image_ids(side, images, inspect_image=None):
+    """Image ids from images.json after verify_images. images.json is required."""
+    records = perfkit.load_images(images)
+    wanted = [rec["tag"] for rec in records
+              if (rec["service"] != "device-sim" and rec["side"] == side)
+              or (rec["service"] == "device-sim" and rec["side"] == "go")]
+    verified = perfkit.verify_images(images, wanted, inspect_image=inspect_image)
+    by_key = {(rec["service"], rec["side"]): verified[rec["tag"]] for rec in records if rec["tag"] in verified}
+    return perfkit.service_image_ids(side, "go", by_key)
+
+
+def run_first_command_repetition(side, project, rep_label, root, env, attempt, ordinal, images):
+    """Whole stack up, device online, one REST command. Definitions do not depend on `side`."""
+    records = perfkit.up(side, rep_label, root=root, device_side="go", images=images, env=env, attempt=attempt)
+    rep_env = perfkit.stack_environment(dict(env), side, "go", images) if images is not None else env
+    limits_cfg = perfkit.merged_config(root, None, env=rep_env, include_stack=False)
+    expected = perfkit.expected_stack(limits_cfg, _image_ids(side, images), cpuset_plan="lab")
+    containers = {service: row["container_id"] for service, row in records.items()}
+    perfkit.verify_stack(containers, expected, inspect_container=perfkit.docker_inspect_container,
+                         read_text=perfkit.read_host_text)
+    address = records["control-api"]["address"]
+    base = f"http://{http_host(address)}:8080"
+    token = operator_token(pathlib.Path(root) / "tests" / "docker" / "compose.yml")
+    deadline = time.monotonic() + 180
+    while True:
+        if devices_online(base, token):
+            all_ready = time.monotonic()
+            break
+        if time.monotonic() >= deadline:
+            raise SetupError("lab-device-1 did not come online")
+        time.sleep(0.01)
+    lease_id = acquire_lease(base, token, DEVICE_ID)
+    submit_mono = time.monotonic()
+    command_id = submit_command(base, token, DEVICE_ID, lease_id)
+    polled = poll_command(base, token, command_id)
+    end = polled["ready_mono"]
+    return {
+        "mode": "first-command",
+        "repetition": ordinal,
+        "side": side,
+        "device_side": "go",
+        "project": project,
+        "address": address,
+        "submit_to_succeeded_ms": (end - submit_mono) * 1000.0,
+        "all_ready_to_succeeded_ms": (end - all_ready) * 1000.0,
+        "polls": polled["polls"],
+        "command_id": command_id,
+    }, polled["log"]
+
+
+def repetition_plan(reps, order):
+    first = ORDER_FIRST[order]
+    return [(ordinal, pair, side) for ordinal, (pair, side) in enumerate(perfkit.pairs(reps, first))]
+
+
+def _valid_label(label):
+    try:
+        labkit.project_name(label)
+    except SystemExit as exc:
+        raise SetupError(str(exc)) from exc
+
+
+def execute(mode, service, label, reps, order, root, images=None, manifest=None, lock=None, env=None,
+             set_affinity=None, get_affinity=None, save_host_state=None,
+             inspect_project=None, read_text=None, inspect_image=None,
+             popen=None, inspect=None, get=None):
+    """One perf attempt. Each repetition uses compose project frj-<label>-r<k> and is removed on every path.
+
+    images.json is required. The process is pinned to perfkit.RUNNER_CPUS before the lock, and the
+    attempt records runner_cpus. host-state is saved after the attempt starts and again after down.
+    """
+    if images is None:
+        raise SetupError("images.json is required")
+    if mode == "service" and service not in SERVICE_PORTS:
+        raise SetupError(f"service must be one of {', '.join(SERVICE_PORTS)}")
+    if reps < 1:
+        raise SetupError("reps must be a positive int")
+    root = pathlib.Path(root)
+    env = dict(os.environ if env is None else env)
+    manifest_path = perfkit.resolve_manifest(label, manifest, env)
+    _valid_label(label)
+    for ordinal, _pair, _side in repetition_plan(reps, order):
+        _valid_label(f"{label}-r{ordinal}")
+    out = labkit.default_out(root, "perf", label)
+    ledger_path = labkit.resolve_ledger(label, None, env)
+    attempt = labkit.Attempt("perf", label, out, root, ledger_path)
+    pin_kwargs = {}
+    if set_affinity is not None:
+        pin_kwargs["set_affinity"] = set_affinity
+    if get_affinity is not None:
+        pin_kwargs["get_affinity"] = get_affinity
+    perfkit.pin_runner(attempt, **pin_kwargs)
+    started = []
+
+    def cleanup(current):
+        problems = []
+        for rep_label in list(started):
+            try:
+                problems.extend(perfkit.down(rep_label, root, attempt=current, env=env) or [])
+            except Exception as exc:
+                problems.append(f"cleanup raised {type(exc).__name__}: {exc}")
+        try:
+            perfkit.record_host_state(current, root, "after", save=save_host_state)
+        except Exception as exc:
+            problems.append(f"host-state after: {exc}")
+        return problems
+
+    def body(current):
+        perfkit.record_host_state(current, root, "before", save=save_host_state)
+        results = []
+        polls = []
+        for ordinal, pair, side in repetition_plan(reps, order):
+            rep_label = f"{label}-r{ordinal}"
+            project = labkit.project_name(rep_label)
+            started.append(rep_label)
+            if manifest_path:
+                perfkit.manifest_append(manifest_path, rep_label, project, os.getpid())
+            if mode == "service":
+                result, log = run_service_repetition(
+                    service, side, project, rep_label, root, env, current, ordinal, images,
+                    inspect_project=inspect_project, read_text=read_text, inspect_image=inspect_image,
+                    popen=popen, inspect=inspect, get=get)
+            else:
+                result, log = run_first_command_repetition(
+                    side, project, rep_label, root, env, current, ordinal, images)
+            result["pair"] = pair
+            results.append(result)
+            for entry in log:
+                polls.append({"repetition": ordinal, "side": side, **_public_poll(entry)})
+            problems = perfkit.down(rep_label, root, attempt=current, env=env) or []
+            if problems:
+                raise SetupError("; ".join(problems))
+            started.remove(rep_label)
+        (current.out / "startup.json").write_text(json.dumps(results, indent=2) + "\n")
+        with open(current.out / "startup-polls.jsonl", "w") as handle:
+            for entry in polls:
+                handle.write(json.dumps(entry) + "\n")
+        current.record["startup"] = "startup.json"
+        current.record["order"] = [[pair, side] for _ordinal, pair, side in repetition_plan(reps, order)]
+        current.save()
+        return 0
+
+    if manifest_path:
+        perfkit.manifest_append(manifest_path, label, labkit.project_name(label), os.getpid())
+    return labkit.run_attempt(
+        attempt, body, cleanup,
+        lock=labkit.DEFAULT_LOCK if lock is None else lock,
+    )
+
+
+def _public_poll(entry):
+    return {
+        "url": entry.get("url"),
+        "status": entry.get("status"),
+        "error": entry.get("error"),
+        "command_status": entry.get("command_status"),
+        "mono": entry.get("mono"),
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("service", "first-command"))
+    parser.add_argument("--service", choices=tuple(SERVICE_PORTS))
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--reps", type=int, default=1)
+    parser.add_argument("--order", choices=("AB", "BA"), default="AB")
+    parser.add_argument("--root", default=str(ROOT))
+    parser.add_argument("--images", required=True)
+    parser.add_argument("--manifest", default=None)
+    parser.add_argument("--lock", default=None)
+    args = parser.parse_args(argv)
+    if args.mode == "service" and not args.service:
+        print("startup: service mode requires --service", file=sys.stderr)
+        return 2
+    if args.mode == "first-command" and args.service:
+        print("startup: first-command measures the whole stack", file=sys.stderr)
+        return 2
+    try:
+        return execute(
+            args.mode, args.service, args.label, args.reps, args.order, args.root,
+            images=args.images, manifest=args.manifest, lock=args.lock,
+        )
+    except (SetupError, CheckFailed) as exc:
+        print(f"startup: {exc}", file=sys.stderr)
+        return 2 if isinstance(exc, SetupError) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -11,6 +11,7 @@ Exit status 1 when docker stats itself fails: the snapshot is then incomplete an
 Usage: java/scripts/host-state [label]
 """
 import datetime as dt
+import json
 import os
 import platform
 import subprocess
@@ -63,7 +64,160 @@ def container_report(rows):
     return lines
 
 
-def main():
+def _read_sys(root, relative):
+    path = os.path.join(root, relative.lstrip('/'))
+    try:
+        with open(path) as handle:
+            return True, handle.read().strip()
+    except OSError as exc:
+        return False, str(exc)
+
+
+def topology_lines(text, error=None):
+    """`cpu_topology:` and the `lscpu -e` lines indented two spaces, or `unavailable`."""
+    lines = ['cpu_topology:']
+    if error:
+        lines.append(f'  unavailable: {error}')
+        return lines
+    body = (text or '').splitlines() or ['']
+    lines.extend('  ' + line for line in body)
+    return lines
+
+
+def smt_line(root):
+    """`smt: control=<..> active=<..>` from `<root>/sys/devices/system/cpu/smt/`."""
+    ok_control, control = _read_sys(root, 'sys/devices/system/cpu/smt/control')
+    ok_active, active = _read_sys(root, 'sys/devices/system/cpu/smt/active')
+    return (f"smt: control={control if ok_control else 'unavailable'} "
+            f"active={active if ok_active else 'unavailable'}")
+
+
+def cpu_indexes(root):
+    base = os.path.join(root, 'sys/devices/system/cpu')
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return []
+    found = [int(name[3:]) for name in names if name.startswith('cpu') and name[3:].isdigit()]
+    return sorted(found)
+
+
+def format_range(start, end, value):
+    if start == end:
+        return f'{start}={value}'
+    return f'{start}-{end}={value}'
+
+
+def compress_ranges(pairs):
+    """Collapse consecutive logical CPUs that share a value into `0-31=powersave` ranges."""
+    ranges = []
+    start = prev = current = None
+    for cpu, value in pairs:
+        if current is None:
+            start = prev = cpu
+            current = value
+            continue
+        if value == current and cpu == prev + 1:
+            prev = cpu
+            continue
+        ranges.append(format_range(start, prev, current))
+        start = prev = cpu
+        current = value
+    if current is not None:
+        ranges.append(format_range(start, prev, current))
+    return ranges
+
+
+def governor_line(root):
+    cpus = cpu_indexes(root)
+    if not cpus:
+        return 'cpufreq_governor: unavailable: no logical cpu'
+    pairs = []
+    for cpu in cpus:
+        ok, value = _read_sys(root, f'sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor')
+        pairs.append((cpu, value if ok else 'unavailable'))
+    return 'cpufreq_governor: ' + ' '.join(compress_ranges(pairs))
+
+
+def turbo_line(root):
+    """`no_turbo=<n>` from intel_pstate, else `boost=<n>` from cpufreq/boost, else unavailable."""
+    ok, value = _read_sys(root, 'sys/devices/system/cpu/intel_pstate/no_turbo')
+    if ok:
+        return f'turbo: no_turbo={value}'
+    ok, value = _read_sys(root, 'sys/devices/system/cpu/cpufreq/boost')
+    if ok:
+        return f'turbo: boost={value}'
+    return 'turbo: unavailable'
+
+
+def _show(value):
+    return '' if value is None else str(value)
+
+
+def container_limit_line(name, info):
+    host = info.get('HostConfig') or {}
+    return (f"container_limits: {name} cpuset={_show(host.get('CpusetCpus'))} "
+            f"nano_cpus={_show(host.get('NanoCpus'))} memory={_show(host.get('Memory'))} "
+            f"pids={_show(host.get('PidsLimit'))}")
+
+
+def container_limit_lines(names, load_inspect):
+    """One line per FleetRelay container (`fleetrelay` or `frj-`) from docker inspect."""
+    lines = []
+    for name in names:
+        if not mine(name):
+            continue
+        try:
+            info = load_inspect(name)
+        except (OSError, ValueError) as exc:
+            lines.append(f'container_limits: {name} unavailable: {exc}')
+            continue
+        if isinstance(info, list):
+            info = info[0] if info else {}
+        if not isinstance(info, dict):
+            lines.append(f'container_limits: {name} unavailable: unreadable')
+            continue
+        lines.append(container_limit_line(name, info))
+    return lines
+
+
+def _inspect_container(name):
+    ok, text = run('docker', 'inspect', name)
+    if not ok:
+        raise ValueError(text)
+    return json.loads(text)
+
+
+def fleet_names(rows):
+    return sorted({str(row.get('Name') or '') for row in rows if mine(str(row.get('Name') or ''))})
+
+
+def fleet_names_from_ps():
+    ok, text = run('docker', 'ps', '--format', '{{.Names}}')
+    if not ok:
+        return []
+    return sorted({line.strip() for line in text.splitlines() if mine(line.strip())})
+
+
+def machine_lines(root, lscpu_text='', lscpu_error=None, names=None, inspect=None):
+    """Topology, SMT, governor, turbo and FleetRelay container limits, as lines."""
+    lines = list(topology_lines(lscpu_text, lscpu_error))
+    lines.append(smt_line(root))
+    lines.append(governor_line(root))
+    lines.append(turbo_line(root))
+    if names:
+        lines.extend(container_limit_lines(names, inspect or _inspect_container))
+    return lines
+
+
+def append_machine(root, names):
+    """Topology, SMT, cpufreq governor, turbo and container limits. Appended after the existing lines."""
+    ok, text = run('lscpu', '-e')
+    for line in machine_lines(root, text if ok else '', None if ok else text, names, _inspect_container):
+        print(line)
+
+
+def main(root='/'):
     label = sys.argv[1] if len(sys.argv) > 1 else ''
     print('label:', label)
     print('utc:', dt.datetime.now(dt.timezone.utc).isoformat())
@@ -89,9 +243,13 @@ def main():
     print('docker_stats_no_stream:')
     if not ok:
         print(f'  {stats}')
+        names = fleet_names_from_ps()
+        append_machine(root, names)
         return 1
-    for line in container_report(dockerstats.parse_rows(stats)):
+    rows = dockerstats.parse_rows(stats)
+    for line in container_report(rows):
         print(line)
+    append_machine(root, fleet_names(rows))
     return 0
 
 
