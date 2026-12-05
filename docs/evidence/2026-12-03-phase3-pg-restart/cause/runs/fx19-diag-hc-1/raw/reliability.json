@@ -1,0 +1,77 @@
+[
+  {
+    "scenario": "container_deployment_and_idempotency",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "140dd561-cca8-4a1b-a0fd-06ed920ea432",
+    "duplicate_submission_same_id": true,
+    "attempts": 1,
+    "runtime": {
+      "control-api": {
+        "image_id": "sha256:219641e1b1059129944081afb8a2a87e7458301eabe00cb89e276f6d1ae2ffaf",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "dispatcher": {
+        "image_id": "sha256:90e1e65dacdfc06e868a38053e802a269a4762d559ec451a780148e310de3ad9",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "gateway-a": {
+        "image_id": "sha256:622722938f82d3e3160f636e159b5ddd292acf74fa1d2b1321032d5169fbbe0b",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "gateway-b": {
+        "image_id": "sha256:622722938f82d3e3160f636e159b5ddd292acf74fa1d2b1321032d5169fbbe0b",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "device-1": {
+        "image_id": "sha256:7a8c95c8b366d02067361ca22bd79c8ed6f11e1abc8d66ae7011497610d52f96",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      }
+    }
+  },
+  {
+    "scenario": "simulator_crash_after_persist_before_ack",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "7d631214-27c3-475f-a030-c81d5bc5213e",
+    "process_restarts_delta": 1,
+    "simulated_effects_delta": 1,
+    "attempts": 2,
+    "boundary": "Counter and result share one fsynced snapshot; this does not model atomic physical actuator effects."
+  },
+  {
+    "scenario": "gateway_sigkill_accepted_command_recovery",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "454b5f29-4b1f-4972-b2fb-6fcac62121b5",
+    "from": "gateway-a",
+    "to": "gateway-b",
+    "recovery_seconds": 1.5079591758549213,
+    "old_exit_code": 137,
+    "boundary": "Accepted command held before scheduling; not an in-flight physical execution test."
+  },
+  {
+    "scenario": "redis_pause_and_recovery",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "ad1ab7d7-8e65-4640-9088-ecd0c8452996",
+    "outage_status": "PENDING_TRANSPORT",
+    "recovery_seconds_after_resume": 1.0736509449779987,
+    "same_command_succeeded": true
+  }
+]

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+JAR="<repo>/java/wsprobe/target/wsprobe.jar"
+if [ ! -f "$JAR" ]; then
+  echo "java-bin: boot jar not found: $JAR" >&2
+  exit 127
+fi
+exec "/usr/lib/jvm/java-25-openjdk-amd64/bin/java" ${FLEETRELAY_JAVA_OPTS-} -jar "$JAR"

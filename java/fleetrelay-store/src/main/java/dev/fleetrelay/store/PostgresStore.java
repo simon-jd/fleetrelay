@@ -2,6 +2,7 @@ package dev.fleetrelay.store;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.pool.HikariPool;
 import dev.fleetrelay.core.ControlException;
 import dev.fleetrelay.core.ErrorKind;
 import dev.fleetrelay.core.Store;
@@ -201,6 +202,45 @@ public final class PostgresStore implements Store, AutoCloseable {
         }
     }
 
+    /**
+     * The pool {@link #open} builds: a borrow that finds no idle connection while a creator sleeps in Hikari's
+     * backoff after a failed dial first wakes that creator ({@link PgPhysicalDataSource#wakeCreators}), so once
+     * PostgreSQL is back the next dial starts now, as pgxpool dials for each acquire, instead of after the rest of a
+     * backoff of up to 5 s. The woken creator's task ends; Hikari queued that task for a borrow already waiting, so
+     * one creator is queued in its place ({@link HikariPool#addBagItem}, whose executor runs one creator at a time
+     * and discards beyond the pool size) and every waiting borrow still gets its own dial. No timeout, bound or pool
+     * setting changes.
+     */
+    static final class WakingPool extends HikariDataSource {
+        private final PgPhysicalDataSource physical;
+
+        WakingPool(HikariConfig cfg, PgPhysicalDataSource physical) {
+            super(cfg);
+            this.physical = physical;
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            wake();
+            return super.getConnection();
+        }
+
+        private void wake() {
+            if (physical.creatorBackingOff()) {
+                var pool = getHikariPoolMXBean();
+                if (pool == null || pool.getIdleConnections() == 0) {
+                    int ended = physical.wakeCreators();
+                    if (pool instanceof HikariPool hikari) {
+                        for (int i = 0; i < ended; i++) {
+                            // waiting > queue size always holds, so this queues exactly one creator
+                            hikari.addBagItem(Integer.MAX_VALUE);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private final PoolShutdown shutdown;
     private final DataSource dataSource;
     private final HikariDataSource owned;
@@ -286,7 +326,7 @@ public final class PostgresStore implements Store, AutoCloseable {
         cfg.setConnectionTimeout(bounds.connectionTimeout().toMillis());
         PoolShutdown owner = new PoolShutdown(physical, null);
         try {
-            HikariDataSource ds = new HikariDataSource(cfg);
+            HikariDataSource ds = new WakingPool(cfg, physical);
             owner.pool = ds;
             if (bounds.call().isPositive()) {
                 owner.deadline = new StoreDeadline(bounds.call(), mode, new StoreDeadline.Pool() {

@@ -1,0 +1,98 @@
+{
+  "runner": "service-image-check",
+  "label": "p3-6-img-stream-gateway-go-1",
+  "out": "build/service-image-check/p3-6-img-stream-gateway-go-1",
+  "worktree": "<repo>",
+  "start": "2026-12-03T16:56:37.459238Z",
+  "end": "2026-12-03T16:56:41.369825Z",
+  "verdict": "passed",
+  "exit_code": 0,
+  "failure": null,
+  "signal": null,
+  "service": "stream-gateway",
+  "go": true,
+  "fingerprint": "4dec8c48ea2e976f7bc2af753e143b2638e50415a62e0980851ac09a503b138c",
+  "git_sha": "af5609370109f24ced88f4f64bcc78855397e9c7",
+  "git_status": "?? docs/evidence/DRAFT-phase3-lab-matrix/\n?? docs/java-port/phase3/P3-6.md\n",
+  "ledger": "default",
+  "steps": [
+    {
+      "step": "image",
+      "at": "2026-12-03T16:56:37.802656Z"
+    },
+    {
+      "step": "dependencies",
+      "at": "2026-12-03T16:56:37.992798Z"
+    },
+    {
+      "step": "start",
+      "at": "2026-12-03T16:56:39.770359Z"
+    },
+    {
+      "step": "checks",
+      "at": "2026-12-03T16:56:39.977013Z"
+    }
+  ],
+  "built_images": [],
+  "built_any_image": false,
+  "image": {
+    "name": "fleetrelay-lab-stream-gateway:candidate",
+    "id": "sha256:c63a6109beb28a2342360d8cb5797763bb163d4f30ccfab37b634c7d3c235453"
+  },
+  "other_images": [
+    {
+      "name": "fleetrelay-lab-control-api:candidate",
+      "id": "sha256:b9fbe738775f3bfbd19bc1bde20fc9bddcbe2182481278cc66c6b4f5b80db69b",
+      "role": "dependency"
+    }
+  ],
+  "checks": [
+    {
+      "name": "user",
+      "ok": true,
+      "evidence": "Config.User='fleetrelay'"
+    },
+    {
+      "name": "readyz",
+      "ok": true,
+      "evidence": "http://127.0.0.1:35933/readyz"
+    },
+    {
+      "name": "healthcheck-command",
+      "ok": true,
+      "evidence": "wget exit 0"
+    },
+    {
+      "name": "metrics",
+      "ok": true,
+      "evidence": "16 bytes vs metrics-stream-gateway.txt"
+    },
+    {
+      "name": "read-only",
+      "ok": true,
+      "evidence": "ReadonlyRootfs=true Tmpfs={\"/tmp\":\"\"}"
+    },
+    {
+      "name": "tmp-only",
+      "ok": true,
+      "evidence": "touch /tmp=0 /=1 /app=1"
+    },
+    {
+      "name": "runtime-user",
+      "ok": true,
+      "evidence": "id -un='fleetrelay'"
+    }
+  ],
+  "cleanup": {
+    "residual": []
+  },
+  "published": {
+    "at": "2026-12-03T16:56:57.021672Z",
+    "from": "build/service-image-check/p3-6-img-stream-gateway-go-1",
+    "skipped": [],
+    "rewrites": {
+      "result.json": 1
+    },
+    "ledger_lines": 2
+  }
+}

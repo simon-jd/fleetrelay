@@ -200,6 +200,124 @@ class PgUrlAndSqlTest {
         assertThatThrownBy(() -> parse("postgres://@h/db")).hasMessageContaining("user");
     }
 
+    /**
+     * Escapes that decode to bytes that are not UTF-8: a lone continuation byte, a lead byte with nothing after it, a
+     * lead byte followed by ASCII, an overlong encoding of {@code '/'}, a byte that never occurs in UTF-8, a truncated
+     * three-byte sequence and an encoded surrogate. Every first hex digit is 8 or more, so the host rules allow each.
+     */
+    private static final String[] NOT_UTF8 = {"%80", "%c3", "%c3x", "%c0%af", "%ff", "%e2%82", "%ed%a0%80"};
+
+    /** One URL per component that {@code PgUrl} percent-decodes outside the fragment; {@code %s} is the escape. */
+    private static final String[] DECODED_COMPONENTS = {
+        "postgres://u%s@h/db", // user
+        "postgres://u:p%s@h/db", // password
+        "postgres://h%s/db", // host
+        "postgres://h%s:5433/db", // host with a port
+        "postgres://[::1%s]/db", // host inside an IP literal
+        "postgres://h/db%s", // database path
+        "postgres://h/db?k%s=v", // query key
+        "postgres://h/db?application_name=%s", // query value
+        "postgres://h/db?application_name=ok&dbname=x%s", // query value after a valid pair
+        "postgresql://u:p@h/db%s?sslmode=disable", // the other scheme
+    };
+
+    private static void assertFailsAsNotUtf8(String url) {
+        assertThatThrownBy(() -> parse(url)).as(url).isInstanceOfSatisfying(PgUrl.ParseFailure.class, f -> {
+            assertThat(f.errorClass()).as(url).isEqualTo("url");
+            assertThat(f.getMessage()).as(url).isEqualTo("escape is not UTF-8");
+        });
+    }
+
+    /** What parsing {@code url} gives: the failure's class and message, or the settings a decoded value can reach. */
+    private static String outcome(String url) {
+        try {
+            PgUrl u = parse(url);
+            Properties p = u.properties();
+            return "parsed " + u.jdbcUrl() + " user=" + p.getProperty("user") + " password=" + p.getProperty("password")
+                    + " ApplicationName=" + p.getProperty("ApplicationName") + " options=" + p.getProperty("options");
+        } catch (PgUrl.ParseFailure f) {
+            return "ParseFailure class=" + f.errorClass() + " message=" + f.getMessage();
+        } catch (RuntimeException ex) {
+            return ex.getClass().getName() + " message=" + ex.getMessage();
+        }
+    }
+
+    /** P3-2-D20: an escape that decodes to bytes that are not UTF-8 fails closed, except in the dropped fragment. */
+    @Test
+    void escapesThatAreNotUtf8FailClosedOutsideTheFragment() {
+        // Every component and escape is tried, and every one that does not fail closed is reported together.
+        List<String> notFailedClosed = new java.util.ArrayList<>();
+        int tried = 0;
+        for (String component : DECODED_COMPONENTS) {
+            for (String escape : NOT_UTF8) {
+                String url = component.formatted(escape);
+                String got = outcome(url);
+                tried++;
+                if (!got.equals("ParseFailure class=url message=escape is not UTF-8")) {
+                    notFailedClosed.add(url + " -> " + got);
+                }
+            }
+        }
+        assertThat(tried).isEqualTo(DECODED_COMPONENTS.length * NOT_UTF8.length).isEqualTo(70);
+        assertThat(notFailedClosed).isEmpty();
+        assertFailsAsNotUtf8("postgres://u%ff@h/db");
+
+        // Controls: the same components with a valid two-byte escape (U+00E9) decode, and the value reaches the setting.
+        String e = "%c3%a9";
+        assertThat(parse("postgres://u%s@h/db".formatted(e)).properties().getProperty("user")).isEqualTo("ué");
+        assertThat(parse("postgres://u:p%s@h/db".formatted(e)).properties().getProperty("password"))
+                .isEqualTo("pé");
+        PgUrl host = parse("postgres://h%s:5433/db".formatted(e));
+        assertThat(host.jdbcUrl()).isEqualTo("jdbc:postgresql://hé:5433/db");
+        assertThat(org.postgresql.Driver.parseURL(host.jdbcUrl(), new Properties()).getProperty("PGHOST"))
+                .isEqualTo("hé");
+        PgUrl path = parse("postgres://h/db%s".formatted(e));
+        assertThat(path.jdbcUrl()).isEqualTo("jdbc:postgresql://h:5432/db%C3%A9");
+        assertThat(org.postgresql.Driver.parseURL(path.jdbcUrl(), new Properties()).getProperty("PGDBNAME"))
+                .isEqualTo("dbé");
+        assertThat(parse("postgres://h/db?my_param%s=v".formatted(e)).properties().getProperty("options"))
+                .isEqualTo("-c my_paramé=v");
+        assertThat(parse("postgres://h/db?application_name=%s".formatted(e)).properties()
+                .getProperty("ApplicationName")).isEqualTo("é");
+        assertThat(parse("postgres://h/x?dbname=db%s".formatted(e)).jdbcUrl())
+                .isEqualTo("jdbc:postgresql://h:5432/db%C3%A9");
+        // A valid three-byte and four-byte escape decode too (U+20AC, U+1F600).
+        assertThat(parse("postgres://h/db?application_name=%e2%82%ac%f0%9f%98%80").properties()
+                .getProperty("ApplicationName")).isEqualTo("€😀");
+
+        // Controls: a query pair with an ordinary bad escape is dropped as url.Query drops it, so the later pair for
+        // the same key wins (the first value wins otherwise); a bad escape after a non-UTF-8 one also drops the pair,
+        // because Go's unescape fails on it too. A pair whose escapes are well-formed but not UTF-8 still fails.
+        for (String dropped : new String[] {"application_name=%zz", "application_name=%z", "application_name=%",
+                "%zz=x", "application_name=%ff%zz", "%ff%zz=x"}) {
+            String url = "postgres://h/db?" + dropped + "&application_name=ok";
+            assertThat(parse(url).properties().getProperty("ApplicationName")).as(url).isEqualTo("ok");
+        }
+        assertThat(parse("postgres://h/db?application_name=%zz").properties().getProperty("ApplicationName"))
+                .isEmpty();
+        assertFailsAsNotUtf8("postgres://h/db?application_name=%zz&application_name=%ff");
+        assertFailsAsNotUtf8("postgres://h/db?application_name=ok&application_name=%ff");
+        assertFailsAsNotUtf8("postgres://h/db?%zz=x&k%ff=v");
+
+        // Controls: outside the query an ordinary bad escape is still the plain URL error, not this one.
+        for (String bad : new String[] {"postgres://u%zz@h/db", "postgres://h/db%zz", "postgres://h%zz/db"}) {
+            assertThatThrownBy(() -> parse(bad)).as(bad).isInstanceOfSatisfying(PgUrl.ParseFailure.class, f -> {
+                assertThat(f.errorClass()).as(bad).isEqualTo("url");
+                assertThat(f.getMessage()).as(bad).startsWith("invalid URL escape");
+            });
+        }
+
+        // The fragment is dropped (pgconn never reads it), so bytes there that are not UTF-8 do not fail.
+        for (String escape : NOT_UTF8) {
+            String url = "postgres://u:p@h/db?application_name=a#f" + escape;
+            PgUrl u = parse(url);
+            assertThat(u.jdbcUrl()).as(url).isEqualTo("jdbc:postgresql://h:5432/db");
+            assertThat(u.properties().getProperty("user")).as(url).isEqualTo("u");
+            assertThat(u.properties().getProperty("password")).as(url).isEqualTo("p");
+            assertThat(u.properties().getProperty("ApplicationName")).as(url).isEqualTo("a");
+        }
+    }
+
     /** The test certificate's body (no key). */
     private static final String CA_BODY = loadCaBody();
 

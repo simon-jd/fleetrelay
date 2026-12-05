@@ -30,6 +30,14 @@ import org.postgresql.jdbc.PgConnection;
  * <p>Hikari's connection creators are virtual threads from {@link #poolThread}. The first {@code getConnection} on
  * such a thread registers it, before any driver I/O, for the life of that worker. {@link #stopLogins} rejects new
  * dials and interrupts those workers. The constructor's caller is not a pool worker and is not registered.
+ *
+ * <p>Hikari's creator sleeps with a backoff after a failed dial (10 ms doubling to 5 s). pgxpool dials for each
+ * acquire that finds no idle connection, so once PostgreSQL is back Go answers at once. A creator whose last dial
+ * failed is recorded until it dials again; {@link #wakeCreators} interrupts that sleep and the creator task ends
+ * (Hikari stops a creator whose thread is interrupted). Each task Hikari queued was for one waiting borrow, so the
+ * caller queues one creator in place of each task a wake ended ({@link PostgresStore.WakingPool}); the next one
+ * dials at once. A worker inside a dial is never interrupted by a wake, and its next dial starts with the wake's
+ * interrupt cleared.
  */
 final class PgPhysicalDataSource implements DataSource {
 
@@ -45,6 +53,12 @@ final class PgPhysicalDataSource implements DataSource {
     /** Set only on this pool's Hikari workers, so another pool's threads are not enrolled here. */
     private final ThreadLocal<Boolean> worker = new ThreadLocal<>();
     private final Set<Thread> creators = new HashSet<>();
+    /** Workers whose last dial failed and that have not dialled since: in Hikari's backoff sleep, or about to be. */
+    private final Set<Thread> backingOff = new HashSet<>();
+    /** Workers interrupted by {@link #wakeCreators} that have not dialled since. */
+    private final Set<Thread> woken = new HashSet<>();
+    /** {@code !backingOff.isEmpty()}, read without the monitor on every borrow. */
+    private volatile boolean anyBackingOff;
     private boolean closing;
 
     PgPhysicalDataSource(String jdbcUrl, Properties properties, int loginSeconds) {
@@ -62,7 +76,11 @@ final class PgPhysicalDataSource implements DataSource {
                 job.run();
             } finally {
                 synchronized (this) {
-                    creators.remove(Thread.currentThread());
+                    Thread current = Thread.currentThread();
+                    creators.remove(current);
+                    backingOff.remove(current);
+                    woken.remove(current);
+                    anyBackingOff = !backingOff.isEmpty();
                 }
                 worker.remove();
             }
@@ -88,6 +106,39 @@ final class PgPhysicalDataSource implements DataSource {
         }
     }
 
+    /** True when some worker of this pool is in (or entering) Hikari's backoff sleep after a failed dial. */
+    boolean creatorBackingOff() {
+        return anyBackingOff;
+    }
+
+    /**
+     * Ends the backoff sleep of every worker whose last dial failed, so the next creator dials now instead of after
+     * the rest of the backoff. Returns how many workers were interrupted: each one's creator task ends, and the
+     * caller queues a creator in place of each, so a wake never lowers the number of dials Hikari has queued for
+     * waiting borrows. The interrupts run under the monitor, so a worker that starts a dial afterwards finds itself
+     * in {@code woken} and clears exactly that interrupt; a worker already inside a dial is not in
+     * {@code backingOff} and is never interrupted. Nothing happens (0) once the pool is closing.
+     */
+    int wakeCreators() {
+        if (!anyBackingOff) {
+            return 0;
+        }
+        synchronized (this) {
+            if (closing) {
+                return 0;
+            }
+            int woke = 0;
+            for (Thread thread : backingOff) {
+                woken.add(thread);
+                thread.interrupt();
+                woke++;
+            }
+            backingOff.clear();
+            anyBackingOff = false;
+            return woke;
+        }
+    }
+
     @Override
     public Connection getConnection() throws SQLException {
         return connect(properties);
@@ -107,12 +158,21 @@ final class PgPhysicalDataSource implements DataSource {
     }
 
     private Connection connect(Properties base) throws SQLException {
+        boolean pooled = Boolean.TRUE.equals(worker.get());
         synchronized (this) {
             if (closing) {
                 throw new SQLException("pool closing", "08003");
             }
-            if (Boolean.TRUE.equals(worker.get())) {
-                creators.add(Thread.currentThread());
+            if (pooled) {
+                Thread current = Thread.currentThread();
+                creators.add(current);
+                backingOff.remove(current);
+                anyBackingOff = !backingOff.isEmpty();
+                if (woken.remove(current)) {
+                    // The wake's interrupt (sent under this monitor). A close's interrupt follows closing = true,
+                    // which the check above has already refused.
+                    Thread.interrupted();
+                }
             }
         }
         Properties call = new Properties();
@@ -160,6 +220,14 @@ final class PgPhysicalDataSource implements DataSource {
         } catch (Throwable failure) {
             if (!published) {
                 dispose(connection, socket);
+            }
+            if (pooled) {
+                synchronized (this) {
+                    if (!closing) {
+                        backingOff.add(Thread.currentThread());
+                        anyBackingOff = true;
+                    }
+                }
             }
             if (failure instanceof SQLException sql) {
                 throw sql;

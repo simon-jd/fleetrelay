@@ -1,0 +1,154 @@
+[
+  {
+    "scenario": "container_deployment_and_idempotency",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "fb2ae66f-83bf-4e91-b505-a1d6a1fd7235",
+    "duplicate_submission_same_id": true,
+    "attempts": 1,
+    "runtime": {
+      "control-api": {
+        "image_id": "sha256:0dfd9c3ded5326073002bbe2d040fc7914c4c0766168bc0071e0c0eab4c1696a",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "dispatcher": {
+        "image_id": "sha256:415bef9c33456ec7e1b2b24baa4d32a5af433444ad184d272f9777353fcc5d08",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "gateway-a": {
+        "image_id": "sha256:bab73dcc8d1394f31be4359c2ab8c8f525010c631c1beeea5f7960aefc8c721a",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "gateway-b": {
+        "image_id": "sha256:bab73dcc8d1394f31be4359c2ab8c8f525010c631c1beeea5f7960aefc8c721a",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      },
+      "device-1": {
+        "image_id": "sha256:582442078b3513a5b0cfc679c193903e45f3f47c7cf1a42a60021118d48fa89f",
+        "user": "fleetrelay",
+        "memory_limit_bytes": 268435456,
+        "cpu_limit_nanocpus": 1000000000,
+        "read_only_root": true
+      }
+    }
+  },
+  {
+    "scenario": "simulator_crash_after_persist_before_ack",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "11f0c70e-705d-4684-86a3-5ec52dc1be8e",
+    "process_restarts_delta": 1,
+    "simulated_effects_delta": 1,
+    "attempts": 2,
+    "boundary": "Counter and result share one fsynced snapshot; this does not model atomic physical actuator effects."
+  },
+  {
+    "scenario": "gateway_sigkill_accepted_command_recovery",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "8f703a20-56cc-4160-81e4-1e153aba63fd",
+    "from": "gateway-a",
+    "to": "gateway-b",
+    "recovery_seconds": 1.576367842964828,
+    "old_exit_code": 137,
+    "boundary": "Accepted command held before scheduling; not an in-flight physical execution test."
+  },
+  {
+    "scenario": "redis_pause_and_recovery",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "7dffba89-9132-45b8-9d10-05d6741e9d78",
+    "outage_status": "PENDING_TRANSPORT",
+    "recovery_seconds_after_resume": 1.0041177957318723,
+    "same_command_succeeded": true
+  },
+  {
+    "scenario": "postgres_sigkill_committed_command_recovery",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "command_id": "837c0a81-c224-4236-afe3-da55e411eb70",
+    "readiness_during_outage": 503,
+    "recovery_seconds": 4.0490392479114234,
+    "boundary": "Single PostgreSQL container WAL recovery on its retained volume; not managed failover, RPO certification or regional DR."
+  },
+  {
+    "scenario": "live_prometheus_and_grafana_provisioning",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "application_targets_up": 4,
+    "outbox_series": [
+      {
+        "metric": {
+          "__name__": "fleetrelay_outbox_pending",
+          "instance": "dispatcher:8082",
+          "job": "dispatcher"
+        },
+        "value": [
+          1796288707.137,
+          "4"
+        ]
+      }
+    ],
+    "grafana_dashboard_uid": "fleetrelay-command-delivery",
+    "boundary": "HTTP API provisioning and real Prometheus samples; no visual panel rendering assertion."
+  },
+  {
+    "scenario": "logical_backup_restore",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "database": "restore_2c1b58428253",
+    "dump_sha256": "ada8863913ba1db0c081ec5cd956efb5b1cc6cba41fa1642a115d6cad6058873",
+    "before": {
+      "devices": "{\"rows\" : 5, \"md5\" : \"9c0dffa1ef1a1e3ed038872622da7d82\"}",
+      "device_sessions": "{\"rows\" : 11, \"md5\" : \"2b6e51a83b97aeab0aba48419ac343ff\"}",
+      "control_leases": "{\"rows\" : 4, \"md5\" : \"a6e1b636498e08a9e9492b5cc91f1ec5\"}",
+      "commands": "{\"rows\" : 5, \"md5\" : \"4e2e905835a82a7c7de2dc4d09a6526c\"}",
+      "command_attempts": "{\"rows\" : 6, \"md5\" : \"3b48b5466312351347525ae989eae0e8\"}",
+      "audit_records": "{\"rows\" : 5, \"md5\" : \"776fe64983fb282c109a72a983931b0d\"}",
+      "outbox": "{\"rows\" : 36, \"md5\" : \"4359af653b8714ac7f6c73f1c0809753\"}"
+    },
+    "after": {
+      "devices": "{\"rows\" : 5, \"md5\" : \"9c0dffa1ef1a1e3ed038872622da7d82\"}",
+      "device_sessions": "{\"rows\" : 11, \"md5\" : \"2b6e51a83b97aeab0aba48419ac343ff\"}",
+      "control_leases": "{\"rows\" : 4, \"md5\" : \"a6e1b636498e08a9e9492b5cc91f1ec5\"}",
+      "commands": "{\"rows\" : 5, \"md5\" : \"4e2e905835a82a7c7de2dc4d09a6526c\"}",
+      "command_attempts": "{\"rows\" : 6, \"md5\" : \"3b48b5466312351347525ae989eae0e8\"}",
+      "audit_records": "{\"rows\" : 5, \"md5\" : \"776fe64983fb282c109a72a983931b0d\"}",
+      "outbox": "{\"rows\" : 36, \"md5\" : \"4359af653b8714ac7f6c73f1c0809753\"}"
+    },
+    "boundary": "Logical backup into another database in the same local PostgreSQL instance; no WAL archive/PITR or independent-region restore."
+  },
+  {
+    "scenario": "live_dispatcher_down_alert",
+    "mode": "local_docker_and_simulated_device",
+    "status": "passed",
+    "firing_samples": [
+      {
+        "metric": {
+          "__name__": "ALERTS",
+          "alertname": "FleetRelayTargetDown",
+          "alertstate": "firing",
+          "instance": "dispatcher:8082",
+          "job": "dispatcher",
+          "severity": "critical"
+        },
+        "value": [
+          1796288739.459,
+          "1"
+        ]
+      }
+    ]
+  }
+]
