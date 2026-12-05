@@ -32,10 +32,22 @@ SINCE_READINESS_TOLERANCE_S = 1e-6
 PERF_RUN_CONFIG_FIELDS = ('cpuset_plan', 'overrides', 'override_sha256')
 MODULE_NAMES = ('checker.py', 'closedloop.py', 'resources.py')
 PASS_VERDICTS = ('passed', 'completed')
-PERF_SUFFIXES = ('frozen', 'aa', 'gj')
+PERF_SUFFIXES = ('frozen', 'aa', 'gj', 'aaj')
+# The self-test's preregistration, committed in the evidence directory before
+# its first run. Its presence (or any run that records a prereg digest, or a
+# Java A/A attempt) arms the prereg and Java A/A checks below.
+PREREG_NAME = 'prereg.json'
+# Fields perfkit compares with prereg.json when a run starts (perfkit's
+# PREREG_FIELDS); the published perf run.json records each of them.
+PREREG_FIELDS = ('fingerprint', 'image_ids', 'cpusets', 'limits', 'overrides', 'parameters')
 # Earlier self-tests (an older code fingerprint) are published below this
 # directory, kept and listed, and never counted.
 SUPERSEDED = 'superseded'
+# A prereg.json replaced by a later self-test moves to
+# superseded/prereg/<its SHA-256>.json, so a superseded run's digest still
+# names a published file.
+SUPERSEDED_PREREG = 'prereg'
+_DIGEST_NAME = re.compile(r'^([0-9a-f]{64})\.json$')
 
 TAG_SERVICE = {
     'fleetrelay-lab-control-api:candidate': 'control-api',
@@ -272,6 +284,24 @@ def _closedloop_records(evidence):
     return records
 
 
+def _image_sets(record):
+    return {meta.get('image_set') for _name, meta in record['runs']}
+
+
+def _is_aa(record):
+    return record['kind'] == 'aa' or record['label'].endswith('aa') or record['label'].endswith('aaj')
+
+
+def _is_java_aa(record):
+    """An A/A attempt that drove the Java image set (any run records image_set java)."""
+    return _is_aa(record) and 'java' in _image_sets(record)
+
+
+def _is_go_aa(record):
+    """An A/A attempt on the Go image set: the one the differential uses."""
+    return _is_aa(record) and not _is_java_aa(record)
+
+
 def _prefix_from(label):
     text = str(label)
     for suffix in PERF_SUFFIXES:
@@ -359,7 +389,11 @@ def check_plan(evidence_dir):
             frozen_rows.append(_perf_view(label, document))
     aa_rows = [
         row for row in closed_records
-        if row['label'].startswith(prefix) and (row['kind'] == 'aa' or row['label'].endswith('aa'))
+        if row['label'].startswith(prefix) and _is_go_aa(row)
+    ]
+    java_aa_rows = [
+        row for row in closed_records
+        if row['label'].startswith(prefix) and _is_java_aa(row)
     ]
     gj_rows = [
         row for row in closed_records
@@ -382,10 +416,18 @@ def check_plan(evidence_dir):
         problems.append(f'no Go/Java closed-loop attempt for prefix {prefix}')
     elif latest_gj['verdict'] not in PASS_VERDICTS:
         problems.append(f"{latest_gj['label']} did not pass: {latest_gj['cause'] or latest_gj['verdict']}")
+    if prereg_armed(evidence):
+        latest_java_aa = _latest(java_aa_rows)
+        if latest_java_aa is None:
+            problems.append(f'no Java A/A closed-loop attempt for prefix {prefix}')
+        elif latest_java_aa['verdict'] not in PASS_VERDICTS:
+            problems.append(
+                f"{latest_java_aa['label']} did not pass: {latest_java_aa['cause'] or latest_java_aa['verdict']}"
+            )
     readme_path = evidence / 'README.md'
     readme = readme_path.read_text(encoding='utf-8') if readme_path.is_file() else ''
     seen = set()
-    for row in frozen_rows + aa_rows + gj_rows:
+    for row in frozen_rows + aa_rows + gj_rows + java_aa_rows:
         if row['label'] in seen:
             continue
         seen.add(row['label'])
@@ -420,10 +462,13 @@ def _latest_frozen_dir(evidence):
 
 
 def _latest_aa_dir(evidence):
-    rows = [
-        row for row in _closedloop_records(evidence)
-        if row['kind'] == 'aa' or row['label'].endswith('aa')
-    ]
+    """The latest Go A/A attempt. A Java A/A attempt is not the differential's noise."""
+    rows = [row for row in _closedloop_records(evidence) if _is_go_aa(row)]
+    return _latest(rows)
+
+
+def _latest_java_aa_dir(evidence):
+    rows = [row for row in _closedloop_records(evidence) if _is_java_aa(row)]
     return _latest(rows)
 
 
@@ -873,6 +918,129 @@ def check_run_config(evidence_dir):
     return problems
 
 
+def _instrument_perf_records(evidence):
+    """Published perf attempts started by the closed-loop runner (A/A and Go/Java)."""
+    return [
+        (label, document) for label, document, _path in _perf_records(evidence)
+        if document.get('kind') in ('aa', 'go-vs-java')
+    ]
+
+
+def prereg_armed(evidence_dir):
+    """True when the evidence carries a preregistration.
+
+    ``prereg.json`` is present, a closed-loop run records a prereg digest, a
+    runner perf attempt records ``prereg_sha256``, or an A/A attempt drove
+    the Java image set. Then every runner run must carry the digest.
+    """
+    evidence = Path(evidence_dir)
+    if (evidence / PREREG_NAME).exists():
+        return True
+    for record in _closedloop_records(evidence):
+        if _is_java_aa(record):
+            return True
+        for _name, meta in record['runs']:
+            if any(field in meta for field in closedloop.PREREG_RUN_FIELDS):
+                return True
+    return any('prereg_sha256' in document for _label, document in _instrument_perf_records(evidence))
+
+
+def _without_attempt_keys(parameters):
+    if not isinstance(parameters, dict):
+        return None
+    return {key: value for key, value in parameters.items() if key not in closedloop.ATTEMPT_PARAMETER_KEYS}
+
+
+def check_prereg_records(evidence_dir):
+    """Every runner run read the committed prereg.json when it started.
+
+    ``prereg.json`` is a JSON object. Each runner perf attempt (A/A or
+    Go/Java, failed ones included) records ``prereg_sha256`` equal to the
+    SHA-256 of ``prereg.json`` and the six fields perfkit compared with it.
+    Each closed-loop run records ``prereg_planned_sha256`` equal to that
+    digest; a failed run that records ``prereg_sha256`` records that digest;
+    a completed run also records ``prereg_sha256`` equal to it and to
+    its perf copy's, and its perf copy's ``parameters`` are the closed-loop
+    parameters without label, pairs and first.
+    """
+    evidence = Path(evidence_dir)
+    path = evidence / PREREG_NAME
+    if not path.is_file() or path.is_symlink():
+        return [f'{PREREG_NAME} is missing']
+    document = _read_json(path)
+    if not isinstance(document, dict):
+        return [f'{PREREG_NAME} is not a JSON object']
+    digest = _sha256(path)
+    problems = []
+    for field in PREREG_FIELDS:
+        if field not in document:
+            problems.append(f'{PREREG_NAME}: {field} is missing')
+    for label, perf in _instrument_perf_records(evidence):
+        where = f'perf/{label}/run.json'
+        recorded = perf.get('prereg_sha256')
+        if recorded != digest:
+            problems.append(f'{where}: prereg_sha256 {recorded!r} != {PREREG_NAME} {digest}')
+            continue
+        if perf.get('verdict') not in PASS_VERDICTS:
+            continue
+        for field in PREREG_FIELDS:
+            if field not in perf:
+                problems.append(f'{where}: {field} is not recorded')
+            elif field in document and perf[field] != document[field]:
+                problems.append(f'{where}: {field} differs from {PREREG_NAME}')
+    for record in _closedloop_records(evidence):
+        for name, meta in record['runs']:
+            where = f"closedloop/{record['label']}/{name}"
+            planned = meta.get('prereg_planned_sha256')
+            if planned != digest:
+                problems.append(f'{where}: prereg_planned_sha256 {planned!r} != {PREREG_NAME} {digest}')
+            if meta.get('verdict') != 'completed':
+                if 'prereg_sha256' in meta and meta.get('prereg_sha256') != digest:
+                    problems.append(f"{where}: prereg_sha256 {meta.get('prereg_sha256')!r} != {PREREG_NAME} {digest}")
+                continue
+            if meta.get('prereg_sha256') != digest:
+                problems.append(f"{where}: prereg_sha256 {meta.get('prereg_sha256')!r} != {PREREG_NAME} {digest}")
+            label, perf = _perf_copy(evidence, meta)
+            if perf is None:
+                continue  # check_perf_present names the missing copy.
+            if perf.get('prereg_sha256') != meta.get('prereg_sha256'):
+                problems.append(f'{where}: prereg_sha256 differs from perf/{label}')
+            expected = _without_attempt_keys(meta.get('parameters'))
+            if perf.get('parameters') != expected:
+                problems.append(f'{where}: perf/{label} parameters are not the run parameters without label, pairs, first')
+    return problems
+
+
+def check_aa_image_sets(evidence_dir):
+    """Each A/A attempt drives one image set on both halves, with Go devices.
+
+    Every run of a Java A/A attempt records image_set java and its perf copy
+    side java and device_side go; every run of a Go A/A attempt records
+    image_set go and its perf copy side go. Image ids per side are
+    ``check_image_ids``.
+    """
+    evidence = Path(evidence_dir)
+    problems = []
+    for record in _closedloop_records(evidence):
+        if not _is_aa(record):
+            continue
+        wanted = 'java' if _is_java_aa(record) else 'go'
+        for name, meta in record['runs']:
+            where = f"closedloop/{record['label']}/{name}"
+            if meta.get('image_set') != wanted:
+                problems.append(f"{where}: image_set {meta.get('image_set')!r} != {wanted}")
+            if meta.get('verdict') != 'completed':
+                continue
+            label, perf = _perf_copy(evidence, meta)
+            if perf is None:
+                continue  # check_perf_present names the missing copy.
+            if perf.get('side') != wanted:
+                problems.append(f"perf/{label}/run.json: side {perf.get('side')!r} != {wanted}")
+            if perf.get('device_side') != 'go':
+                problems.append(f"perf/{label}/run.json: device_side {perf.get('device_side')!r} != go")
+    return problems
+
+
 def _fingerprints(evidence):
     found = []
     for label, document, _path in _perf_records(evidence):
@@ -898,9 +1066,14 @@ def check_fingerprints(evidence_dir):
 
 
 def _app_side(document):
+    """Image set of a perf attempt's application services.
+
+    An A/A attempt drives the image set perfkit recorded as its ``side`` (go
+    or java); the frozen attempt and a run whose side is A or B are Go.
+    """
     kind = document.get('kind')
     side = document.get('side')
-    if kind in ('aa', 'frozen') or side in ('A', 'B'):
+    if kind == 'frozen' or side in ('A', 'B'):
         return 'go'
     if side in ('go', 'java'):
         return side
@@ -1114,13 +1287,28 @@ def render_readme(evidence_dir):
     """README text from the published files. Numbers are recomputed."""
     evidence = Path(evidence_dir)
     prefix = _prefix_for_readme(evidence)
+    armed = prereg_armed(evidence)
+    if armed:
+        prereg_path = evidence / PREREG_NAME
+        digest = _sha256(prereg_path) if prereg_path.is_file() else 'none'
+        header = [
+            'Plan: frozen, then A/A, then Go/Java, then Java A/A.',
+            f'Every instrument run read {PREREG_NAME} (SHA-256 {digest}) when it started.',
+            '',
+            'These are instrument checks from a non-exclusive window. The differential uses the Go A/A noise; '
+            'the Java A/A noise is descriptive. They are not results and not decision thresholds.',
+        ]
+    else:
+        header = [
+            'Plan: frozen, then A/A, then Go/Java.',
+            '',
+            'These are instrument checks from a non-exclusive window. The noise is Go only. They are not results.',
+        ]
     lines = [
         '# Closed-loop instrument self-test',
         '',
         f'Prefix: {prefix}',
-        'Plan: frozen, then A/A, then Go/Java.',
-        '',
-        'These are instrument checks from a non-exclusive window. The noise is Go only. They are not results.',
+        *header,
         '',
         '## Attempts',
         '',
@@ -1145,6 +1333,20 @@ def render_readme(evidence_dir):
         lines.append(f'per-pair differences: {shown}')
         lines.append(f"range: {_num(noise.get('noise_floor_range'))}")
         lines.append(f"maximum absolute difference: {_num(noise.get('max_abs_per_pair_difference'))}")
+    if armed:
+        lines.extend(['', '## Java A/A noise', ''])
+        java_aa = _latest_java_aa_dir(evidence)
+        if java_aa is None:
+            lines.append('per-pair differences: none')
+            lines.append('maximum absolute difference: none')
+        else:
+            noise = checker.aa_noise(java_aa['directory'])
+            differences = noise.get('per_pair_differences') or []
+            shown = ', '.join(_num(value) for value in differences) if differences else 'none'
+            lines.append(f"attempt: {java_aa['label']}")
+            lines.append(f'per-pair differences: {shown}')
+            lines.append(f"range: {_num(noise.get('noise_floor_range'))}")
+            lines.append(f"maximum absolute difference: {_num(noise.get('max_abs_per_pair_difference'))}")
     lines.extend(['', '## Differential', ''])
     frozen = _latest_frozen_dir(evidence)
     performance = None if frozen is None else frozen['path'] / 'raw' / 'performance.json'
@@ -1200,6 +1402,11 @@ def render_readme(evidence_dir):
         for where, row in superseded:
             cause = row['cause'] or '-'
             lines.append(f"| {where} | {row['kind']} | {row['start']} | {row['verdict']} | {cause} |")
+        kept = _superseded_prereg_digests(evidence)
+        if kept:
+            lines.extend(['', 'Preregistrations read by superseded runs:', ''])
+            for digest in sorted(kept):
+                lines.append(f'- {SUPERSEDED}/{SUPERSEDED_PREREG}/{digest}.json')
     lines.append('')
     return '\n'.join(lines)
 
@@ -1287,7 +1494,9 @@ def check_superseded(evidence_dir, prefix):
     No superseded label carries the counted prefix (a counted attempt cannot be
     moved out of the figures), each superseded perf copy has ``run.json`` and
     each superseded closed-loop copy has at least one ``*.run.json``. Only
-    ``perf/`` and ``closedloop/`` are allowed below ``superseded/``.
+    ``perf/``, ``closedloop/`` and ``prereg/`` are allowed below
+    ``superseded/``; ``prereg/`` holds only regular files named
+    ``<SHA-256>.json`` whose bytes have that SHA-256 and are a JSON object.
     """
     evidence = Path(evidence_dir)
     root = evidence / SUPERSEDED
@@ -1295,8 +1504,24 @@ def check_superseded(evidence_dir, prefix):
         return []
     problems = []
     for child in sorted(root.iterdir()):
-        if child.name not in ('perf', 'closedloop'):
+        if child.name not in ('perf', 'closedloop', SUPERSEDED_PREREG):
+            # Message kept from P4-2 (its tests name it); prereg/ is also allowed.
             problems.append(f'{SUPERSEDED}/{child.name} is not perf or closedloop')
+    prereg_dir = root / SUPERSEDED_PREREG
+    if prereg_dir.is_dir() and not prereg_dir.is_symlink():
+        for path in sorted(prereg_dir.iterdir()):
+            where = f'{SUPERSEDED}/{SUPERSEDED_PREREG}/{path.name}'
+            match = _DIGEST_NAME.match(path.name)
+            if path.is_symlink() or not path.is_file():
+                problems.append(f'{where} is not a regular file')
+            elif match is None:
+                problems.append(f'{where} is not named <SHA-256>.json')
+            elif _sha256(path) != match.group(1):
+                problems.append(f'{where}: SHA-256 {_sha256(path)} differs from its name')
+            elif not isinstance(_read_json(path), dict):
+                problems.append(f'{where} is not a JSON object')
+    elif prereg_dir.exists() or prereg_dir.is_symlink():
+        problems.append(f'{SUPERSEDED}/{SUPERSEDED_PREREG} is not a directory')
     for part, label, path in _superseded_entries(evidence):
         where = f'{SUPERSEDED}/{part}/{label}'
         if isinstance(prefix, str) and label.startswith(prefix):
@@ -1305,6 +1530,68 @@ def check_superseded(evidence_dir, prefix):
             problems.append(f'{where}/run.json is missing')
         if part == 'closedloop' and not any(item.is_file() for item in path.glob('*.run.json')):
             problems.append(f'{where} has no run.json')
+    return problems
+
+
+def _superseded_prereg_digests(evidence):
+    """``{digest: path}`` for the files below ``superseded/prereg/`` named by their SHA-256."""
+    found = {}
+    base = Path(evidence) / SUPERSEDED / SUPERSEDED_PREREG
+    if not base.is_dir() or base.is_symlink():
+        return found
+    for path in sorted(base.iterdir()):
+        match = _DIGEST_NAME.match(path.name)
+        if match and path.is_file() and not path.is_symlink() and _sha256(path) == match.group(1):
+            found[match.group(1)] = path
+    return found
+
+
+def check_superseded_prereg(evidence_dir):
+    """Each superseded run's prereg digest names a published prereg.json.
+
+    A superseded closed-loop run's ``prereg_planned_sha256``, a completed one's
+    ``prereg_sha256`` and a passed superseded runner perf attempt's
+    ``prereg_sha256`` are each the name of a file below ``superseded/prereg/``
+    or the SHA-256 of the current ``prereg.json``. Each file below
+    ``superseded/prereg/`` is named by at least one superseded run.
+    """
+    evidence = Path(evidence_dir)
+    kept = _superseded_prereg_digests(evidence)
+    known = set(kept)
+    current = evidence / PREREG_NAME
+    if current.is_file() and not current.is_symlink():
+        known.add(_sha256(current))
+    problems = []
+    named = set()
+    for part, label, path in _superseded_entries(evidence):
+        where = f'{SUPERSEDED}/{part}/{label}'
+        if part == 'perf':
+            document = _read_json(path / 'run.json')
+            if not isinstance(document, dict) or document.get('kind') not in ('aa', 'go-vs-java'):
+                continue
+            recorded = document.get('prereg_sha256')
+            if recorded is None:
+                continue
+            named.add(recorded)
+            if document.get('verdict') in PASS_VERDICTS and recorded not in known:
+                problems.append(f'{where}/run.json: prereg_sha256 {recorded!r} names no published prereg')
+            continue
+        for item in sorted(path.glob('*.run.json')):
+            meta = _read_json(item)
+            if not isinstance(meta, dict):
+                continue
+            fields = ['prereg_planned_sha256']
+            if meta.get('verdict') == 'completed':
+                fields.append('prereg_sha256')
+            for field in fields:
+                recorded = meta.get(field)
+                if recorded is None:
+                    continue
+                named.add(recorded)
+                if recorded not in known:
+                    problems.append(f'{where}/{item.name}: {field} {recorded!r} names no published prereg')
+    for digest in sorted(set(kept) - named):
+        problems.append(f'{SUPERSEDED}/{SUPERSEDED_PREREG}/{digest}.json is named by no superseded run')
     return problems
 
 
@@ -1332,8 +1619,12 @@ def check(evidence_dir):
         problems.extend(check_fingerprints(evidence))
         problems.extend(check_image_ids(evidence))
         problems.extend(check_published_images(evidence))
+        if prereg_armed(evidence):
+            problems.extend(check_prereg_records(evidence))
+            problems.extend(check_aa_image_sets(evidence))
         prefix = _plan_prefix(_perf_records(evidence), _closedloop_records(evidence))
         problems.extend(check_superseded(evidence, prefix))
+        problems.extend(check_superseded_prereg(evidence))
     text = check_local_text(evidence, problems)
     if text:
         problems.extend(text)

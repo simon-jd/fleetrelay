@@ -90,11 +90,20 @@ def load_perfkit(root=None):
     return module
 
 
-def measurement_arguments(run_label, *, side, root, kind, images, measure):
+def measurement_arguments(run_label, *, side, root, kind, images, measure, prereg_path=None, parameters=None,
+                          planned_digest=None):
     """The positional and keyword arguments passed to ``run_measurement``.
 
     ``side`` is ``go`` or ``java``. ``kind`` is ``aa`` or ``go-vs-java``.
     ``device_side`` is ``go``: the device simulators are the Go images.
+
+    With ``prereg_path``, perfkit also gets ``prereg_path``, ``parameters``
+    (``closedloop.measurement_parameters``) and, when given, the
+    ``planned_digest`` the attempt read before pair 0: perfkit then records
+    prereg.json's SHA-256 when the run starts, refuses the run when that
+    digest is not the planned one, and compares fingerprint, image ids,
+    cpusets, limits, overrides and parameters with prereg.json before the
+    stack is started. Without ``prereg_path`` the keywords are the six above.
     """
     args = (run_label,)
     kwargs = {
@@ -105,6 +114,11 @@ def measurement_arguments(run_label, *, side, root, kind, images, measure):
         'images': images,
         'measure': measure,
     }
+    if prereg_path is not None and closedloop.RULES['prereg_arguments']:
+        kwargs['prereg_path'] = prereg_path
+        kwargs['parameters'] = dict(parameters or {})
+        if planned_digest is not None:
+            kwargs['planned_digest'] = planned_digest
     return args, kwargs
 
 
@@ -354,8 +368,9 @@ def build_stack(records, attempt, root, run_process):
 
 
 def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, getaffinity=None,
-                  setaffinity=None, sleep=None, inspect_container=None, read_text=None):
-    """Return ``run_side(side, run_label, body) -> WorkloadResult``.
+                  setaffinity=None, sleep=None, inspect_container=None, read_text=None, prereg=None,
+                  parameters=None, aa_image_set=None):
+    """Return ``run_side(side, run_label, body, planned_digest=None) -> WorkloadResult``.
 
     The callback calls ``perfkit.run_measurement`` and nothing that brings the
     stack up or down around it. ``body`` runs inside ``measure``, while the
@@ -372,6 +387,12 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
     ``SAMPLER_TAIL_SECONDS`` so the samplers cover the counted window's end.
     Before the workload, ``read_run_config`` reads the stack's limits and
     cpusets; the stack carries them to run.json.
+
+    With ``prereg`` (prereg.json's path) and ``parameters``, each call passes
+    them and its ``planned_digest`` to ``run_measurement``
+    (``measurement_arguments``), and the stack carries the ``prereg_sha256``
+    perfkit recorded for the attempt. ``aa_image_set`` (A/A only, default go)
+    is the perfkit side both A/A halves drive; the devices stay Go.
     """
     run_process = run_process or _default_run_process
     sleep = sleep or _sleep
@@ -379,8 +400,9 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
     getaffinity = getaffinity or _getaffinity
     setaffinity = setaffinity or _setaffinity
     root = Path(root)
+    aa_set = closedloop.validate_aa_image_set(aa_image_set, aa)
 
-    def run_side(side, run_label, body):
+    def run_side(side, run_label, body, planned_digest=None):
         state = {}
 
         def measure(attempt, records):
@@ -389,6 +411,9 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
                 cpus = pin()
                 stack = build_stack(records, attempt, root, run_process)
                 stack.runner_cpus = list(cpus)
+                recorded_digest = _attempt_record(attempt).get('prereg_sha256')
+                if recorded_digest is not None:
+                    stack.prereg_sha256 = recorded_digest
                 if closedloop.RULES['record_limits']:
                     config = read_run_config(
                         perfkit, attempt, records, inspect_container=inspect_container, read_text=read_text,
@@ -407,7 +432,7 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
                 if closedloop.RULES['restore_affinity']:
                     setaffinity(0, previous)
 
-        image_side = closedloop.perfkit_side(side, aa)
+        image_side = closedloop.perfkit_side(side, aa, aa_set)
         kind = closedloop.attempt_kind(aa)
         args, kwargs = measurement_arguments(
             run_label,
@@ -416,6 +441,9 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
             kind=kind,
             images=images,
             measure=measure,
+            prereg_path=prereg,
+            parameters=parameters,
+            planned_digest=planned_digest,
         )
         try:
             code = perfkit.run_measurement(*args, **kwargs)

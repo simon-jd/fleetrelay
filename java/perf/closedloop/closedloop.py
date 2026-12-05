@@ -147,7 +147,33 @@ RULES = {
     'record_limits': True,
     'record_warmup': True,
     'warmup_per_device': True,
+    # P4-15: P4-4 labels, the preregistration digest on every run, and a Java
+    # A/A image set. Each flag is the rule in its correct form.
+    'label_prefixes': True,
+    'counted_label_prereg': True,
+    'prereg_arguments': True,
+    'prereg_planned_digest': True,
+    'prereg_recorded': True,
+    'aa_image_set': True,
+    'aa_image_set_mode': True,
 }
+
+# ``run --label`` prefixes: the P4-2 self-test and the P4-4 measurement.
+LABEL_PREFIXES = ('p4-2-', 'p4-4-')
+# Labels that only start with ``--prereg``.
+PREREG_LABEL_PREFIXES = ('p4-4-',)
+# Image sets an A/A attempt can drive on both halves. ``go`` is the default.
+AA_IMAGE_SETS = ('go', 'java')
+DEFAULT_AA_IMAGE_SET = 'go'
+# Closed-loop run.json ``parameters`` keys that are not passed to perfkit as
+# the run's parameters: they name the attempt, not the workload, so an A/A
+# calibration and a Go-against-Java run carry the same parameters.
+ATTEMPT_PARAMETER_KEYS = ('label', 'pairs', 'first')
+
+# run.json fields of a run started with ``--prereg``: the digest the attempt
+# read before pair 0 (every run) and the digest perfkit recorded when this
+# run's perf attempt started (a run that reached its workload).
+PREREG_RUN_FIELDS = ('prereg_planned_sha256', 'prereg_sha256')
 
 # The checker reads this file from the attempt directory. Keys are before, during,
 # and after; each value is tag to image id, or null when the tag is absent.
@@ -416,6 +442,54 @@ def validate_first(first: str, aa: bool) -> None:
         raise ValueError(f'--first must be go or java, got {first!r}')
 
 
+def validate_label(label: str, prereg) -> None:
+    """Refuse a ``--label`` this runner does not start.
+
+    A label starts with ``p4-2-`` or ``p4-4-``. A ``p4-4-`` label also needs
+    ``--prereg``: every counted run records prereg.json's SHA-256.
+    """
+    text = str(label)
+    if RULES['label_prefixes'] and not text.startswith(LABEL_PREFIXES):
+        raise ValueError('--label must start with ' + ' or '.join(LABEL_PREFIXES))
+    if RULES['counted_label_prereg'] and text.startswith(PREREG_LABEL_PREFIXES) and prereg is None:
+        raise ValueError(f'--label {text} needs --prereg')
+
+
+def validate_aa_image_set(aa_image_set, aa: bool) -> str:
+    """The A/A image set to use: ``go`` (default) or ``java``.
+
+    ``aa_image_set`` None means the default. A value given without ``--aa``
+    is refused, as is a value other than go or java.
+    """
+    if aa_image_set is None:
+        return DEFAULT_AA_IMAGE_SET
+    if RULES['aa_image_set_mode']:
+        if not aa:
+            raise ValueError('--aa-image-set needs --aa')
+        if aa_image_set not in AA_IMAGE_SETS:
+            raise ValueError(f'--aa-image-set must be go or java, got {aa_image_set!r}')
+    return aa_image_set
+
+
+def measurement_parameters(warmup_seconds: float) -> dict[str, Any]:
+    """The parameters passed to perfkit and compared with prereg.json.
+
+    They are a run.json's ``parameters`` without ``label``, ``pairs`` and
+    ``first``, so every run of a measurement (A/A or Go against Java, any
+    attempt) carries the same value for the same warm-up.
+    """
+    full = _parameters('', 1, '', warmup_seconds)
+    return {key: value for key, value in full.items() if key not in ATTEMPT_PARAMETER_KEYS}
+
+
+def prereg_digest(path) -> str:
+    """SHA-256 of prereg.json's bytes, as perfkit computes it."""
+    import hashlib
+    from pathlib import Path
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def attempt_kind(aa: bool) -> str:
     """perfkit attempt kind. A/A is ``aa``; Go against Java is ``go-vs-java``."""
     if aa and RULES['aa_sides']:
@@ -423,17 +497,24 @@ def attempt_kind(aa: bool) -> str:
     return 'go-vs-java'
 
 
-def image_set_for(side: str, aa: bool) -> str:
-    """Image set recorded on the run. Both A/A halves use the Go images."""
+def _aa_side(aa_image_set: str) -> str:
+    if RULES['aa_image_set']:
+        return aa_image_set
+    # Removed rule: A/A always drives the Go image set.
+    return 'go'
+
+
+def image_set_for(side: str, aa: bool, aa_image_set: str = DEFAULT_AA_IMAGE_SET) -> str:
+    """Image set recorded on the run. Both A/A halves use ``aa_image_set`` (default go)."""
     if aa and RULES['aa_sides']:
-        return 'go'
+        return _aa_side(aa_image_set)
     return side
 
 
-def perfkit_side(side: str, aa: bool) -> str:
-    """``run_measurement`` side. A/A drives the Go image set on both halves."""
+def perfkit_side(side: str, aa: bool, aa_image_set: str = DEFAULT_AA_IMAGE_SET) -> str:
+    """``run_measurement`` side. A/A drives ``aa_image_set`` (default go) on both halves."""
     if aa and RULES['aa_sides']:
-        return 'go'
+        return _aa_side(aa_image_set)
     return side
 
 
@@ -953,7 +1034,12 @@ def _optional_run_fields(
     warmup: Mapping[str, Any] | None = None,
     run_config: Mapping[str, Any] | None = None,
     cause: str | None = None,
+    prereg: Mapping[str, Any] | None = None,
 ) -> None:
+    if prereg is not None and RULES['prereg_recorded']:
+        for name in PREREG_RUN_FIELDS:
+            if prereg.get(name) is not None:
+                meta[name] = prereg[name]
     if cause is not None:
         meta['cause'] = cause
     if warmup is not None:
@@ -1005,6 +1091,7 @@ def write_run_outputs(
     warmup: Mapping[str, Any] | None = None,
     run_config: Mapping[str, Any] | None = None,
     cause: str | None = None,
+    prereg: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write ``pair-NN-side.csv.gz`` and ``pair-NN-side.run.json``.
 
@@ -1041,6 +1128,7 @@ def write_run_outputs(
         warmup=warmup,
         run_config=run_config,
         cause=cause,
+        prereg=prereg,
     )
     text = json.dumps(meta, indent=2, sort_keys=True) + '\n'
     (directory / json_name).write_text(text, encoding='utf-8')
@@ -1071,6 +1159,7 @@ def write_failed_run(
     kind: str | None = None,
     image_set: str | None = None,
     runner_cpus: Sequence[int] | None = None,
+    prereg: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write a run.json for a side that did not finish. There is no CSV."""
     from pathlib import Path
@@ -1094,6 +1183,7 @@ def write_failed_run(
         image_ids=None,
         runner_cpus=runner_cpus,
         resources=None,
+        prereg=prereg,
     )
     json_name = f'pair-{pair:02d}-{side}.run.json'
     text = json.dumps(meta, indent=2, sort_keys=True) + '\n'
@@ -1130,6 +1220,54 @@ def _cause_text(error: BaseException) -> str:
     return type(error).__name__
 
 
+def _recorded_digest(value) -> str | None:
+    if isinstance(value, str) and len(value) == 64 and all(ch in '0123456789abcdef' for ch in value):
+        return value
+    return None
+
+
+def _fresh_perf_dir(root, run_label):
+    """``<root>/build/perf/<run_label>`` when it does not exist yet, else None.
+
+    perfkit writes a run's attempt record there; only a directory created by
+    the run about to start is read back after a failure.
+    """
+    if root is None:
+        return None
+    from pathlib import Path
+
+    candidate = Path(root) / 'build' / 'perf' / run_label
+    if candidate.exists() or candidate.is_symlink():
+        return None
+    return candidate
+
+
+def _failed_prereg(planned_only, stack, perf_dir) -> dict[str, Any] | None:
+    """The prereg fields of a run whose ``run_side`` raised.
+
+    The planned digest, plus the ``prereg_sha256`` perfkit recorded for the
+    run's perf attempt when it can be known: from the stack when the workload
+    started, else from ``perf_dir/run.json`` (``perf_dir`` is only given when
+    the directory did not exist before the run started).
+    """
+    if planned_only is None:
+        return None
+    fields = dict(planned_only)
+    recorded = _recorded_digest(getattr(stack, 'prereg_sha256', None)) if stack is not None else None
+    if recorded is None and perf_dir is not None:
+        from pathlib import Path
+
+        try:
+            document = json.loads((Path(perf_dir) / 'run.json').read_text(encoding='utf-8'))
+        except (OSError, UnicodeError, ValueError):
+            document = None
+        if isinstance(document, dict):
+            recorded = _recorded_digest(document.get('prereg_sha256'))
+    if recorded is not None:
+        fields['prereg_sha256'] = recorded
+    return fields
+
+
 def _record_failed_run(
     out,
     *,
@@ -1146,6 +1284,7 @@ def _record_failed_run(
     kind: str,
     image_set: str,
     runner_cpus: Sequence[int] | None,
+    prereg: Mapping[str, Any] | None = None,
 ) -> None:
     """Keep a failed side in the attempt, unless that rule is removed."""
     if not RULES['keep_failed_run']:
@@ -1165,6 +1304,7 @@ def _record_failed_run(
         kind=kind,
         image_set=image_set,
         runner_cpus=runner_cpus,
+        prereg=prereg,
     )
 
 
@@ -1180,8 +1320,24 @@ def run_attempt(
     aa: bool = False,
     root=None,
     runner_cpus: Sequence[int] | None = None,
+    prereg=None,
+    aa_image_set: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run pairs of sides. ``run_side(side, run_label, body)`` returns what ``body`` returned.
+
+    With ``prereg`` (a path to prereg.json), the attempt reads the file's
+    SHA-256 once before pair 0 and calls ``run_side(side, run_label, body,
+    planned_digest=<digest>)``; perfkit refuses a run whose prereg.json no
+    longer has that digest when the run starts. Every run.json records that
+    digest as ``prereg_planned_sha256``, and records its perf attempt's
+    ``prereg_sha256`` whenever that is known: always for a run that reached
+    its workload (completed or failed), and for a run refused or failed
+    before its workload when perfkit wrote the attempt's record below
+    ``<root>/build/perf/<run label>/`` in this call. Without ``prereg`` the
+    call and the run.json fields are as before.
+
+    ``aa_image_set`` (``go`` or ``java``, A/A only, default go) is the image
+    set both A/A halves drive and record.
 
     ``body(stack)`` runs the workload while that side's stack is up. A side
     that raises is written with ``verdict`` failed and a cause (no CSV), and
@@ -1194,8 +1350,18 @@ def run_attempt(
     require_rules_on()
     validate_warmup_seconds(warmup_seconds)
     validate_first(first, aa)
+    aa_set = validate_aa_image_set(aa_image_set, aa)
     if pairs < 1:
         raise ValueError('pairs must be >= 1')
+    planned = None
+    side_kwargs: dict[str, Any] = {}
+    if prereg is not None:
+        # Read once, before pair 0: a prereg.json changed after this point
+        # refuses every later run before its stack is built.
+        planned = prereg_digest(prereg)
+        if RULES['prereg_planned_digest']:
+            side_kwargs['planned_digest'] = planned
+    planned_only = None if planned is None else {'prereg_planned_sha256': planned}
     drive = drive or run_workload
     from pathlib import Path
 
@@ -1210,15 +1376,16 @@ def run_attempt(
         images: dict[str, Mapping[str, str]] = {}
         for position, side in enumerate(order):
             run_label = make_run_label(label, k, side)
-            image_set = image_set_for(side, aa)
+            image_set = image_set_for(side, aa, aa_set)
             captured: dict[str, Any] = {}
 
             def body(stack, captured=captured):
                 captured['stack'] = stack
                 return drive(stack, warmup_seconds=warmup_seconds)
 
+            perf_dir = None if planned_only is None else _fresh_perf_dir(root, run_label)
             try:
-                result = run_side(side, run_label, body)
+                result = run_side(side, run_label, body, **side_kwargs)
             except Exception as error:
                 _record_failed_run(
                     out_dir,
@@ -1226,6 +1393,7 @@ def run_attempt(
                     label=label, pairs=pairs, warmup_seconds=warmup_seconds,
                     run_label=run_label, cause=_cause_text(error), kind=kind,
                     image_set=image_set, runner_cpus=runner_cpus,
+                    prereg=_failed_prereg(planned_only, captured.get('stack'), perf_dir),
                 )
                 raise
             stack = captured.get('stack')
@@ -1239,6 +1407,12 @@ def run_attempt(
             resource_summary = None
             run_config = run_config_of(stack)
             warmup = warmup_record(result)
+            prereg_fields = None
+            if planned_only is not None:
+                prereg_fields = dict(planned_only)
+                recorded = getattr(stack, 'prereg_sha256', None) if stack is not None else None
+                if recorded is not None:
+                    prereg_fields['prereg_sha256'] = recorded
             common = dict(
                 pair=k,
                 side=side,
@@ -1259,6 +1433,7 @@ def run_attempt(
                 runner_cpus=run_cpus,
                 warmup=warmup,
                 run_config=run_config,
+                prereg=prereg_fields,
             )
             if perf_attempt:
                 if root is None:
@@ -1268,7 +1443,7 @@ def run_attempt(
                         pair=k, side=side, order=order, position=position, first=first,
                         label=label, pairs=pairs, warmup_seconds=warmup_seconds,
                         run_label=run_label, cause=cause, kind=kind,
-                        image_set=image_set, runner_cpus=runner_cpus,
+                        image_set=image_set, runner_cpus=runner_cpus, prereg=prereg_fields,
                     )
                     raise RunFailed(cause)
                 sampler_dir = Path(root) / str(perf_attempt) / 'samplers'
@@ -1292,7 +1467,7 @@ def run_attempt(
                                 pair=k, side=side, order=order, position=position, first=first,
                                 label=label, pairs=pairs, warmup_seconds=warmup_seconds,
                                 run_label=run_label, cause=cause, kind=kind,
-                                image_set=image_set, runner_cpus=runner_cpus,
+                                image_set=image_set, runner_cpus=runner_cpus, prereg=prereg_fields,
                             )
                         raise
             images[side] = side_images
