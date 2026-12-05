@@ -5,10 +5,10 @@
 #1 WARN: InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 102)
 #1 DONE 0.0s
 
-#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jdk
 #2 DONE 0.0s
 
-#3 [internal] load metadata for docker.io/library/eclipse-temurin:25-jdk
+#3 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre
 #3 DONE 0.0s
 
 #4 [internal] load .dockerignore
@@ -24,13 +24,13 @@
 #6 DONE 0.0s
 
 #7 [internal] load build context
-#7 transferring context: 169.09kB 0.1s done
+#7 transferring context: 170.12kB 0.1s done
 #7 DONE 0.1s
 
-#8 [build 2/7] RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+#8 [build 3/7] WORKDIR /src
 #8 CACHED
 
-#9 [build 3/7] WORKDIR /src
+#9 [build 2/7] RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
 #9 CACHED
 
 #10 [build 4/7] COPY api/ api/
@@ -40,26 +40,26 @@
 #11 DONE 0.1s
 
 #12 [build 6/7] RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked     test -n "control-api"  && chmod +x java/mvnw  && java/mvnw -f java/pom.xml -B -q  -pl "control-api" -am package -DskipTests  && set -- $(find "java/control-api/target" -maxdepth 1 -type f -name '*.jar')  && test "$#" -eq 1  && cp "$1" /src/app.jar  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
-#12 DONE 5.8s
+#12 DONE 5.5s
 
 #13 [build 7/7] RUN set -eu;     mkdir -p /src/native /src/native-jars;     for jar in /src/extracted/*/lib/netty-transport-native-epoll-*-linux-*.jar; do       [ -e "$jar" ] || continue;       (cd /src/native-jars && jar xf "$jar");     done;     find /src/native-jars -name 'libnetty_transport_native_epoll_*.so' -exec cp {} /src/native/ \; ;     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ;     ls -l /src/native
-#13 0.310 total 108
-#13 0.310 -rwxr-xr-x 1 root root 106704 Dec  4 23:57 libnetty_transport_native_epoll_x86_64.so
+#13 0.262 total 108
+#13 0.262 -rwxr-xr-x 1 root root 106704 Dec  5 03:41 libnetty_transport_native_epoll_x86_64.so
 #13 DONE 0.3s
 
-#14 [runtime 6/8] COPY --from=build /src/extracted/spring-boot-loader/ ./
+#14 [runtime 4/8] COPY --from=build /src/native/ /app/native/
 #14 CACHED
 
-#15 [runtime 3/8] WORKDIR /app
+#15 [runtime 2/8] RUN apt-get update  && apt-get install -y --no-install-recommends wget  && rm -rf /var/lib/apt/lists/*  && groupadd --system --gid 101 fleetrelay  && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay  && mkdir -p /var/lib/fleetrelay /app  && chown fleetrelay:fleetrelay /var/lib/fleetrelay
 #15 CACHED
 
-#16 [runtime 4/8] COPY --from=build /src/native/ /app/native/
+#16 [runtime 3/8] WORKDIR /app
 #16 CACHED
 
 #17 [runtime 5/8] COPY --from=build /src/extracted/dependencies/ ./
 #17 CACHED
 
-#18 [runtime 2/8] RUN apt-get update  && apt-get install -y --no-install-recommends wget  && rm -rf /var/lib/apt/lists/*  && groupadd --system --gid 101 fleetrelay  && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay  && mkdir -p /var/lib/fleetrelay /app  && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#18 [runtime 6/8] COPY --from=build /src/extracted/spring-boot-loader/ ./
 #18 CACHED
 
 #19 [runtime 7/8] COPY --from=build /src/extracted/snapshot-dependencies/ ./
@@ -70,13 +70,13 @@
 
 #21 exporting to image
 #21 exporting layers 0.1s done
-#21 exporting manifest sha256:c31067268ce660b069872aaede6d02ccfc72572aee54a4188025be52e1b2a3c9 done
-#21 exporting config sha256:dcecbf629ba4f2466b1efb4368bce82633d40e52a0ec0f794088abc1d86cfda9 0.0s done
-#21 exporting attestation manifest sha256:b108c52d0d285bf2a81f23781a263ae377451815914c71ad826e0ad248de2413 0.0s done
-#21 exporting manifest list sha256:5802ea6fd1e7bb9d0d02764a0d2a8e74f24ae075b39f2d5a082b5a73d0029b66 0.0s done
-#21 naming to docker.io/library/fleetrelay-perf-control-api:java-986e9f93b580 done
-#21 unpacking to docker.io/library/fleetrelay-perf-control-api:java-986e9f93b580 0.0s done
-#21 DONE 0.2s
+#21 exporting manifest sha256:0fb3415d82d2d0fe75b91bd90f9d9611ec1a28ab051a4a11c154eed69cf33a77 done
+#21 exporting config sha256:d1b0e9c13ce472b286589e918847e323d96422cc3f36d38b1ee9107704fcda4b done
+#21 exporting attestation manifest sha256:45275a6b5c32dbe87247db9de9cf9281ce12e267c788705cee6f3aa8be0ffdb8 0.0s done
+#21 exporting manifest list sha256:aaa7a3a2f243469e87a33831a589924bf9e44005651a104169ef890323fe8c4f 0.0s done
+#21 naming to docker.io/library/fleetrelay-perf-control-api:java-ffcdcb8ecf8f done
+#21 unpacking to docker.io/library/fleetrelay-perf-control-api:java-ffcdcb8ecf8f 0.0s done
+#21 DONE 0.1s
 
  [33m1 warning found (use docker --debug to expand):
 [0m - InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 102)

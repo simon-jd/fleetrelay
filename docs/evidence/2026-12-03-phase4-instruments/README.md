@@ -17,19 +17,19 @@ repository, `java/perf/compose.perf.yml` and the code fingerprint) and exits 1 o
 - `superseded/<round>/<case>/<label>/`: attempts of earlier rounds, published because every attempt in the
   ledger is published; not results of the current code (reasons below).
 
-## Current round `p4-1-r7-`
+## Current round `p4-1-r8-`
 
 | Case | Attempts |
 |---|---|
-| accuracy-cpu | `p4-1-r7-accuracy-cpu` |
-| accuracy-mem | `p4-1-r7-accuracy-mem` |
-| cpuset | `p4-1-r7-cpuset`, `p4-1-r7-cpuset-java`, `p4-1-r7-cpuset-refusal` |
-| hostyield | `p4-1-r7-hostyield` |
-| interrupt | `p4-1-r7-interrupt`, `p4-1-r7-interrupt-child` |
-| overrides | `p4-1-r7-overrides`, `p4-1-r7-overrides-cpu`, `p4-1-r7-overrides-jto`, `p4-1-r7-overrides-mem`, `p4-1-r7-overrides-neg-direct`, `p4-1-r7-overrides-neg-hand`, `p4-1-r7-overrides-neg-jto`, `p4-1-r7-overrides-neg-mismatch`, `p4-1-r7-overrides-neg-nocs`, `p4-1-r7-overrides-neg-oom`, `p4-1-r7-overrides-neg-second`, `p4-1-r7-overrides-neg-xmx` |
-| quiet | `p4-1-r7-quiet2`, `p4-1-r7-quiet2-m1`, `p4-1-r7-quiet2-m2` |
-| samplers | `p4-1-r7-samplers-go`, `p4-1-r7-samplers-java` |
-| startup | `p4-1-r7-startup`, `p4-1-r7-startup-control-api`, `p4-1-r7-startup-dispatcher`, `p4-1-r7-startup-first`, `p4-1-r7-startup-gateway-a` |
+| accuracy-cpu | `p4-1-r8-accuracy-cpu` |
+| accuracy-mem | `p4-1-r8-accuracy-mem` |
+| cpuset | `p4-1-r8-cpuset`, `p4-1-r8-cpuset-java`, `p4-1-r8-cpuset-refusal` |
+| hostyield | `p4-1-r8-hostyield` |
+| interrupt | `p4-1-r8-interrupt`, `p4-1-r8-interrupt-child` |
+| overrides | `p4-1-r8-overrides`, `p4-1-r8-overrides-cpu`, `p4-1-r8-overrides-jto`, `p4-1-r8-overrides-mem`, `p4-1-r8-overrides-neg-direct`, `p4-1-r8-overrides-neg-hand`, `p4-1-r8-overrides-neg-jto`, `p4-1-r8-overrides-neg-mismatch`, `p4-1-r8-overrides-neg-nocs`, `p4-1-r8-overrides-neg-oom`, `p4-1-r8-overrides-neg-second`, `p4-1-r8-overrides-neg-xmx` |
+| quiet | `p4-1-r8-quiet`, `p4-1-r8-quiet-m1`, `p4-1-r8-quiet-m2` |
+| samplers | `p4-1-r8-samplers-go`, `p4-1-r8-samplers-java` |
+| startup | `p4-1-r8-startup`, `p4-1-r8-startup-control-api`, `p4-1-r8-startup-dispatcher`, `p4-1-r8-startup-first`, `p4-1-r8-startup-gateway-a` |
 
 ## Superseded rounds
 
@@ -43,5 +43,6 @@ repository, `java/perf/compose.perf.yml` and the code fingerprint) and exits 1 o
 | r4 | 29 | earlier code: before the start-to-readyz single-service mode compared image ids with images.json and checked the measured container and its dependencies against the stack file, and while the PrintFlagsFinal comparison ran without the measured service's memory, CPU and cpuset limits (so an appended -XX:-UseContainerSupport was not refused); its quiet case p4-1-r4-quiet is included |
 | r5 | 30 | Earlier code used the image paths alone to classify Java pairs, registered parent ledger activity incompletely and lacked project labels on JVM flag helpers. Startup timing summaries in this archive agree with the raw records. |
 | r6 | 30 | Earlier code could remove pre-existing resources, accept schedule drift, reject a valid gateway memory variant, and omit the preregistration digest on setup failures. |
+| r7 | 30 | Same instrument code as r8. Integration with java-track 27318ba changed the code fingerprint (Java service code merged in), so these attempts and their images no longer match the current tree; its quiet case p4-1-r7-quiet2 is included. |
 | r7-quiet-stopped | 2 | Same code and images as r7. The quiet case p4-1-r7-quiet was stopped by an external SIGTERM at 2026-12-05 01:23:09Z after its quiet wait and the first window child; it is recorded as interrupted and was run again as p4-1-r7-quiet2. |
 | s1 | 25 | earlier code: before the startup timer read stderr and timed the start call concurrently, before the acceptance-lock holder rule and the `measure` hook; its quiet case recorded hits from other work of this project that ran during the window |
