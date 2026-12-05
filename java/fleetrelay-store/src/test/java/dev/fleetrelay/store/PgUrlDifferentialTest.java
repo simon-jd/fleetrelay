@@ -42,6 +42,7 @@ class PgUrlDifferentialTest {
         }
         Map<String, byte[]> files = files();
         int compared = 0;
+        int verifyFullRows = 0;
         for (Row row : rows) {
             assertThat(row.dsn + row.env).as(row.id + " must not use the injected OS user").doesNotContain("dbuser");
             PgUrl.Sources sources = new PgUrl.Sources(row.env, row.hostDirs, "dbuser", null, null, null, null)
@@ -55,6 +56,13 @@ class PgUrlDifferentialTest {
                 PgUrl.Built built = PgUrl.build(row.dsn, sources);
                 assertThat(built.canonical).as(row.id).isEqualTo(row.body);
                 assertThat(driverView(built.url)).as(row.id + " driver view").isEqualTo(goView(row.body));
+                boolean verifyFull = field(row.body, "sslmode").equals("verify-full");
+                Properties driver = PgUrlAndSqlTest.driverAtLogin(built.url);
+                assertThat(driver.getProperty("sslhostnameverifier")).as(row.id)
+                        .isEqualTo(verifyFull ? GoHostnameVerifier.class.getName() : null);
+                if (verifyFull) {
+                    verifyFullRows++;
+                }
                 checkPool(row, built);
                 compared++;
             } else if (row.java.startsWith("reject:")) {
@@ -69,6 +77,7 @@ class PgUrlDifferentialTest {
                 throw new AssertionError(row.id);
             }
         }
+        assertThat(verifyFullRows).isPositive();
         assertThat(compared).isGreaterThanOrEqualTo(100);
     }
 

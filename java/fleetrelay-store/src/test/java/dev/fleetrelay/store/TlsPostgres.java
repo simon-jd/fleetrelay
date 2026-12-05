@@ -14,6 +14,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
@@ -45,6 +46,10 @@ final class TlsPostgres implements AutoCloseable {
     }
 
     static TlsPostgres start() {
+        return start(false, null);
+    }
+
+    static TlsPostgres start(boolean dnsSan, Path rootCert) {
         boolean require = "1".equals(System.getenv("FLEETRELAY_REQUIRE_INTEGRATION"));
         boolean docker;
         try {
@@ -61,10 +66,10 @@ final class TlsPostgres implements AutoCloseable {
         String name = "frj-p33-tlspg-" + UUID.randomUUID().toString().substring(0, 8);
         PostgreSQLContainer c = new PostgreSQLContainer(PostgresFixture.POSTGRES_IMAGE)
                 .withCreateContainerCmdModifier(cmd -> cmd.withName(name));
-        c.start();
         try {
+            c.start();
             TlsPostgres pg = new TlsPostgres(c);
-            pg.enableTls();
+            pg.enableTls(dnsSan, rootCert);
             pg.migrate();
             return pg;
         } catch (Exception | Error e) {
@@ -81,8 +86,18 @@ final class TlsPostgres implements AutoCloseable {
 
     /** {@code postgres://} URL to the server through {@code port} ({@link #port} for a direct connection). */
     String url(int via, String sslmode, String extra) {
-        return "postgres://" + container.getUsername() + ":" + container.getPassword() + "@127.0.0.1:" + via + "/"
+        return url("127.0.0.1", via, sslmode, extra);
+    }
+
+    String url(String host, int via, String sslmode, String extra) {
+        return "postgres://" + container.getUsername() + ":" + container.getPassword() + "@" + host + ":" + via + "/"
                 + container.getDatabaseName() + "?sslmode=" + sslmode + extra;
+    }
+
+    String jdbcUrl(Path root) {
+        return "jdbc:postgresql://localhost:" + port + "/" + container.getDatabaseName()
+                + "?user=" + container.getUsername() + "&password=" + container.getPassword()
+                + "&sslrootcert=" + root.toUri().getRawPath();
     }
 
     /** A direct connection with TLS off (set-up and checks only). */
@@ -105,8 +120,11 @@ final class TlsPostgres implements AutoCloseable {
         }
     }
 
-    private void enableTls() throws Exception {
-        byte[][] pem = selfSigned();
+    private void enableTls(boolean dnsSan, Path rootCert) throws Exception {
+        byte[][] pem = selfSigned(dnsSan);
+        if (rootCert != null) {
+            Files.write(rootCert, pem[0]);
+        }
         container.copyFileToContainer(Transferable.of(pem[0], 0644), "/var/lib/postgresql/server.crt");
         container.copyFileToContainer(Transferable.of(pem[1], 0600), "/var/lib/postgresql/server.key");
         Container.ExecResult r = container.execInContainerWithUser("root", "sh", "-c",
@@ -151,15 +169,19 @@ final class TlsPostgres implements AutoCloseable {
     }
 
     /** {certificate PEM, PKCS#8 key PEM} of a fresh self-signed EC certificate, CN=localhost, valid 2 days. */
-    private static byte[][] selfSigned() throws Exception {
+    private static byte[][] selfSigned(boolean dnsSan) throws Exception {
         Path dir = Files.createTempDirectory("frj-p33-tls");
         Path store = dir.resolve("server.p12");
         String pass = UUID.randomUUID().toString();
         try {
-            Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+            List<String> args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
                     "-genkeypair", "-alias", "pg", "-keyalg", "EC", "-groupname", "secp256r1", "-dname",
                     "CN=localhost", "-validity", "2", "-storetype", "PKCS12", "-keystore", store.toString(),
-                    "-storepass", pass, "-keypass", pass).redirectErrorStream(true).start();
+                    "-storepass", pass, "-keypass", pass));
+            if (dnsSan) {
+                args.addAll(List.of("-ext", "SAN=dns:localhost"));
+            }
+            Process p = new ProcessBuilder(args).redirectErrorStream(true).start();
             String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             if (!p.waitFor(60, TimeUnit.SECONDS) || p.exitValue() != 0) {
                 throw new IllegalStateException("keytool failed: " + out);
