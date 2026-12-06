@@ -21,6 +21,15 @@ ready_on_first_poll means the service was already ready on the first request, so
 ready time is an upper bound and first_poll_ms is the runner's floor.
 
 Results: <attempt>/startup.json (one object per repetition) and startup-polls.jsonl.
+Each repetition also records verified_stack: per checked container the values read (HostConfig CpusetCpus,
+NanoCpus, Memory, PidsLimit, the image id and the cgroup's cpuset.cpus.effective, cpu.max and memory.max).
+
+--prereg P [--cell C] (P4-16): prereg.json's SHA-256 is read once before the attempt starts; before the first
+container starts it is read again (a changed file is refused) and the attempt's fingerprint, image ids, cpusets,
+limits, overrides (none: startup takes no override) and parameters (mode, service, reps, order) are compared with
+prereg.json, or with its cell C, through perfkit's prereg comparison. A mismatch names the field and starts
+nothing. run.json records prereg_sha256 and prereg_cell; startup.json is then written after every repetition, so
+a failed attempt keeps the repetitions it finished. A p4-5- label other than p4-5-cal- requires --prereg.
 """
 import argparse
 import json
@@ -564,7 +573,7 @@ def service_create_argv(project, root, service):
 
 def run_service_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images, *,
                            inspect_project=None, read_text=None, inspect_image=None,
-                           popen=None, inspect=None, get=None):
+                           popen=None, inspect=None, get=None, verified=None):
     """One repetition. `side` selects images only; the clocks and the poll are the same for both sides.
 
     Image ids are compared with images.json before docker start. After the first 200, the measured
@@ -600,6 +609,7 @@ def run_service_repetition(service, side, project, rep_label, root, env, attempt
     )
     found = inspect_project(project)
     checked = [service, *dependencies_of(service)]
+    seen = verified if isinstance(verified, dict) else {}
     for name in checked:
         container = found.get(name) if isinstance(found, dict) else None
         if isinstance(container, list):
@@ -608,7 +618,8 @@ def run_service_repetition(service, side, project, rep_label, root, env, attempt
             raise CheckFailed(f"{name} has no container")
         if name not in expected:
             raise CheckFailed(f"{name} differs")
-        perfkit.verify_container(name, container, expected[name], read_text)
+        seen[name] = {}
+        perfkit.verify_container(name, container, expected[name], read_text, record=seen[name])
     return {
         "mode": "service",
         "repetition": ordinal,
@@ -629,6 +640,7 @@ def run_service_repetition(service, side, project, rep_label, root, env, attempt
         "verified": sorted(checked),
         "dependencies": readiness,
         "wall_before_start": timing["wall_before_start"],
+        "verified_stack": seen,
     }, log
 
 
@@ -713,8 +725,8 @@ def run_first_command_repetition(side, project, rep_label, root, env, attempt, o
     limits_cfg = perfkit.merged_config(root, None, env=rep_env, include_stack=False)
     expected = perfkit.expected_stack(limits_cfg, _image_ids(side, images), cpuset_plan="lab")
     containers = {service: row["container_id"] for service, row in records.items()}
-    perfkit.verify_stack(containers, expected, inspect_container=perfkit.docker_inspect_container,
-                         read_text=perfkit.read_host_text)
+    seen = perfkit.verify_stack(containers, expected, inspect_container=perfkit.docker_inspect_container,
+                                read_text=perfkit.read_host_text)
     address = records["control-api"]["address"]
     base = f"http://{http_host(address)}:8080"
     token = operator_token(pathlib.Path(root) / "tests" / "docker" / "compose.yml")
@@ -742,12 +754,50 @@ def run_first_command_repetition(side, project, rep_label, root, env, attempt, o
         "all_ready_to_succeeded_ms": (end - all_ready) * 1000.0,
         "polls": polled["polls"],
         "command_id": command_id,
+        "verified_stack": seen,
     }, polled["log"]
 
 
 def repetition_plan(reps, order):
     first = ORDER_FIRST[order]
     return [(ordinal, pair, side) for ordinal, (pair, side) in enumerate(perfkit.pairs(reps, first))]
+
+
+PREREG_REQUIRED_PREFIX = "p4-5-"
+PREREG_EXEMPT_PREFIX = "p4-5-cal-"
+
+
+def prereg_required(label):
+    """A p4-5- label other than p4-5-cal- is a counted P4-5 run and needs --prereg (P4-16 item 1)."""
+    label = str(label)
+    return label.startswith(PREREG_REQUIRED_PREFIX) and not label.startswith(PREREG_EXEMPT_PREFIX)
+
+
+def prereg_parameters(mode, service, reps, order):
+    """The parameters a startup attempt compares with prereg.json."""
+    return {"mode": mode, "service": service, "reps": reps, "order": order}
+
+
+def prereg_view(current, root, env, images, mode, service, reps, order, cell):
+    """The attempt's fields in check_prereg's shape. Limits and cpusets are the lab plan's (startup takes no
+    override); image ids are every images.json record, as perfkit.run_measurement records them."""
+    rows = perfkit.load_images(images)
+    config_env = perfkit.stack_environment(dict(env), "go", "go", images)
+    limits_cfg = perfkit.merged_config(root, None, env=config_env, include_stack=False)
+    rows_expected = perfkit.expected_stack(limits_cfg, cpuset_plan="lab")
+    view = {
+        "fingerprint": current.record.get("fingerprint"),
+        "image_ids": {rec["tag"]: rec["image_id"] for rec in rows},
+        "cpusets": {name: rows_expected[name]["cpuset"] for name in perfkit.STACK_SERVICES},
+        "limits": {name: {key: rows_expected[name][key] for key in ("cpuset", "nano_cpus", "memory", "pids_limit")}
+                   for name in perfkit.STACK_SERVICES},
+        "overrides": {},
+        "parameters": prereg_parameters(mode, service, reps, order),
+        "variant": None,
+    }
+    if cell is not None:
+        view["prereg_cell"] = cell
+    return view
 
 
 def _valid_label(label):
@@ -760,14 +810,27 @@ def _valid_label(label):
 def execute(mode, service, label, reps, order, root, images=None, manifest=None, lock=None, env=None,
              set_affinity=None, get_affinity=None, save_host_state=None,
              inspect_project=None, read_text=None, inspect_image=None,
-             popen=None, inspect=None, get=None):
+             popen=None, inspect=None, get=None, prereg=None, cell=None, check_view=None):
     """One perf attempt. Each repetition uses compose project frj-<label>-r<k> and is removed on every path.
 
     images.json is required. The process is pinned to perfkit.RUNNER_CPUS before the lock, and the
     attempt records runner_cpus. host-state is saved after the attempt starts and again after down.
+    With `prereg` (P4-16) the digest is read here, before the attempt starts, and the comparison runs
+    before the first container starts. `check_view` replaces prereg_view in tests.
     """
     if images is None:
         raise SetupError("images.json is required")
+    if prereg is None and cell is not None:
+        raise SetupError("--cell needs --prereg")
+    if prereg is None and prereg_required(label):
+        raise SetupError(f"label {label} is a counted P4-5 label and needs --prereg")
+    planned_digest = None
+    if prereg is not None:
+        _prereg_doc, planned_digest = perfkit.read_prereg(prereg)
+        try:
+            perfkit.cell_view(_prereg_doc, cell)
+        except CheckFailed as exc:
+            raise SetupError(str(exc)) from exc
     if mode == "service" and service not in SERVICE_PORTS:
         raise SetupError(f"service must be one of {', '.join(SERVICE_PORTS)}")
     if reps < 1:
@@ -802,8 +865,33 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
             problems.append(f"host-state after: {exc}")
         return problems
 
+    def write_results(current, results, polls):
+        (current.out / "startup.json").write_text(json.dumps(results, indent=2) + "\n")
+        with open(current.out / "startup-polls.jsonl", "w") as handle:
+            for entry in polls:
+                handle.write(json.dumps(entry) + "\n")
+
+    def check_prereg(current):
+        doc, digest = perfkit.read_prereg(prereg)
+        current.record["prereg_sha256"] = digest
+        current.record["prereg_cell"] = cell
+        current.save()
+        if digest != planned_digest:
+            raise CheckFailed("prereg changed after scheduling")
+        view = (check_view or prereg_view)(current, root, env, images, mode, service, reps, order, cell)
+        perfkit._check_prereg_values(doc, view)
+        current.record["parameters"] = view["parameters"]
+        current.record["cpusets"] = view["cpusets"]
+        current.record["limits"] = view["limits"]
+        current.record["image_ids"] = view["image_ids"]
+        current.record["overrides"] = view["overrides"]
+        current.save()
+
     def body(current):
         perfkit.record_host_state(current, root, "before", save=save_host_state)
+        if prereg is not None:
+            with current.stage("prereg-check"):
+                check_prereg(current)
         results = []
         polls = []
         for ordinal, pair, side in repetition_plan(reps, order):
@@ -824,14 +912,13 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
             results.append(result)
             for entry in log:
                 polls.append({"repetition": ordinal, "side": side, **_public_poll(entry)})
+            if prereg is not None:
+                write_results(current, results, polls)
             problems = perfkit.down(rep_label, root, attempt=current, env=env) or []
             if problems:
                 raise SetupError("; ".join(problems))
             started.remove(rep_label)
-        (current.out / "startup.json").write_text(json.dumps(results, indent=2) + "\n")
-        with open(current.out / "startup-polls.jsonl", "w") as handle:
-            for entry in polls:
-                handle.write(json.dumps(entry) + "\n")
+        write_results(current, results, polls)
         current.record["startup"] = "startup.json"
         current.record["order"] = [[pair, side] for _ordinal, pair, side in repetition_plan(reps, order)]
         current.save()
@@ -866,6 +953,8 @@ def main(argv=None):
     parser.add_argument("--images", required=True)
     parser.add_argument("--manifest", default=None)
     parser.add_argument("--lock", default=None)
+    parser.add_argument("--prereg", default=None, help="prereg.json to compare with before the first start")
+    parser.add_argument("--cell", default=None, help="the prereg.json cell this attempt is compared with")
     args = parser.parse_args(argv)
     if args.mode == "service" and not args.service:
         print("startup: service mode requires --service", file=sys.stderr)
@@ -877,6 +966,8 @@ def main(argv=None):
         return execute(
             args.mode, args.service, args.label, args.reps, args.order, args.root,
             images=args.images, manifest=args.manifest, lock=args.lock,
+            **({"prereg": args.prereg, "cell": args.cell}
+               if args.prereg is not None or args.cell is not None else {}),
         )
     except (SetupError, CheckFailed) as exc:
         print(f"startup: {exc}", file=sys.stderr)

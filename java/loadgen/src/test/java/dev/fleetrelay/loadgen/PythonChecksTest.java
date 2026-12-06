@@ -54,4 +54,9 @@ class PythonChecksTest {
     void selfTestRunnerAndEvidenceTests() throws Exception {
         unittest(MODULE.resolve("selftest").resolve("tests"), "test_runner", "test_evidence", "test_signature");
     }
+
+    @Test
+    void p416RunnerOptionTests() throws Exception {
+        unittest(MODULE.resolve("selftest").resolve("tests"), "test_p416");
+    }
 }

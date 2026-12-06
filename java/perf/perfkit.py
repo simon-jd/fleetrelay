@@ -51,8 +51,13 @@ READYZ = {"control-api": 8080, "gateway-a": 8081, "gateway-b": 8081, "dispatcher
 # migrate is a one-shot dependency of the long-running services. `up -d --wait` lists only those,
 # so an exited migrate does not fail --wait. Compose still starts it from depends_on.
 LONG_RUNNING_SERVICES = tuple(service for service in STACK_SERVICES if service != "migrate")
-OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_cpus", "cpuset_plan", "java_opts_append")
-VARIANT_KEYS = ("gateway_mem_limit_mib", "control_api_cpus", "cpuset_plan", "image_set")
+OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan",
+                 "java_opts_append")
+VARIANT_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan", "image_set")
+# The flat override keys (not java_opts_append). control_api_mem_limit_mib was added by P4-16 (P4-5 AM1 item 1).
+FLAT_OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan")
+# Fields a prereg.json cell may carry (P4-16). fingerprint and image_ids stay top-level.
+CELL_FIELDS = ("parameters", "overrides", "limits", "cpusets")
 COUNTED_LABEL_PREFIXES = ("p4-4-", "p4-5-", "p4-7-")
 ALWAYS_CAPS = ("MaxHeapSize", "InitialHeapSize", "MinHeapSize", "MaxRAM", "ThreadStackSize")
 KINDS = ("go-vs-java", "java-only", "aa")
@@ -72,7 +77,7 @@ SERVICE_IMAGE = {
 HAND_SERVICE_KEYS = {
     "gateway-a": {"mem_limit"},
     "gateway-b": {"mem_limit"},
-    "control-api": {"cpus", "cpuset"},
+    "control-api": {"cpus", "cpuset", "mem_limit"},
 }
 X_PREFIXES = ("-Xss", "-Xmx", "-Xms")
 
@@ -390,8 +395,8 @@ def _env_for(service, image_envs, inspect_env, image_tags):
     raise SetupError(f"no image environment for {service}")
 
 
-def make_override(*, gateway_mem_limit_mib=None, control_api_cpus=None, cpuset_plan=None,
-                  java_opts_append=None, kind=None, image_set=None, device_side="go",
+def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None, control_api_cpus=None,
+                  cpuset_plan=None, java_opts_append=None, kind=None, image_set=None, device_side="go",
                   experiment_parameters=None, image_envs=None, inspect_env=None, image_tags=None, **extra):
     """Build the per-run compose override from named parameters. Any other parameter is refused.
 
@@ -413,6 +418,10 @@ def make_override(*, gateway_mem_limit_mib=None, control_api_cpus=None, cpuset_p
         _require_int("gateway_mem_limit_mib", gateway_mem_limit_mib)
         if gateway_mem_limit_mib <= 0:
             raise SetupError("gateway_mem_limit_mib must be an int greater than 0")
+    if control_api_mem_limit_mib is not None:
+        _require_int("control_api_mem_limit_mib", control_api_mem_limit_mib)
+        if control_api_mem_limit_mib <= 0:
+            raise SetupError("control_api_mem_limit_mib must be an int greater than 0")
     _check_cpu_plan(control_api_cpus, cpuset_plan)
     if java_opts_append:
         if kind in ("go-vs-java", "aa"):
@@ -434,11 +443,15 @@ def make_override(*, gateway_mem_limit_mib=None, control_api_cpus=None, cpuset_p
         document["services"]["gateway-a"] = {"mem_limit": limit}
         document["services"]["gateway-b"] = {"mem_limit": limit}
         parameters["gateway_mem_limit_mib"] = gateway_mem_limit_mib
+    if control_api_mem_limit_mib is not None:
+        document["services"].setdefault("control-api", {})["mem_limit"] = f"{control_api_mem_limit_mib}m"
+        parameters["control_api_mem_limit_mib"] = control_api_mem_limit_mib
     if control_api_cpus is not None:
-        document["services"]["control-api"] = {
+        # update, not assignment: a control-api memory limit set above stays in the same entry.
+        document["services"].setdefault("control-api", {}).update({
             "cpus": control_api_cpus,
             "cpuset": PLANS[cpuset_plan]["control-api"],
-        }
+        })
         parameters["control_api_cpus"] = control_api_cpus
         parameters["cpuset_plan"] = cpuset_plan
     if java_opts_append:
@@ -550,7 +563,7 @@ def _variant_key_ok(key):
 
 
 def _assign_override(data, key, value):
-    if key in ("gateway_mem_limit_mib", "control_api_cpus", "cpuset_plan"):
+    if key in FLAT_OVERRIDE_KEYS:
         data[key] = value
         return
     if key.startswith("java_opts_append."):
@@ -598,14 +611,17 @@ def _with_variant(prereg, run, field):
     if variant not in variants:
         raise CheckFailed("variant differs")
     value = variants[variant]
-    if field == "overrides" and (key in ("gateway_mem_limit_mib", "control_api_cpus", "cpuset_plan")
-                                 or key.startswith("java_opts_append.")):
+    if field == "overrides" and (key in FLAT_OVERRIDE_KEYS or key.startswith("java_opts_append.")):
         _assign_override(expected, key, value)
     elif field == "limits" and key == "gateway_mem_limit_mib":
         for service in ("gateway-a", "gateway-b"):
             if not isinstance(expected.get(service), dict) or "memory" not in expected[service]:
                 raise CheckFailed(f"limits missing {service} memory")
             expected[service]["memory"] = _require_int(key, value) * 1024**2
+    elif field == "limits" and key == "control_api_mem_limit_mib":
+        if not isinstance(expected.get("control-api"), dict) or "memory" not in expected["control-api"]:
+            raise CheckFailed("limits missing control-api memory")
+        expected["control-api"]["memory"] = _require_int(key, value) * 1024**2
     elif field == "parameters" and key != "image_set" and key in prereg[field]:
         expected[key] = value
     return expected
@@ -636,9 +652,35 @@ def read_prereg(path):
     return prereg, hashlib.sha256(raw).hexdigest()
 
 
+def cell_view(prereg, cell):
+    """prereg.json as one cell sees it (P4-16).
+
+    A prereg without `cells` and a run naming no cell is returned unchanged. With `cells`, the run must name one of
+    them: its parameters, overrides, limits and (when the cell names them) cpusets replace the top-level values;
+    fingerprint, image ids and every other key stay top-level. A cell name with a prereg without `cells`, an unknown
+    cell, or a prereg with `cells` and no cell named is CheckFailed naming prereg_cell.
+    """
+    cells = prereg.get("cells") if isinstance(prereg, dict) else None
+    if cell is None:
+        if cells is not None:
+            raise CheckFailed("prereg_cell differs: prereg.json has cells and the run names none")
+        return prereg
+    if not isinstance(cells, dict):
+        raise CheckFailed(f"prereg_cell differs: prereg.json has no cells, the run names {cell}")
+    entry = cells.get(cell)
+    if not isinstance(entry, dict):
+        raise CheckFailed(f"prereg_cell differs: prereg.json has no cell {cell}")
+    view = dict(prereg)
+    for field in CELL_FIELDS:
+        if field in entry:
+            view[field] = copy.deepcopy(entry[field])
+    return view
+
+
 def _check_prereg_values(prereg, run):
     if not isinstance(run, dict):
         raise CheckFailed("fingerprint differs")
+    prereg = cell_view(prereg, run.get("prereg_cell"))
     entries = _image_set_entries(prereg)
     for field in PREREG_FIELDS:
         if field not in prereg or field not in run:
@@ -764,7 +806,7 @@ def _parameter_value(run, key):
             return MISSING
         return image_set_value(run)
     overrides = run.get("overrides") or {}
-    if key in ("gateway_mem_limit_mib", "control_api_cpus", "cpuset_plan"):
+    if key in FLAT_OVERRIDE_KEYS:
         return overrides[key] if key in overrides else MISSING
     if key.startswith("java_opts_append."):
         service = key.split(".", 1)[1]
@@ -777,7 +819,7 @@ def _parameter_value(run, key):
 def _flat(run):
     flat = {"image_set": _parameter_value(run, "image_set"), "device_side": _device_side_of(run)}
     overrides = run.get("overrides") or {}
-    for key in ("gateway_mem_limit_mib", "control_api_cpus", "cpuset_plan"):
+    for key in FLAT_OVERRIDE_KEYS:
         if key in overrides:
             flat[key] = overrides[key]
     for service, opts in (overrides.get("java_opts_append") or {}).items():
@@ -1160,13 +1202,28 @@ def _pids(value):
     return int(value)
 
 
-def verify_container(service, info, expected, read_text):
+def verify_container(service, info, expected, read_text, record=None):
     """Raise CheckFailed when this container's inspect or cgroup values differ from expected.
 
     migrate has exited by the time the stack is up (State.Pid 0) and has no cgroup to read.
     Its HostConfig and exit code are checked; long-running services keep the cgroup check.
+    Returns the values read (P4-16): HostConfig CpusetCpus, NanoCpus, Memory, PidsLimit, the image id and, for a
+    running container, the cgroup's cpuset.cpus.effective, cpu.max and memory.max. When `record` is a dict, each
+    value is written into it as soon as it is read, before it is compared, so a refused container leaves the
+    values that refused it.
     """
+    seen = record if isinstance(record, dict) else {}
     host = info.get("HostConfig") or {}
+    seen["HostConfig"] = {
+        "CpusetCpus": host.get("CpusetCpus"),
+        "NanoCpus": host.get("NanoCpus"),
+        "Memory": host.get("Memory"),
+        "PidsLimit": host.get("PidsLimit"),
+    }
+    seen["image_id"] = info.get("Image")
+    if service == "migrate":
+        seen["exit_code"] = (info.get("State") or {}).get("ExitCode")
+    seen["cgroup"] = None
     if cpu_set(host.get("CpusetCpus")) != cpu_set(expected.get("cpuset")):
         raise CheckFailed(f"{service} cpuset differs")
     if int(host.get("NanoCpus") or 0) != int(expected.get("nano_cpus") or 0):
@@ -1181,31 +1238,40 @@ def verify_container(service, info, expected, read_text):
         exit_code = (info.get("State") or {}).get("ExitCode")
         if exit_code != 0:
             raise CheckFailed(f"{service} exit code differs")
-        return
+        return seen
     pid = (info.get("State") or {}).get("Pid")
     if not pid:
         raise SetupError(f"{service} has no pid")
     live = read_cgroup_limits(pid, read_text)
+    seen["cgroup"] = dict(live)
     if cpu_set(live["cpuset.cpus.effective"]) != cpu_set(expected.get("cpuset")):
         raise CheckFailed(f"{service} cpuset.cpus.effective differs")
     if live["cpu.max"] != expected_cpu_max(expected.get("nano_cpus")):
         raise CheckFailed(f"{service} cpu.max differs")
     if live["memory.max"] != expected_memory_max(expected.get("memory")):
         raise CheckFailed(f"{service} memory.max differs")
+    return seen
 
 
-def verify_stack(containers, expected, *, inspect_container, read_text):
-    """Check every started container before anything is measured. containers maps service to container id."""
+def verify_stack(containers, expected, *, inspect_container, read_text, record=None):
+    """Check every started container before anything is measured. containers maps service to container id.
+
+    Returns {service: values read} (verify_container), the record P4-16 writes into run.json as verified_stack.
+    When `record` is a dict it is filled while the check runs, so a refusal keeps what was read up to it.
+    """
+    seen = record if isinstance(record, dict) else {}
     for service, container_id in containers.items():
         if service not in expected:
             raise CheckFailed(f"{service} differs")
         info = inspect_container(container_id)
         if isinstance(info, list):
             info = info[0]
-        verify_container(service, info, expected[service], read_text)
+        seen[service] = {}
+        verify_container(service, info, expected[service], read_text, record=seen[service])
     for service in expected:
         if service not in containers:
             raise CheckFailed(f"{service} differs")
+    return seen
 
 
 def docker_inspect_container(container_id, capture=None):
@@ -1686,9 +1752,26 @@ def _pair_run(prereg, variant, letter, kind):
     return run
 
 
+def _only_pairs(only_pairs, n):
+    """The pair indices to run: every pair when None, else a non-empty list of distinct ints in range(n)."""
+    if only_pairs is None:
+        return set(range(n))
+    if not isinstance(only_pairs, (list, tuple)) or not only_pairs:
+        raise SetupError("only_pairs must be a non-empty list of pair indices")
+    chosen = set()
+    for k in only_pairs:
+        if isinstance(k, bool) or not isinstance(k, int) or not 0 <= k < n:
+            raise SetupError(f"only_pairs index {k!r} is not a pair of 0..{n - 1}")
+        if k in chosen:
+            raise SetupError(f"only_pairs names pair {k} twice")
+        chosen.add(k)
+    return chosen
+
+
 def run_pairs(prereg_path, variants, n, first, *, label_prefix, run_measurement=None, root=None, env=None,
               manifest=None, experiment_parameters=None, measure=None, set_affinity=None, get_affinity=None,
-              save_host_state=None, inspect_image=None, lock=None, ledger=None, run_compose=None):
+              save_host_state=None, inspect_image=None, lock=None, ledger=None, run_compose=None,
+              cell=None, only_pairs=None):
     """AB/BA driver. Validate every pair before the first attempt, then run them in pairs() order.
 
     Labels are `<label prefix>p<k>-<letter>` with the letter in lower case (`p0-a`, `p0-b`).
@@ -1697,12 +1780,19 @@ def run_pairs(prereg_path, variants, n, first, *, label_prefix, run_measurement=
     plan starts nothing. Returns the exit codes. `measure` is forwarded on every runner call.
     The default runner passes that variant's images.json. When prereg.json is present, the
     allowed flag names are its experiment_parameters list.
+
+    P4-16: `cell` names a prereg.json cell (cell_view); pairs and first are then read from the cell's
+    parameters and every runner call carries prereg_cell. `only_pairs` runs only those pair indices, each
+    in the order pairs(n, first) gives that pair and recording its real index; n stays the preregistered
+    count. A repeat needs a new label prefix, so every attempt directory is new. Both default to the frozen
+    behaviour (top-level prereg, every pair).
     """
     if not isinstance(variants, dict) or not {"A", "B"} <= set(variants):
         raise SetupError("variants must name A and B")
     path = pathlib.Path(prereg_path)
-    prereg, digest = read_prereg(path)
-    allowed_flags = _experiment_parameters(prereg, experiment_parameters)
+    prereg_file, digest = read_prereg(path)
+    allowed_flags = _experiment_parameters(prereg_file, experiment_parameters)
+    prereg = cell_view(prereg_file, cell)
     for letter in ("A", "B"):
         _variant_images_path(variants[letter])
     derived = derive_kind(variants["A"], variants["B"], prereg)
@@ -1713,13 +1803,19 @@ def run_pairs(prereg_path, variants, n, first, *, label_prefix, run_measurement=
         raise CheckFailed("pairs differs")
     if first not in ("A", "B") or schedule.get("first") != first:
         raise CheckFailed("first differs")
+    chosen = _only_pairs(only_pairs, n)
     planned = []
     for k, letter in pairs(n, first):
+        if k not in chosen:
+            continue
         if letter not in variants:
             raise SetupError(f"variants has no {letter}")
         label = f"{label_prefix}p{k}-{letter.lower()}"
         _require_run_label(label)
-        planned.append((k, letter, label, _pair_run(prereg, variants[letter], letter, derived)))
+        run = _pair_run(prereg, variants[letter], letter, derived)
+        if cell is not None:
+            run["prereg_cell"] = cell
+        planned.append((k, letter, label, run))
     by_pair = {}
     for k, letter, _label, run in planned:
         by_pair.setdefault(k, {})[letter] = run
@@ -1727,7 +1823,7 @@ def run_pairs(prereg_path, variants, n, first, *, label_prefix, run_measurement=
         group = by_pair[k]
         check_pair(group["A"], group["B"], prereg)
         for run in group.values():
-            _check_prereg_values(prereg, run)
+            _check_prereg_values(prereg_file, run)
     runner = run_measurement if run_measurement is not None else _run_pair_measurement
     hooks = {
         "set_affinity": set_affinity,
@@ -1757,6 +1853,8 @@ def run_pairs(prereg_path, variants, n, first, *, label_prefix, run_measurement=
             "experiment_parameters": allowed_flags,
             "measure": measure,
         }
+        if cell is not None:
+            call["prereg_cell"] = cell
         for name in _PAIR_HOOKS:
             if hooks[name] is not None:
                 call[name] = hooks[name]
@@ -1998,6 +2096,7 @@ def _run_pair_measurement(label, **payload):
         variant=payload.get("variant"),
         images=payload.get("images_id"),
         measure=payload.get("measure"),
+        **({"prereg_cell": payload["prereg_cell"]} if payload.get("prereg_cell") is not None else {}),
         **extra,
     )
 
@@ -2008,7 +2107,8 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
                     lock=None, lock_timeout=3600, ledger=None, env=None, experiment_parameters=None,
                     inspect_env=None, image_tags=None, body=None, stack_file=None, cpuset_plan=None,
                     print_flags=None, run_compose=None, variant=None, measure=None,
-                    set_affinity=None, get_affinity=None, save_host_state=None, inspect_image=None):
+                    set_affinity=None, get_affinity=None, save_host_state=None, inspect_image=None,
+                    prereg_cell=None):
     """One perf attempt: lock, begin, optional manifest, override, prereg, up, verify_stack, samplers, down on every path.
 
     images.json is required unless `body` replaces the default body. The process is pinned to
@@ -2023,9 +2123,14 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
     to the attempt runner, and the cleanup still stops the samplers and takes the stack down.
     The measure callback runs on the runner's CPUs (28-31). A load generator it starts must set
     its own affinity to CPUs 20-27.
+    P4-16: prereg_cell names the prereg.json cell this run is compared with (cell_view), checked when
+    prereg.json is read and again before up, and recorded in run.json. The values verify_stack read are
+    recorded in run.json as verified_stack.
     """
     if body is None and images is None:
         raise SetupError("images.json is required")
+    if prereg_cell is not None and prereg_path is None:
+        raise SetupError("prereg_cell needs prereg_path")
     root = pathlib.Path(root) if root is not None else ROOT
     environ = os.environ if env is None else env
     manifest_path = resolve_manifest(label, manifest, environ)
@@ -2047,6 +2152,12 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
         if prereg_path is not None:
             prereg, digest = read_prereg(prereg_path)
             current.record["prereg_sha256"] = digest
+            if prereg_cell is not None or prereg.get("cells") is not None:
+                current.record["prereg_cell"] = prereg_cell
+                try:
+                    cell_view(prereg, prereg_cell)
+                except CheckFailed as exc:
+                    raise SetupError(str(exc)) from exc
             experiment_parameters = _experiment_parameters(prereg, experiment_parameters)
             pin_runner(current, **pin_kwargs)
         if n is not None and first is not None:
@@ -2136,6 +2247,8 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
                 "parameters": parameters or {},
                 "variant": current.record.get("variant"),
             }
+            if prereg_cell is not None:
+                view["prereg_cell"] = prereg_cell
             if isinstance(images, (str, pathlib.Path)):
                 view["images"] = images if isinstance(images, str) else str(images)
                 current.record["images"] = view["images"]
@@ -2159,7 +2272,13 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
         image_ids = service_image_ids(side, device_side, by_key) if by_key else {}
         expected = expected_stack(limits_cfg, image_ids, cpuset_plan=plan)
         containers = {service: row["container_id"] for service, row in records.items()}
-        verify_stack(containers, expected, inspect_container=docker_inspect_container, read_text=read_host_text)
+        seen = {}
+        current.record["verified_stack"] = seen
+        try:
+            verify_stack(containers, expected, inspect_container=docker_inspect_container, read_text=read_host_text,
+                         record=seen)
+        finally:
+            current.save()
         start_samplers(current, records, current.out / "samplers", inspect_container=docker_inspect_container)
         if measure is None:
             return 0
