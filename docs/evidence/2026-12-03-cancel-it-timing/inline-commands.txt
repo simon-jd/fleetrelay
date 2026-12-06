@@ -1,0 +1,13 @@
+Fixed OpenCancelIT, state-based adder hold. 20 focused runs, then 20 loaded runs.
+Base SHA: 955426ebb9d6e34901311929f29822a82ec8ed9b.
+JDK for these runs: Temurin 25.0.5+8. Maven: Apache Maven 3.9.16 via java/scripts/mvn.
+Integration flag: FLEETRELAY_REQUIRE_INTEGRATION=1. Offline (-o).
+JAVA_HOME for the runs was a Temurin 25.0.5+8 JDK.
+
+Before each run the OpenCancelIT failsafe report was deleted. After each run it existed and recorded 3 tests, 0 failures, 0 errors. Tables: inline-focused.tsv, inline-loaded.tsv. Each row's loadavg is /proc/loadavg for that run. accepted and released are taken from the inline child line "inline-hold accepted=true released=<reason>".
+
+env FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -o -pl fleetrelay-store -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=OpenCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+The loaded half used the same command while 16 busy platform threads ran. Their command line contains p49-load. The generator was stopped when the loop exited. The focused half did not start it. The one-minute load was already above 23 during the focused half.
+
+Negative controls (inline-negative.txt) used the same goal with -Dit.test=OpenCancelIT#inlineCloseLeavesHikariWorkers. N-2 both variants and the terminated-adder copies (unfixed and fixed) exited 1. The 1 s closer-delay copy of the fixed test exited 0. The same delay against the previous 300 ms hold exited 1.

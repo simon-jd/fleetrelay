@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Closed-loop instrument runner.
+
+One attempt is ``--pairs N`` runs. Without ``--aa`` the sides are go and java.
+With ``--aa`` the sides are A and B, both on the Go image set, or both on the
+Java image set with ``--aa-image-set java``. Each run is a fresh stack through
+perfkit. ``--prereg`` makes every run record prereg.json's SHA-256 when it
+starts and has perfkit compare the run with prereg.json before the stack
+starts; a ``p4-4-`` label needs it. ``--help`` does not load perfkit.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import closedloop
+import perfstack
+
+
+def main(argv=None, *, run_side=None, drive=None, pin=None, load_perfkit=None, make_run_side=None):
+    parser = argparse.ArgumentParser(
+        description='Closed-loop 4x25 instrument. Each run is a fresh stack through perfkit.',
+    )
+    parser.add_argument('--pairs', type=int, required=True, help='number of AB/BA pairs')
+    parser.add_argument(
+        '--first', required=True,
+        help='side that runs first on even pairs: go|java, or A|B with --aa',
+    )
+    parser.add_argument(
+        '--warmup-seconds', type=float, default=closedloop.DEFAULT_WARMUP_SECONDS,
+        help='time-based warm-up after the last service is ready (default 120, minimum 60)',
+    )
+    parser.add_argument('--out', type=Path, required=True, help='directory for gzip CSV and run.json files')
+    parser.add_argument('--label', required=True, help='attempt label, p4-2-... or p4-4-... (p4-4- needs --prereg)')
+    parser.add_argument('--images', type=Path, required=True, help='path to the stack images.json')
+    parser.add_argument(
+        '--aa', action='store_true',
+        help='A/A mode: sides A and B, both on the same image set (Go unless --aa-image-set java)',
+    )
+    parser.add_argument(
+        '--aa-image-set', default=None, metavar='go|java',
+        help='with --aa: the image set both halves drive (default go); the devices stay Go',
+    )
+    parser.add_argument(
+        '--prereg', type=Path, default=None,
+        help='prereg.json: each run records its SHA-256 at start and perfkit compares the run with it',
+    )
+    parser.add_argument(
+        '--root', type=Path, default=None,
+        help='repository root (default: the directory that contains java/)',
+    )
+    args = parser.parse_args(argv)
+    if args.pairs < 1:
+        parser.error('--pairs must be >= 1')
+    try:
+        closedloop.validate_label(args.label, args.prereg)
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        closedloop.validate_aa_image_set(args.aa_image_set, args.aa)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.prereg is not None and not args.prereg.is_file():
+        parser.error(f'--prereg {args.prereg} is not a file')
+    try:
+        closedloop.validate_warmup_seconds(args.warmup_seconds)
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        closedloop.validate_first(args.first, args.aa)
+    except ValueError as error:
+        parser.error(str(error))
+    root = args.root if args.root is not None else perfstack.default_root()
+    # perfkit pins the process to its own runner CPUs for each attempt, so the
+    # workload's CPUs (20-27) are set inside each run's measure callback and
+    # read back there; run.json records that value.
+    runner_cpus = None
+    # The new options reach the factory and run_attempt only when given, so a
+    # P4-2 invocation makes the same calls as before.
+    extra_side = {}
+    extra_attempt = {}
+    if args.prereg is not None:
+        extra_side['prereg'] = args.prereg
+        extra_side['parameters'] = closedloop.measurement_parameters(args.warmup_seconds)
+        extra_attempt['prereg'] = args.prereg
+    if args.aa_image_set is not None:
+        extra_side['aa_image_set'] = args.aa_image_set
+        extra_attempt['aa_image_set'] = args.aa_image_set
+    if run_side is None:
+        loader = load_perfkit or perfstack.load_perfkit
+        factory = make_run_side or perfstack.make_run_side
+        perfkit = loader(root)
+        run_side = factory(perfkit, root=root, images=args.images, aa=args.aa, pin=pin, **extra_side)
+    elif pin is not None:
+        runner_cpus = pin()
+    closedloop.run_attempt(
+        pairs=args.pairs,
+        first=args.first,
+        warmup_seconds=args.warmup_seconds,
+        out=args.out,
+        label=args.label,
+        run_side=run_side,
+        drive=drive,
+        aa=args.aa,
+        root=root,
+        runner_cpus=runner_cpus,
+        **extra_attempt,
+    )
+
+
+if __name__ == '__main__':
+    main()

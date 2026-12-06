@@ -256,9 +256,15 @@ class StoreLoginOptionsTest {
         assertThat(messages(failure)).contains("Connection attempt timed out");
     }
 
+    /**
+     * Waits up to 5 s until the peer saw EOF on every socket, no platform connect thread is alive and no attempt is
+     * still running on {@link PgConnectExecutor} (its counter drops in the attempt's {@code finally}, after the socket
+     * is closed), then asserts each of those and the startup-to-EOF window.
+     */
     private static void assertWindow(Peer peer, long minMs, long maxMs) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline && !peer.allClosed()) {
+        while (System.nanoTime() < deadline && !(peer.allClosed()
+                && StoreLoginBoundTest.platformConnectThreads().isEmpty() && PgConnectExecutor.RUNNING.get() == 0)) {
             Thread.sleep(20);
         }
         assertThat(peer.attempts).as("startup packet").isNotEmpty();

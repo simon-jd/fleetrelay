@@ -1,0 +1,735 @@
+#!/usr/bin/env python3
+"""Self-test plan: frozen differential, A/A, Go/Java, and evidence publish.
+
+With ``--prereg`` every instrument attempt passes that prereg.json to the
+runner and the plan ends with one Java A/A pair (``<prefix>aaj``). The
+``prereg`` subcommand writes that file before the first run; ``publish
+--prereg`` publishes it as the evidence directory's prereg.json (with
+``--supersede-published`` an earlier, different prereg.json moves to
+``superseded/prereg/<sha256>.json``).
+
+``python3 -I selftest --help`` does not import perfkit or labkit. Those
+imports happen inside the subcommand that needs them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import io
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+
+PACKAGE = Path(__file__).resolve().parent
+MODULES = ('checker.py', 'closedloop.py', 'resources.py')
+MANAGED_DIRS = ('perf', 'closedloop', 'superseded')
+# ``python3 -I`` does not put the script's directory on sys.path. The
+# subcommands import frozen, evidence_check and closedloop from beside this file.
+if str(PACKAGE) not in sys.path:
+    sys.path.insert(0, str(PACKAGE))
+
+
+def repo_root():
+    """Repository root: PACKAGE is java/perf/closedloop, so three directories up."""
+    return PACKAGE.parents[2]
+
+
+def _prefix_error(prefix):
+    if not isinstance(prefix, str) or not prefix.startswith('p4-2-') or not prefix.endswith('-'):
+        return 'prefix must start with p4-2- and end with -'
+    return None
+
+
+def _run_main():
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+
+    path = PACKAGE / 'run'
+    loader = SourceFileLoader('closedloop_selftest_run', str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module.main
+
+
+def _call_run(run_main, argv):
+    try:
+        result = run_main(argv)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        return code if isinstance(code, int) else 1
+    if result is None:
+        return 0
+    return int(result)
+
+
+def _instrument_argv(prefix, images, root, *, aa, warmup, prereg=None, java_aa=False):
+    if java_aa:
+        label = prefix + 'aaj'
+        pairs = '1'
+    else:
+        label = prefix + ('aa' if aa else 'gj')
+        pairs = '5' if aa else '1'
+    argv = []
+    if aa or java_aa:
+        argv.append('--aa')
+    if java_aa:
+        argv.extend(['--aa-image-set', 'java'])
+    argv.extend([
+        '--pairs', pairs,
+        '--first', 'A' if (aa or java_aa) else 'go',
+        '--label', label,
+        '--images', str(images),
+        '--out', str(Path(root) / 'build' / 'closedloop' / label),
+        '--root', str(root),
+    ])
+    if warmup is not None:
+        argv.extend(['--warmup-seconds', str(warmup)])
+    if prereg is not None:
+        argv.extend(['--prereg', str(prereg)])
+    return argv
+
+
+def cmd_frozen(args, frozen_attempt):
+    error = _prefix_error(args.prefix)
+    if error:
+        print(f'selftest: {error}', file=sys.stderr)
+        return 2
+    if frozen_attempt is None:
+        import frozen
+        frozen_attempt = frozen.frozen_attempt
+    return int(frozen_attempt(
+        args.prefix,
+        args.images,
+        timeout=args.timeout,
+        root=args.root,
+    ))
+
+
+def cmd_aa(args, run_main):
+    error = _prefix_error(args.prefix)
+    if error:
+        print(f'selftest: {error}', file=sys.stderr)
+        return 2
+    run_main = run_main or _run_main()
+    argv = _instrument_argv(args.prefix, args.images, args.root, aa=True, warmup=args.warmup_seconds,
+                            prereg=args.prereg)
+    return _call_run(run_main, argv)
+
+
+def cmd_gj(args, run_main):
+    error = _prefix_error(args.prefix)
+    if error:
+        print(f'selftest: {error}', file=sys.stderr)
+        return 2
+    run_main = run_main or _run_main()
+    argv = _instrument_argv(args.prefix, args.images, args.root, aa=False, warmup=args.warmup_seconds,
+                            prereg=args.prereg)
+    return _call_run(run_main, argv)
+
+
+def cmd_aaj(args, run_main):
+    error = _prefix_error(args.prefix)
+    if error:
+        print(f'selftest: {error}', file=sys.stderr)
+        return 2
+    run_main = run_main or _run_main()
+    argv = _instrument_argv(args.prefix, args.images, args.root, aa=True, warmup=args.warmup_seconds,
+                            prereg=args.prereg, java_aa=True)
+    return _call_run(run_main, argv)
+
+
+def cmd_plan(args, frozen_attempt, run_main):
+    code = cmd_frozen(args, frozen_attempt)
+    if code != 0:
+        return code
+    code = cmd_aa(args, run_main)
+    if code != 0:
+        return code
+    code = cmd_gj(args, run_main)
+    if code != 0 or args.prereg is None:
+        return code
+    return cmd_aaj(args, run_main)
+
+
+def prereg_document(root, images, warmup_seconds, perfkit, created_utc):
+    """prereg.json for the self-test: what perfkit compares when each run starts.
+
+    ``fingerprint`` is the tree's code fingerprint, ``image_ids`` every tag
+    of images.json (perfkit's view of the run), ``cpusets`` and ``limits``
+    the lab plan's cpusets and the base compose file's limits (perfkit's
+    ``expected_stack``, as for a run without an override), ``overrides`` is
+    empty and ``parameters`` is ``closedloop.measurement_parameters``.
+    """
+    import hashlib
+
+    import closedloop
+
+    labkit = perfkit.labkit
+    records = perfkit.load_images(images)
+    env = perfkit.stack_environment(os.environ, 'go', 'go', images)
+    config = perfkit.merged_config(root, None, env=env, include_stack=False)
+    rows = perfkit.expected_stack(config, cpuset_plan='lab')
+    services = perfkit.STACK_SERVICES
+    return {
+        'schema': 'closed-loop-selftest-prereg/1',
+        'package': 'P4-2 self-test (P4-15 runner)',
+        'created_utc': created_utc,
+        'fingerprint': labkit.fingerprint(root),
+        'git_sha': labkit.git_head(root),
+        'images_sha256': hashlib.sha256(Path(images).read_bytes()).hexdigest(),
+        'image_ids': {rec['tag']: rec['image_id'] for rec in records},
+        'cpuset_plan': 'lab',
+        'cpusets': {name: rows[name]['cpuset'] for name in services},
+        'limits': {name: {key: rows[name][key] for key in ('cpuset', 'nano_cpus', 'memory', 'pids_limit')}
+                   for name in services},
+        'overrides': {},
+        'experiment_parameters': [],
+        'parameters': closedloop.measurement_parameters(warmup_seconds),
+        'note': 'Self-test preregistration. Not a result and not a decision threshold.',
+    }
+
+
+def cmd_prereg(args, load_perfkit=None, now=None):
+    """Write prereg.json once. An existing file is refused, never overwritten."""
+    import closedloop
+
+    out = Path(args.out)
+    if out.exists() or out.is_symlink():
+        print(f'selftest: {out} exists; prereg.json is written once', file=sys.stderr)
+        return 2
+    warmup = closedloop.DEFAULT_WARMUP_SECONDS if args.warmup_seconds is None else args.warmup_seconds
+    try:
+        closedloop.validate_warmup_seconds(warmup)
+    except ValueError as error:
+        print(f'selftest: {error}', file=sys.stderr)
+        return 2
+    if load_perfkit is None:
+        import perfstack
+        load_perfkit = perfstack.load_perfkit
+    perfkit = load_perfkit(args.root)
+    if now is None:
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    document = prereg_document(Path(args.root), Path(args.images), warmup, perfkit, now)
+    problems = []
+    for text in _strings(document):
+        if _absolute(text):
+            problems.append('prereg.json would contain an absolute path')
+            break
+    if problems:
+        for item in problems:
+            print(f'selftest: {item}', file=sys.stderr)
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _write_bytes(out, (json.dumps(document, indent=2, sort_keys=True) + '\n').encode('utf-8'))
+    print(closedloop.prereg_digest(out))
+    return 0
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings(key)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _absolute(text):
+    if text.startswith('/') or text.startswith('\\'):
+        return True
+    if len(text) >= 3 and text[0].isalpha() and text[1] == ':' and text[2] in '\\/':
+        return True
+    return False
+
+
+def _build_log_bad(value, key=None):
+    if key == 'build_log':
+        entries = value if isinstance(value, list) else [value]
+        for entry in entries:
+            if isinstance(entry, str) and ('/' in entry or '\\' in entry):
+                return True
+    if isinstance(value, dict):
+        return any(_build_log_bad(item, key) for key, item in value.items())
+    if isinstance(value, list):
+        return any(_build_log_bad(item, key) for item in value)
+    return False
+
+
+def _images_problems(data):
+    try:
+        if isinstance(data, (bytes, bytearray)):
+            document = json.loads(data)
+        else:
+            document = json.loads(Path(data).read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        return [f'images.json: {error}']
+    problems = []
+    for text in _strings(document):
+        if _absolute(text):
+            problems.append('images.json contains an absolute path')
+            break
+    if _build_log_bad(document):
+        problems.append('images.json build log entry is not a file name')
+    return problems
+
+
+def _contains_name(data, names):
+    if not names:
+        return False
+    low = data.lower()
+    for name in names:
+        if name and name.lower().encode() in low:
+            return True
+    return False
+
+
+def _payloads(data):
+    yield data
+    if data.startswith(b'\x1f\x8b'):
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
+                yield handle.read()
+        except (OSError, EOFError, gzip.BadGzipFile):
+            return
+
+
+def _name_problems(directory, names):
+    import evidence_check
+    problems = []
+    problems.extend(evidence_check.check_symlink_entries(directory))
+    problems.extend(evidence_check.check_executable_bits(directory))
+    problems.extend(evidence_check.check_compression(directory))
+    if not names:
+        return problems
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        for name in list(dirnames) + list(filenames):
+            path = Path(dirpath) / name
+            if path.is_symlink() or not path.is_file():
+                continue
+            data = path.read_bytes()
+            rel = path.relative_to(directory).as_posix()
+            for blob in _payloads(data):
+                if _contains_name(blob, names):
+                    problems.append(f'local name: {rel}')
+                    break
+    return problems
+
+
+def _copy_tree(source, dest):
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    def _ignore(directory, names):
+        skipped = []
+        for name in names:
+            path = Path(directory) / name
+            if path.is_symlink():
+                skipped.append(name)
+        return skipped
+
+    shutil.copytree(source, dest, symlinks=False, ignore=_ignore)
+    for dirpath, dirnames, filenames in os.walk(dest):
+        for name in filenames:
+            path = Path(dirpath) / name
+            if path.is_file() and not path.is_symlink():
+                mode = path.stat().st_mode
+                path.chmod(mode & ~(stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+
+
+def _copy_file(source, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, dest)
+    dest.chmod(0o644)
+
+
+def _write_bytes(dest, data):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    dest.chmod(0o644)
+
+
+def _latest_frozen_images(root, prefix):
+    perf = Path(root) / 'build' / 'perf'
+    if not perf.is_dir():
+        return None
+    rows = []
+    for path in perf.iterdir():
+        if not path.is_dir() or not path.name.startswith(prefix):
+            continue
+        if not path.name.endswith('frozen') and not (path / 'run.json').is_file():
+            continue
+        document = None
+        run_path = path / 'run.json'
+        if run_path.is_file():
+            try:
+                document = json.loads(run_path.read_text(encoding='utf-8'))
+            except (OSError, json.JSONDecodeError):
+                document = None
+        kind = document.get('kind') if isinstance(document, dict) else None
+        if path.name.endswith('frozen') or kind == 'frozen':
+            start = ''
+            if isinstance(document, dict) and isinstance(document.get('start'), str):
+                start = document['start']
+            image = path / 'images.json'
+            if image.is_file() and (path.name.endswith('frozen') or kind == 'frozen'):
+                rows.append((start, path.name, image))
+    if not rows:
+        return None
+    rows.sort()
+    return rows[-1][2]
+
+
+def _perf_labels(root, prefix, read_ledger):
+    labels = set()
+    perf = Path(root) / 'build' / 'perf'
+    if perf.is_dir():
+        for path in perf.iterdir():
+            if path.is_dir() and path.name.startswith(prefix) and (path / 'run.json').is_file():
+                labels.add(path.name)
+    for label in read_ledger(prefix, root) or []:
+        if isinstance(label, str) and label.startswith(prefix):
+            labels.add(label)
+    return sorted(labels)
+
+
+def _default_read_ledger(prefix, root):
+    del root
+    import frozen
+    labkit = frozen.load_labkit()
+    rows = labkit.read_ledger(labkit.default_ledger(), missing_ok=True)
+    labels = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if row.get('event') == 'start' and isinstance(row.get('label'), str) and row['label'].startswith(prefix):
+            labels.append(row['label'])
+    return labels
+
+
+def _default_lab_publish(source, dest, root):
+    del root
+    script = repo_root() / 'java' / 'scripts' / 'lab-run'
+    completed = subprocess.run(
+        [sys.executable, str(script), 'publish', '--from', str(source), '--to', str(dest)],
+        cwd=str(repo_root()),
+    )
+    return int(completed.returncode)
+
+
+def _default_names():
+    import frozen
+    return frozen.load_labkit().local_names()
+
+
+def _prereg_problems(data, where, names):
+    problems = []
+    if _contains_name(data, names):
+        problems.append(f'{where} contains a local name')
+    try:
+        document = json.loads(data)
+    except (UnicodeError, json.JSONDecodeError):
+        return problems + [f'{where} is not JSON']
+    if any(_absolute(text) for text in _strings(document)):
+        problems.append(f'{where} contains an absolute path')
+    return problems
+
+
+def cmd_publish(args, read_ledger, lab_publish, names):
+    error = _prefix_error(args.prefix)
+    if error:
+        print(f'selftest: {error}', file=sys.stderr)
+        return 2
+    root = Path(args.root)
+    dest = Path(args.to)
+    read_ledger = read_ledger or _default_read_ledger
+    lab_publish = lab_publish or _default_lab_publish
+    if names is None:
+        try:
+            names = _default_names()
+        except Exception as exc:  # noqa: BLE001 — missing labkit fails the publish
+            print(f'selftest: {exc}', file=sys.stderr)
+            return 2
+    superseded = list(args.superseded or [])
+    for old in superseded:
+        error = _prefix_error(old)
+        if error:
+            print(f'selftest: --superseded {old}: {error}', file=sys.stderr)
+            return 2
+        if old.startswith(args.prefix) or args.prefix.startswith(old):
+            print(f'selftest: --superseded {old} overlaps the prefix {args.prefix}', file=sys.stderr)
+            return 2
+    closed_root = root / 'build' / 'closedloop'
+    supersede_published = bool(getattr(args, 'supersede_published', False))
+
+    def gather(prefix):
+        labels = _perf_labels(root, prefix, read_ledger)
+        missing = [label for label in labels if not (root / 'build' / 'perf' / label / 'run.json').is_file()]
+        found = []
+        if closed_root.is_dir():
+            found = [
+                path for path in sorted(closed_root.iterdir())
+                if path.is_dir() and path.name.startswith(prefix)
+            ]
+        return labels, missing, found
+
+    labels, missing, closed = gather(args.prefix)
+    old_sets = [gather(old) for old in superseded]
+    for _old_labels, old_missing, _old_closed in old_sets:
+        missing = missing + old_missing
+    if missing:
+        for label in missing:
+            print(f'selftest: perf attempt {label} is missing', file=sys.stderr)
+        return 1
+    images = Path(args.images) if args.images else _latest_frozen_images(root, args.prefix)
+    if images is None or not Path(images).is_file():
+        print('selftest: images.json is missing', file=sys.stderr)
+        return 2
+    import frozen
+    try:
+        published = frozen.publishable_images(Path(images).read_bytes(), root)
+    except frozen.LabkitNotFound as exc:
+        print(f'selftest: {exc}', file=sys.stderr)
+        return 2
+    problems = []
+    problems.extend(_images_problems(published))
+    for path in closed:
+        for item in _name_problems(path, names):
+            problems.append(f'closedloop/{path.name}: {item}')
+    for _old_labels, _old_missing, old_closed in old_sets:
+        for path in old_closed:
+            for item in _name_problems(path, names):
+                problems.append(f'superseded/closedloop/{path.name}: {item}')
+    for piece in _payloads(published):
+        if _contains_name(piece, names):
+            problems.append('images.json contains a local name')
+            break
+    prereg_file = dest / 'prereg.json'
+    source_prereg = getattr(args, 'prereg', None)
+    new_prereg = None
+    moves = []
+    if source_prereg is not None:
+        # --prereg: the file this self-test's runs read becomes prereg.json.
+        source_prereg = Path(source_prereg)
+        if source_prereg.is_symlink() or not source_prereg.is_file():
+            problems.append(f'--prereg {source_prereg} is not a regular file')
+        else:
+            new_prereg = source_prereg.read_bytes()
+            problems.extend(_prereg_problems(new_prereg, '--prereg', names))
+    if prereg_file.is_symlink():
+        problems.append('prereg.json is a symlink')
+    elif prereg_file.is_file():
+        prereg_bytes = prereg_file.read_bytes()
+        if new_prereg is None:
+            problems.extend(_prereg_problems(prereg_bytes, 'prereg.json', names))
+        elif prereg_bytes != new_prereg:
+            # The earlier prereg.json stays published: below superseded/prereg/,
+            # named by its SHA-256 (the digest its runs recorded).
+            import hashlib
+            target = dest / 'superseded' / 'prereg' / f'{hashlib.sha256(prereg_bytes).hexdigest()}.json'
+            if not supersede_published:
+                problems.append('prereg.json differs from --prereg; --supersede-published moves it below superseded/')
+            elif target.exists() or target.is_symlink():
+                problems.append(f'superseded/prereg/{target.name} exists')
+            else:
+                moves.append((prereg_file, target))
+    if supersede_published:
+        # The copies published before (an older fingerprint) move below
+        # superseded/ byte for byte; copies with this prefix are replaced.
+        for part in ('perf', 'closedloop'):
+            base = dest / part
+            if not base.is_dir():
+                continue
+            for path in sorted(base.iterdir()):
+                if path.name.startswith(args.prefix):
+                    continue
+                target = dest / 'superseded' / part / path.name
+                if path.is_symlink() or not path.is_dir():
+                    problems.append(f'{part}/{path.name} is not a directory')
+                elif target.exists() or target.is_symlink():
+                    problems.append(f'superseded/{part}/{path.name} exists')
+                else:
+                    moves.append((path, target))
+        for old_labels, _old_missing, old_closed in old_sets:
+            for label in old_labels:
+                if (dest / 'superseded' / 'perf' / label).exists():
+                    problems.append(f'superseded/perf/{label} exists')
+            for path in old_closed:
+                if (dest / 'superseded' / 'closedloop' / path.name).exists():
+                    problems.append(f'superseded/closedloop/{path.name} exists')
+    if problems:
+        for item in problems:
+            print(item, file=sys.stderr)
+        return 1
+    dest.mkdir(parents=True, exist_ok=True)
+    # perf/, closedloop/ and superseded/ are written only by this command: start
+    # them empty so a copy left by an earlier publish (for example an earlier
+    # prefix published as counted) cannot stay among the counted attempts.
+    for path, target in moves:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(target)
+    for part in MANAGED_DIRS:
+        if supersede_published and part == 'superseded':
+            continue
+        target = dest / part
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.exists():
+            shutil.rmtree(target)
+    for label in labels:
+        source = root / 'build' / 'perf' / label
+        code = int(lab_publish(source, dest / 'perf' / label, root))
+        if code != 0:
+            print(f'selftest: publish {label} exited {code}', file=sys.stderr)
+            return code
+    for path in closed:
+        _copy_tree(path, dest / 'closedloop' / path.name)
+    for old_labels, _old_missing, old_closed in old_sets:
+        for label in old_labels:
+            source = root / 'build' / 'perf' / label
+            code = int(lab_publish(source, dest / 'superseded' / 'perf' / label, root))
+            if code != 0:
+                print(f'selftest: publish {label} exited {code}', file=sys.stderr)
+                return code
+        for path in old_closed:
+            _copy_tree(path, dest / 'superseded' / 'closedloop' / path.name)
+    if new_prereg is not None and not (prereg_file.is_file() and prereg_file.read_bytes() == new_prereg):
+        _write_bytes(prereg_file, new_prereg)
+    _write_bytes(dest / 'images.json', published)
+    for name in MODULES:
+        _copy_file(PACKAGE / name, dest / name)
+    _copy_file(PACKAGE / 'evidence_check.py', dest / 'check.py')
+    import evidence_check
+    text = evidence_check.render_readme(dest)
+    readme = dest / 'README.md'
+    readme.write_text(text, encoding='utf-8')
+    readme.chmod(0o644)
+    found = evidence_check.check(dest)
+    for item in found:
+        print(item)
+    return 1 if found else 0
+
+
+def _parser():
+    parser = argparse.ArgumentParser(
+        prog='selftest',
+        description='Closed-loop self-test: frozen differential, A/A, Go/Java, publish.',
+    )
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    def add_root(command):
+        command.add_argument(
+            '--root',
+            type=Path,
+            default=None,
+            help='repository root (default: the directory that contains java/)',
+        )
+
+    frozen = sub.add_parser('frozen', help='one frozen-script differential attempt')
+    frozen.add_argument('--prefix', required=True, help='label prefix, p4-2-...-')
+    frozen.add_argument('--images', required=True, type=Path, help='stack images.json')
+    frozen.add_argument('--timeout', type=float, default=3600, help='wall-clock limit in seconds')
+    add_root(frozen)
+
+    def add_prereg(command):
+        command.add_argument(
+            '--prereg', type=Path, default=None,
+            help='prereg.json passed to every instrument run (runner --prereg)',
+        )
+
+    aa = sub.add_parser('aa', help='A/A instrument, five pairs, first A')
+    aa.add_argument('--prefix', required=True)
+    aa.add_argument('--images', required=True, type=Path)
+    aa.add_argument('--warmup-seconds', type=float, default=None)
+    add_prereg(aa)
+    add_root(aa)
+
+    gj = sub.add_parser('gj', help='Go/Java instrument, one pair, first go')
+    gj.add_argument('--prefix', required=True)
+    gj.add_argument('--images', required=True, type=Path)
+    gj.add_argument('--warmup-seconds', type=float, default=None)
+    add_prereg(gj)
+    add_root(gj)
+
+    aaj = sub.add_parser('aaj', help='A/A instrument on the Java image set, one pair, first A')
+    aaj.add_argument('--prefix', required=True)
+    aaj.add_argument('--images', required=True, type=Path)
+    aaj.add_argument('--warmup-seconds', type=float, default=None)
+    add_prereg(aaj)
+    add_root(aaj)
+
+    plan = sub.add_parser('plan', help='frozen, then A/A, then Go/Java (then Java A/A with --prereg)')
+    plan.add_argument('--prefix', required=True)
+    plan.add_argument('--images', required=True, type=Path)
+    plan.add_argument('--timeout', type=float, default=3600)
+    plan.add_argument('--warmup-seconds', type=float, default=None)
+    add_prereg(plan)
+    add_root(plan)
+
+    prereg = sub.add_parser('prereg', help='write the self-test prereg.json once, before the first run')
+    prereg.add_argument('--images', required=True, type=Path, help='stack images.json the runs use')
+    prereg.add_argument('--out', required=True, type=Path, help='prereg.json path (refused when it exists)')
+    prereg.add_argument('--warmup-seconds', type=float, default=None)
+    add_root(prereg)
+
+    publish = sub.add_parser('publish', help='publish attempts and write check.py')
+    publish.add_argument('--prefix', required=True)
+    publish.add_argument('--to', required=True, type=Path, help='evidence directory')
+    publish.add_argument('--images', type=Path, default=None, help='images.json (default: latest frozen attempt)')
+    publish.add_argument(
+        '--superseded', action='append', default=[], metavar='PREFIX',
+        help='an earlier self-test prefix; its attempts go below superseded/ (repeatable)',
+    )
+    publish.add_argument(
+        '--prereg', type=Path, default=None,
+        help="the prereg.json this self-test's runs read; published as prereg.json (an earlier, different "
+             'prereg.json moves to superseded/prereg/<sha256>.json with --supersede-published)',
+    )
+    publish.add_argument(
+        '--supersede-published', action='store_true',
+        help='move the copies already published without this prefix below superseded/ unchanged, '
+             'and keep superseded/',
+    )
+    add_root(publish)
+    return parser
+
+
+def main(argv=None, *, frozen_attempt=None, run_main=None, read_ledger=None, lab_publish=None, names=None):
+    """Run one subcommand. Returns a process exit code."""
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.root is None:
+        args.root = repo_root()
+    if args.command == 'frozen':
+        return cmd_frozen(args, frozen_attempt)
+    if args.command == 'aa':
+        return cmd_aa(args, run_main)
+    if args.command == 'gj':
+        return cmd_gj(args, run_main)
+    if args.command == 'aaj':
+        return cmd_aaj(args, run_main)
+    if args.command == 'prereg':
+        return cmd_prereg(args)
+    if args.command == 'plan':
+        return cmd_plan(args, frozen_attempt, run_main)
+    if args.command == 'publish':
+        return cmd_publish(args, read_ledger, lab_publish, names)
+    parser.error(f'unknown command {args.command}')
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

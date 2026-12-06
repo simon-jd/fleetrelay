@@ -1,0 +1,26 @@
+CloseWatch-style scan: read /proc/net/tcp and /proc/net/tcp6, then for every line call indexOf for a token that is not in the table (the same shape as CloseWatch.findState when the 4-tuple is not on that line). Each sample stopped at a 2 s cap if the scan had not finished.
+
+Full table, five samples, taken while 16 platform threads were busy:
+
+sample 1 tcp-lines=16927 tcp6-lines=134 scan-ms=2084 capped=true
+sample 2 tcp-lines=15199 tcp6-lines=129 scan-ms=2230 capped=true
+sample 3 tcp-lines=15215 tcp6-lines=152 scan-ms=2116 capped=true
+sample 4 tcp-lines=14472 tcp6-lines=152 scan-ms=2053 capped=true
+sample 5 tcp-lines=14468 tcp6-lines=145 scan-ms=2073 capped=true
+
+Prefixes of one snapshot of /proc/net/tcp (token absent, same scan), same 16 busy threads:
+
+prefix-lines=200 scan-ms=8 finished=true
+prefix-lines=500 scan-ms=18 finished=true
+prefix-lines=1000 scan-ms=74 finished=true
+prefix-lines=2000 scan-ms=292 finished=true
+prefix-lines=4000 scan-ms=833 finished=true
+prefix-lines=8000 scan-ms=606 finished=true
+
+The 8000-line sample is faster than the 4000-line sample. The machine was loaded; the series is still super-linear from 200 to 4000 lines. A single poll of a 14k-line table did not finish inside 2 s.
+
+Tools (sources in this directory, compiled with javac from Temurin 25.0.5+8 into a scratch directory, run with the same JDK):
+  javac -d <classes> docs/evidence/2026-12-03-cancel-it-timing/P49ProcTime.java docs/evidence/2026-12-03-cancel-it-timing/P49ProcScale.java docs/evidence/2026-12-03-cancel-it-timing/P49Load.java
+  Full-table samples: java -cp <classes> P49ProcTime 1, five times in a row (one pass each; 2 s cap; tokens 0100007F:DEAD for tcp and 0000000000000000FFFF00000100007F:DEAD for tcp6).
+  Prefixes: java -cp <classes> P49ProcScale (no arguments; prefixes 200 to 16000 lines of one /proc/net/tcp snapshot, 3 s cap; the 16000 prefix was skipped when the snapshot was shorter).
+  Load during both: java -Dp49-load=1 -cp <classes> P49Load 16, stopped after the samples.

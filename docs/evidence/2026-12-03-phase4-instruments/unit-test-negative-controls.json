@@ -1,0 +1,960 @@
+{
+  "baseline_failures": [],
+  "removals": [
+    {
+      "id": "m01",
+      "rule": "verify_stack cpuset",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.ServiceVerificationTest.test_host_cpuset_mismatch_fails_the_attempt",
+        "test_verify_stack.VerifyStackTest.test_snapshot_matching_the_copy_but_not_the_plan_is_refused",
+        "test_verify_stack.VerifyStackTest.test_wrong_cpuset_is_refused"
+      ]
+    },
+    {
+      "id": "m02",
+      "rule": "stack file vs lab plan before up",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_verify_stack.VerifyStackTest.test_stack_copy_is_checked_against_lab_even_when_the_override_masks_it"
+      ]
+    },
+    {
+      "id": "m03",
+      "rule": "AB/BA order",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairHooksTest.test_default_runner_passes_each_variants_images_and_measure",
+        "test_pairs_prereg.PairsTest.test_order_for_five_pairs",
+        "test_pairs_prereg.RunPairsTest.test_same_java_images_accept_only_the_preregistered_option",
+        "test_pairs_prereg.RunPairsTest.test_valid_plan_runs_in_ab_ba_order"
+      ]
+    },
+    {
+      "id": "m04",
+      "rule": "prereg field comparison",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.ImageSetVariantTest.test_plan_accepts_two_java_image_sets_and_refuses_a_swap",
+        "test_pairs_prereg.PreregTest.test_each_field_mismatch_is_refused_and_the_hash_is_returned",
+        "test_pairs_prereg.PreregTest.test_java_only_counted_run_takes_the_variant_value"
+      ]
+    },
+    {
+      "id": "m05",
+      "rule": "images.json id check",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_images.ImageBuildTest.test_changed_image_id_is_refused",
+        "test_startup.ServiceVerificationTest.test_local_image_id_is_refused_before_docker_start"
+      ]
+    },
+    {
+      "id": "m06",
+      "rule": "re-set option spelling (-D key)",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.CapCheckTest.test_harmless_system_property_is_accepted_and_image_property_is_refused",
+        "test_overrides.RefusalTest.test_reset_caps_are_refused_unless_prereg_names_them"
+      ]
+    },
+    {
+      "id": "m07",
+      "rule": "final-flag cap comparison",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.CapCheckTest.test_direct_and_metaspace_appends_are_refused_unless_named",
+        "test_flags.CapCheckTest.test_xmx_xss_and_exit_on_oom_are_refused_unless_named",
+        "test_flags.PrintFlagsLimitsTest.test_limited_output_refuses_container_support_off_and_accepts_a_property"
+      ]
+    },
+    {
+      "id": "m08",
+      "rule": "java_opts_append refused for go-vs-java/aa (generator)",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_overrides.RefusalTest.test_go_vs_java_refuses_any_override_difference_and_java_opts"
+      ]
+    },
+    {
+      "id": "m09",
+      "rule": "java_opts_append refused for go-vs-java/aa (pair)",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_kind.DeriveKindTest.test_the_same_image_set_is_aa",
+        "test_overrides.RefusalTest.test_go_vs_java_refuses_any_override_difference_and_java_opts",
+        "test_pairs_prereg.RunPairsTest.test_mismatched_overrides_java_opts_and_a_second_key_start_nothing"
+      ]
+    },
+    {
+      "id": "m10",
+      "rule": "derived kind",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_kind.DeriveKindTest.test_a_declared_kind_that_disagrees_is_refused",
+        "test_measure.PairHooksTest.test_default_runner_passes_each_variants_images_and_measure",
+        "test_measure.PairHooksTest.test_run_pairs_hands_measure_to_every_runner_call",
+        "test_overrides.RefusalTest.test_go_vs_java_refuses_any_override_difference_and_java_opts",
+        "test_kind.DeriveKindTest.test_one_go_and_one_java_is_go_vs_java",
+        "test_overrides.RefusalTest.test_java_opts_service_variant_and_image_set_variant"
+      ]
+    },
+    {
+      "id": "m11",
+      "rule": "counted label needs FRJ_PERF_MANIFEST",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_manifest.ManifestTest.test_counted_prefix_without_the_variable_is_refused"
+      ]
+    },
+    {
+      "id": "m12",
+      "rule": "generated JTO starts with image value",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_overrides.RefusalTest.test_generated_value_image_without_the_variable_and_direct_parameters"
+      ]
+    },
+    {
+      "id": "m13",
+      "rule": "pair differs only in allowed key",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_overrides.RefusalTest.test_java_only_pair_accepts_only_the_variant_key",
+        "test_overrides.RefusalTest.test_java_opts_service_variant_and_image_set_variant",
+        "test_pairs_prereg.RunPairsTest.test_mismatched_overrides_java_opts_and_a_second_key_start_nothing",
+        "test_pairs_prereg.RunPairsTest.test_same_java_images_accept_only_the_preregistered_option"
+      ]
+    },
+    {
+      "id": "m14",
+      "rule": "labkit reserves p4-",
+      "file": "java/scripts/labkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_p4_reservation.P4ReservationTest.test_p4_label_already_in_the_ledger_is_refused",
+        "test_p4_reservation.P4ReservationTest.test_p4_label_refuses_another_ledger",
+        "test_p4_reservation.P4ReservationTest.test_p4_output_outside_build_perf_is_refused"
+      ]
+    },
+    {
+      "id": "m15",
+      "rule": "evidence-complete scans build/perf",
+      "file": "java/scripts/evidence-complete",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_perf.EvidencePerfTest.test_unpublished_perf_attempt_fails_until_it_is_published"
+      ]
+    },
+    {
+      "id": "m16",
+      "rule": "manifest runner by pid and starttime",
+      "file": "java/perf/quiet.py",
+      "caught": true,
+      "failing_tests": [
+        "test_quiet.ClassifyTest.test_reused_pid_with_a_different_starttime_is_a_hit"
+      ]
+    },
+    {
+      "id": "m17",
+      "rule": "checkouts as plain string prefix",
+      "file": "java/perf/quiet.py",
+      "caught": true,
+      "failing_tests": [
+        "test_quiet.ClassifyTest.test_partial_checkout_prefix_is_a_hit"
+      ]
+    },
+    {
+      "id": "m18",
+      "rule": "voided_groups on hits",
+      "file": "java/perf/quiet.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_voided_groups_matches_quiet",
+        "test_quiet.VoidedGroupsTest.test_voids_the_hit_the_gap_and_the_empty_span"
+      ]
+    },
+    {
+      "id": "m19",
+      "rule": "testcontainers hit",
+      "file": "java/perf/quiet.py",
+      "caught": true,
+      "failing_tests": [
+        "test_quiet.ClassifyTest.test_testcontainers_label_is_a_hit"
+      ]
+    },
+    {
+      "id": "m20",
+      "rule": "stack file holds only cpusets",
+      "file": "java/perf/compose.perf.yml",
+      "caught": true,
+      "failing_tests": [
+        "test_stack.StackFileTest.test_cpusets_match_the_lab_plan_and_nothing_else_is_set",
+        "test_stack.StackFileTest.test_merged_config_changes_only_cpusets_and_drops_profiled_services"
+      ]
+    },
+    {
+      "id": "m21",
+      "rule": "memory.peak optional",
+      "file": "java/perf/samplers.py",
+      "caught": true,
+      "failing_tests": [
+        "test_samplers.ParseSnapshotTest.test_cgroup_with_and_without_memory_peak",
+        "test_samplers.ParseSnapshotTest.test_find_service_pid_go_java_and_postgres"
+      ]
+    },
+    {
+      "id": "m22",
+      "rule": "startup ready only on 200",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.MeasureStartTest.test_poll_starts_before_popen_finishes",
+        "test_startup.PollerTest.test_stub_delay_is_within_one_poll_and_503_is_not_ready"
+      ]
+    },
+    {
+      "id": "m23",
+      "rule": "yield summary neutral",
+      "file": "java/perf/hostyield",
+      "caught": true,
+      "failing_tests": [
+        "test_hostyield.SummaryTest.test_summary_has_no_private_value"
+      ]
+    },
+    {
+      "id": "m24",
+      "rule": "host-state smt line",
+      "file": "java/scripts/host-state",
+      "caught": true,
+      "failing_tests": [
+        "test_host_state.TopologyTest.test_docker_stats_failure_still_appends_topology",
+        "test_host_state.TopologyTest.test_governor_ranges_do_not_cross_a_gap_and_missing_files_are_unavailable",
+        "test_host_state.TopologyTest.test_topology_smt_governor_ranges_turbo_and_container_limits"
+      ]
+    },
+    {
+      "id": "m25",
+      "rule": "check.py cpu accuracy bound",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_accuracy_above_ten_percent"
+      ]
+    },
+    {
+      "id": "m26",
+      "rule": "lock: own holder excluded",
+      "file": "java/perf/quietwatch",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_ancestor_process_is_not_held",
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_wait_for_quiet_ends_when_ancestor_holds_the_lock",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_ancestor_of_runner_is_not_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_ancestor_of_self_with_empty_manifest_is_not_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_own_and_foreign_holders_are_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_runner_holder_is_not_held"
+      ]
+    },
+    {
+      "id": "m27",
+      "rule": "lock: foreign holder is a hit",
+      "file": "java/perf/quietwatch",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_ancestor_process_is_not_held",
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_sibling_process_is_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_child_of_runner_is_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_own_and_foreign_holders_are_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_reused_pid_is_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_sibling_of_runner_is_held"
+      ]
+    },
+    {
+      "id": "m28",
+      "rule": "lock: ancestor of runner is own",
+      "file": "java/perf/quietwatch",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_ancestor_of_runner_is_not_held"
+      ]
+    },
+    {
+      "id": "m29",
+      "rule": "lock: runner starttime must match",
+      "file": "java/perf/quietwatch",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_reused_pid_is_held"
+      ]
+    },
+    {
+      "id": "m30",
+      "rule": "lock: /proc/locks major hex",
+      "file": "java/perf/quietwatch",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_ancestor_process_is_not_held",
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_noise_hold_runs_in_a_child",
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_wait_for_quiet_ends_when_ancestor_holds_the_lock",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_ancestor_of_runner_is_not_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_ancestor_of_self_with_empty_manifest_is_not_held",
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_child_of_runner_is_held"
+      ]
+    },
+    {
+      "id": "m31",
+      "rule": "lock: unreadable table is a hit",
+      "file": "java/perf/quietwatch",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_unreadable_lock_table_is_held"
+      ]
+    },
+    {
+      "id": "m32",
+      "rule": "lock: no holder line is a hit",
+      "file": "java/perf/quietwatch",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockRuleTest.test_no_matching_holder_line_is_held"
+      ]
+    },
+    {
+      "id": "m33",
+      "rule": "lock: noise hold in a child",
+      "file": "java/perf/selftest",
+      "caught": true,
+      "failing_tests": [
+        "test_acceptance_lock.AcceptanceLockKernelTest.test_noise_hold_runs_in_a_child"
+      ]
+    },
+    {
+      "id": "m34",
+      "rule": "measure: return value is the exit code",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.MeasureTest.test_measure_exception_still_stops_samplers_and_the_stack",
+        "test_measure.MeasureTest.test_measure_return_none_is_zero_and_three_is_three",
+        "test_measure.MeasureTest.test_measure_runs_after_samplers_and_before_cleanup",
+        "test_measure.MeasureTest.test_runner_reads_the_gateway_image_environment",
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels"
+      ]
+    },
+    {
+      "id": "m35",
+      "rule": "measure: forwarded by run_pairs",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels",
+        "test_measure.PairHooksTest.test_default_runner_passes_each_variants_images_and_measure",
+        "test_measure.PairHooksTest.test_run_pairs_hands_measure_to_every_runner_call"
+      ]
+    },
+    {
+      "id": "m36",
+      "rule": "measure: forwarded by pair runner",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels",
+        "test_measure.PairHooksTest.test_default_runner_passes_each_variants_images_and_measure"
+      ]
+    },
+    {
+      "id": "m37",
+      "rule": "pair runner passes images",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels",
+        "test_measure.PairHooksTest.test_default_runner_passes_each_variants_images_and_measure"
+      ]
+    },
+    {
+      "id": "m38",
+      "rule": "up records started_at",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.UpTimesTest.test_started_at_and_ready_times_follow_each_wait"
+      ]
+    },
+    {
+      "id": "m39",
+      "rule": "up records ready time after wait",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.UpTimesTest.test_started_at_and_ready_times_follow_each_wait"
+      ]
+    },
+    {
+      "id": "m40",
+      "rule": "startup first line from stderr too",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.FirstLogLineTest.test_stderr_only_is_the_first_line",
+        "test_startup.FirstLogLineTest.test_earlier_stderr_wins_over_stdout"
+      ]
+    },
+    {
+      "id": "m41",
+      "rule": "startup ready_on_first_poll",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.MeasureStartTest.test_created_address_waits_for_a_real_start_time",
+        "test_startup.MeasureStartTest.test_ready_on_first_poll_when_the_first_status_is_200"
+      ]
+    },
+    {
+      "id": "m42",
+      "rule": "check.py memory delta",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_memory_below_64_mib"
+      ]
+    },
+    {
+      "id": "m43",
+      "rule": "caps include environment origin",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.CapCheckTest.test_direct_and_metaspace_appends_are_refused_unless_named",
+        "test_flags.CapCheckTest.test_xmx_xss_and_exit_on_oom_are_refused_unless_named",
+        "test_flags.ParseFlagsTest.test_environment_and_command_line_origins_are_caps"
+      ]
+    },
+    {
+      "id": "m44",
+      "rule": "pair labels lower case",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels",
+        "test_measure.PairHooksTest.test_default_runner_passes_each_variants_images_and_measure",
+        "test_measure.PairHooksTest.test_run_pairs_hands_measure_to_every_runner_call",
+        "test_pairs_prereg.ImageSetVariantTest.test_plan_accepts_two_java_image_sets_and_refuses_a_swap",
+        "test_pairs_prereg.RunPairsTest.test_mismatched_overrides_java_opts_and_a_second_key_start_nothing",
+        "test_pairs_prereg.RunPairsTest.test_a_bad_label_prefix_starts_nothing"
+      ]
+    },
+    {
+      "id": "m45",
+      "rule": "pair labels validated before start",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.RunPairsTest.test_a_bad_label_prefix_starts_nothing"
+      ]
+    },
+    {
+      "id": "m46",
+      "rule": "up requires images.json",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.RequiredImagesTest.test_up_and_run_measurement_refuse_a_missing_images_json"
+      ]
+    },
+    {
+      "id": "m47",
+      "rule": "run_measurement requires images.json",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.RequiredImagesTest.test_up_and_run_measurement_refuse_a_missing_images_json"
+      ]
+    },
+    {
+      "id": "m48",
+      "rule": "run_pairs variant requires images.json",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.RunPairsTest.test_a_variant_without_images_starts_nothing"
+      ]
+    },
+    {
+      "id": "m49",
+      "rule": "startup requires images.json",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.StartupImagesAndPinTest.test_images_are_required_and_the_flag_is_required"
+      ]
+    },
+    {
+      "id": "m50",
+      "rule": "prereg image ids per variant",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels",
+        "test_pairs_prereg.ImageSetVariantTest.test_plan_accepts_two_java_image_sets_and_refuses_a_swap"
+      ]
+    },
+    {
+      "id": "m51",
+      "rule": "prereg images path per variant",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.ImageSetVariantTest.test_plan_accepts_two_java_image_sets_and_refuses_a_swap"
+      ]
+    },
+    {
+      "id": "m52",
+      "rule": "plan ids come from images.json",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels",
+        "test_pairs_prereg.ImageSetVariantTest.test_plan_accepts_two_java_image_sets_and_refuses_a_swap"
+      ]
+    },
+    {
+      "id": "m53",
+      "rule": "run_measurement pins the runner",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.MeasureTest.test_measure_exception_still_stops_samplers_and_the_stack",
+        "test_measure.MeasureTest.test_measure_return_none_is_zero_and_three_is_three",
+        "test_measure.MeasureTest.test_measure_runs_after_samplers_and_before_cleanup",
+        "test_measure.PinAndFlagsCleanupTest.test_a_wrong_affinity_is_refused_before_compose"
+      ]
+    },
+    {
+      "id": "m54",
+      "rule": "pin read back",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PinAndFlagsCleanupTest.test_a_wrong_affinity_is_refused_before_compose",
+        "test_startup.StartupImagesAndPinTest.test_execute_pins_before_compose_and_records_runner_cpus"
+      ]
+    },
+    {
+      "id": "m55",
+      "rule": "startup pins the runner",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.StartupImagesAndPinTest.test_execute_pins_before_compose_and_records_runner_cpus"
+      ]
+    },
+    {
+      "id": "m56",
+      "rule": "check.py requires runner_cpus",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_runner_cpus_must_be_the_reserved_cores"
+      ]
+    },
+    {
+      "id": "m57",
+      "rule": "host-state before (perfkit)",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.MeasureTest.test_measure_exception_still_stops_samplers_and_the_stack",
+        "test_measure.MeasureTest.test_measure_return_none_is_zero_and_three_is_three",
+        "test_measure.MeasureTest.test_measure_runs_after_samplers_and_before_cleanup"
+      ]
+    },
+    {
+      "id": "m58",
+      "rule": "host-state after (perfkit)",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.MeasureTest.test_measure_exception_still_stops_samplers_and_the_stack",
+        "test_measure.MeasureTest.test_measure_return_none_is_zero_and_three_is_three",
+        "test_measure.MeasureTest.test_measure_runs_after_samplers_and_before_cleanup"
+      ]
+    },
+    {
+      "id": "m59",
+      "rule": "host-state before (startup)",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.StartupImagesAndPinTest.test_execute_pins_before_compose_and_records_runner_cpus"
+      ]
+    },
+    {
+      "id": "m60",
+      "rule": "check.py missing host-state",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_missing_host_state_file_fails"
+      ]
+    },
+    {
+      "id": "m61",
+      "rule": "check.py host-state label",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_host_state_label_mismatch_fails"
+      ]
+    },
+    {
+      "id": "m62",
+      "rule": "check.py flag refusal names the flag",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_flag_refusal_must_name_its_flag",
+        "test_evidence_check.EvidenceCheckTest.test_neg_nocs_refusal_must_name_max_heap_size"
+      ]
+    },
+    {
+      "id": "m63",
+      "rule": "prereg compares limits",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.PreregTest.test_each_field_mismatch_is_refused_and_the_hash_is_returned"
+      ]
+    },
+    {
+      "id": "m64",
+      "rule": "cleanup removes flag containers",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PinAndFlagsCleanupTest.test_flag_container_is_removed_when_the_flags_step_raises"
+      ]
+    },
+    {
+      "id": "m65",
+      "rule": "caller list must equal prereg list",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PinAndFlagsCleanupTest.test_prereg_flag_list_is_used_and_a_caller_only_name_is_refused",
+        "test_pairs_prereg.RunPairsTest.test_prereg_experiment_parameters_are_the_allowed_list"
+      ]
+    },
+    {
+      "id": "m66",
+      "rule": "prereg list is the allowed list",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PinAndFlagsCleanupTest.test_prereg_flag_list_is_used_and_a_caller_only_name_is_refused",
+        "test_pairs_prereg.RunPairsTest.test_prereg_experiment_parameters_are_the_allowed_list"
+      ]
+    },
+    {
+      "id": "m67",
+      "rule": "check.py memory upper bound",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_memory_above_ten_percent_over_the_allocation"
+      ]
+    },
+    {
+      "id": "m68",
+      "rule": "startup verifies containers after ready",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.ServiceVerificationTest.test_cgroup_cpuset_mismatch_fails_the_attempt",
+        "test_startup.ServiceVerificationTest.test_dependency_memory_mismatch_fails_the_attempt",
+        "test_startup.ServiceVerificationTest.test_host_cpuset_mismatch_fails_the_attempt",
+        "test_startup.ServiceVerificationTest.test_measured_image_id_mismatch_fails_the_attempt"
+      ]
+    },
+    {
+      "id": "m69",
+      "rule": "startup checks dependencies too",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.ServiceVerificationTest.test_dependency_memory_mismatch_fails_the_attempt",
+        "test_startup.ServiceVerificationTest.test_repetition_records_the_expected_image_and_verified_names"
+      ]
+    },
+    {
+      "id": "m70",
+      "rule": "startup compares local image ids before start",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_startup.ServiceVerificationTest.test_local_image_id_is_refused_before_docker_start"
+      ]
+    },
+    {
+      "id": "m71",
+      "rule": "flags container gets the service limits",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.PrintFlagsLimitsTest.test_argv_uses_the_service_cpuset_cpu_and_memory",
+        "test_flags.PrintFlagsLimitsTest.test_limited_output_refuses_container_support_off_and_accepts_a_property"
+      ]
+    },
+    {
+      "id": "m72",
+      "rule": "flags container memory limit",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.PrintFlagsLimitsTest.test_argv_uses_the_service_cpuset_cpu_and_memory",
+        "test_flags.PrintFlagsLimitsTest.test_limited_output_refuses_container_support_off_and_accepts_a_property"
+      ]
+    },
+    {
+      "id": "m73",
+      "rule": "flags limits required",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.PrintFlagsLimitsTest.test_missing_limits_row_is_a_setup_error_before_run"
+      ]
+    },
+    {
+      "id": "m74",
+      "rule": "run_measurement passes merged limits",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PinAndFlagsCleanupTest.test_flags_use_the_control_api_2cpu_plan",
+        "test_measure.PinAndFlagsCleanupTest.test_flags_use_the_gateway_memory_override"
+      ]
+    },
+    {
+      "id": "m75",
+      "rule": "check.py startup image id",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_changed_startup_image_id_fails"
+      ]
+    },
+    {
+      "id": "m76",
+      "rule": "check.py startup verified dependencies",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_startup_verified_missing_a_dependency_fails"
+      ]
+    },
+    {
+      "id": "m77",
+      "rule": "check.py startup rows for every service and side",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_startup_without_rows_for_a_service_and_side_fails"
+      ]
+    },
+    {
+      "id": "m78",
+      "rule": "check.py flags record limits",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_flags_record_needs_service_limits"
+      ]
+    },
+    {
+      "id": "m79",
+      "rule": "check.py neg-nocs required",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_neg_nocs_refusal_must_name_max_heap_size"
+      ]
+    },
+    {
+      "id": "m80",
+      "rule": "Java parameter pair on shared images",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.RunPairsTest.test_same_java_images_accept_only_the_preregistered_option"
+      ]
+    },
+    {
+      "id": "m81",
+      "rule": "use the Java image environment by default",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.MeasureTest.test_runner_reads_the_gateway_image_environment"
+      ]
+    },
+    {
+      "id": "m82",
+      "rule": "measurement parent manifest before ledger",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_manifest.ManifestTest.test_each_runner_registers_before_ledger_start"
+      ]
+    },
+    {
+      "id": "m83",
+      "rule": "startup parent manifest before ledger",
+      "file": "java/perf/startup",
+      "caught": true,
+      "failing_tests": [
+        "test_manifest.ManifestTest.test_each_runner_registers_before_ledger_start"
+      ]
+    },
+    {
+      "id": "m84",
+      "rule": "flags helper belongs to the registered project",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.PrintFlagsCommandTest.test_command_registers_the_exact_name_and_removes_it_on_every_exit",
+        "test_flags.PrintFlagsCommandTest.test_monitor_recognizes_only_the_registered_flags_project"
+      ]
+    },
+    {
+      "id": "m85",
+      "rule": "raw startup repetition identity and order",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_startup_rejects_missing_repetitions_reordering_and_summary_drift"
+      ]
+    },
+    {
+      "id": "m86",
+      "rule": "raw startup and summary values agree",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_startup_rejects_missing_repetitions_reordering_and_summary_drift"
+      ]
+    },
+    {
+      "id": "m87",
+      "rule": "raw first-command and summary values agree",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_first_command_requires_both_raw_rows_and_matching_summary"
+      ]
+    },
+    {
+      "id": "m88",
+      "rule": "no private values in java/perf",
+      "file": "java/perf/ (probe file holding one private_words entry)",
+      "caught": true,
+      "failing_tests": [
+        "test_no_private_values.PrivateValuesTest.test_no_private_values"
+      ]
+    },
+    {
+      "id": "m89",
+      "rule": "compose cleanup claims",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.MeasureTest.test_existing_project_survives_and_partial_creation_is_cleaned_up"
+      ]
+    },
+    {
+      "id": "m90",
+      "rule": "cleanup after partial compose start",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.MeasureTest.test_existing_project_survives_and_partial_creation_is_cleaned_up"
+      ]
+    },
+    {
+      "id": "m91",
+      "rule": "flags collision cleanup target",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_flags.PrintFlagsCommandTest.test_command_registers_the_exact_name_and_removes_it_on_every_exit"
+      ]
+    },
+    {
+      "id": "m92",
+      "rule": "pair count preflight",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.RunPairsTest.test_schedule_drift_starts_no_attempts"
+      ]
+    },
+    {
+      "id": "m93",
+      "rule": "first variant preflight",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.RunPairsTest.test_schedule_drift_starts_no_attempts"
+      ]
+    },
+    {
+      "id": "m94",
+      "rule": "actual pair and order",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PairEndToEndTest.test_run_pairs_reaches_measure_with_lower_case_labels"
+      ]
+    },
+    {
+      "id": "m95",
+      "rule": "both gateway memory limits",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_pairs_prereg.PreregTest.test_java_only_counted_run_takes_the_variant_value"
+      ]
+    },
+    {
+      "id": "m96",
+      "rule": "prereg digest at start",
+      "file": "java/perf/perfkit.py",
+      "caught": true,
+      "failing_tests": [
+        "test_measure.PinAndFlagsCleanupTest.test_prereg_flag_list_is_used_and_a_caller_only_name_is_refused"
+      ]
+    },
+    {
+      "id": "m97",
+      "rule": "flags cpuset in overrides",
+      "file": "java/perf/evidence_check.py",
+      "caught": true,
+      "failing_tests": [
+        "test_evidence_check.EvidenceCheckTest.test_flags_follow_the_two_cpu_override"
+      ]
+    }
+  ]
+}

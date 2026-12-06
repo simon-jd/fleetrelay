@@ -1,0 +1,212 @@
+{
+  "comparison": {
+    "after_data": "the rule is not changed after seeing the data; a threshold too wide to separate the sides is reported as the result",
+    "difference": "java minus go, for each statistic",
+    "rule": "reported as a difference when |difference| > threshold(T, p) (strict); otherwise within noise"
+  },
+  "cpuset_plan": "lab",
+  "cpusets": {
+    "control-api": "0-1",
+    "device-1": "16",
+    "device-2": "17",
+    "device-3": "18",
+    "device-4": "19",
+    "dispatcher": "2-3",
+    "gateway-a": "4-5",
+    "gateway-b": "6-7",
+    "migrate": "8-11",
+    "postgres": "8-11",
+    "redis": "12-13"
+  },
+  "created_utc": "2026-12-05T19:50:14.128177Z",
+  "descriptive_only": {
+    "cpu_seconds": "per side and service: median and range of the per-run CPU seconds over each run's counted window",
+    "failures_and_timeouts": "per side and per run: commands, failures, timeouts (counted rows)",
+    "host_load": "per counted run: all-CPU busy fraction between the host-sampler samples bracketing the counted window, the largest 1-minute load average in that bracket, and the load averages of host-state before and after",
+    "peak_rss_kib": "per side and service: maximum of the per-run peak RSS over the counted window",
+    "pg_connections": "F10, per side and client service: steady = median of the per-run mean connection count (window samples plus the two bracketing samples), peak = maximum of the per-run peak"
+  },
+  "design": {
+    "calibration": {
+      "command": "java/perf/closedloop/run --aa --aa-image-set <side> --pairs 3 --first A --prereg <prereg.json> --images <images.json> --label p4-4-cal-<side>",
+      "go": {
+        "first": "A",
+        "image_set": "go",
+        "kind": "aa",
+        "label": "p4-4-cal-go",
+        "pairs": 3
+      },
+      "java": {
+        "first": "A",
+        "image_set": "java",
+        "kind": "aa",
+        "label": "p4-4-cal-java",
+        "pairs": 3
+      },
+      "order": [
+        "go",
+        "java"
+      ],
+      "published_under": "calibration/"
+    },
+    "counted": {
+      "command": "java/perf/closedloop/run --pairs 5 --first go --prereg <prereg.json> --images <images.json> --label p4-4-gj",
+      "first": "go",
+      "kind": "go-vs-java",
+      "label": "p4-4-gj",
+      "pairs": 5
+    },
+    "device_side": "go",
+    "pair_order": "pair k runs first then the other side when k is even, the reverse when k is odd",
+    "repeat": {
+      "applies_to": "the two calibration groups and the counted group alike",
+      "command": "--pairs 1 --first <first side of pair k>",
+      "failed_interference": "a run whose perf attempt matches java/scripts/lab_signatures.py: the pair is repeated",
+      "failed_other": "any other failed run: stop and escalate (service or instrument defect)",
+      "first_try": "r = 1 is the group's own attempt (all pairs) for the pairs it ran, and <group label>-k<k>-t1 for pairs a stopped attempt did not reach",
+      "fixed_before": "this repeat procedure is part of prereg.json, written before the first calibration run",
+      "label": "<group label>-k<k>-t<r>",
+      "max_repeats_per_pair": 3,
+      "used_try": "the first valid try of the pair; a try after a valid try is a check failure",
+      "void": "a quiet-window hit, a sample gap longer than three intervals, or no sample inside the span from the first run's perf start to the second run's perf end (quiet.voided_groups)"
+    },
+    "runner": "java/perf/closedloop/run (P4-2), one fresh stack per run through perfkit, lab plan, no override"
+  },
+  "experiment_parameters": [],
+  "fingerprint": "444ddfb244356e5bae7e6413f4ad760b7c072c19ae1aae58bfea772f21e360a7",
+  "git_sha": "a41e03e4f30ed9004d98062c5790afa9df09ee16",
+  "git_status_clean": true,
+  "git_status_note": "git status --porcelain outside docs/ when prereg.json was written (docs/ holds the evidence directory being written and is outside the fingerprint)",
+  "image_ids": {
+    "fleetrelay-perf-control-api:go-a41e03e4f30e": "sha256:a39eabc4bc89afb79435ad5656819c058cb5800c4672df77d2b6adc9e9e6b6af",
+    "fleetrelay-perf-control-api:java-a41e03e4f30e": "sha256:7746782a1079f51f22defd9c2ecc92d10c6314bb907531762f00dad83e653346",
+    "fleetrelay-perf-device-sim:go-a41e03e4f30e": "sha256:c3024c36c6ad2517ed25d46d51e309efa3cdddb4c929ecaf9ad803e6049a1b76",
+    "fleetrelay-perf-device-sim:java-a41e03e4f30e": "sha256:cf9e88f7e85793564dc71d21260d2a84485454a1831936e35e17a582af69d298",
+    "fleetrelay-perf-dispatcher:go-a41e03e4f30e": "sha256:d711c580173d272aac569d9a06488fba66167b9cbd14b939efe7fe13b25c101d",
+    "fleetrelay-perf-dispatcher:java-a41e03e4f30e": "sha256:a10bee93aa8e4d2128b1c1d14e8c848a39f60bf91a5f24dfa1afd62bab483840",
+    "fleetrelay-perf-stream-gateway:go-a41e03e4f30e": "sha256:8e67be3bea671d91af30acd6eb07349f607b1a49dfc05f543023d5cf8c820ae5",
+    "fleetrelay-perf-stream-gateway:java-a41e03e4f30e": "sha256:83c2cfb7f1d19ea19a624db2d07fd97308d55d92a426e029a0faeb493b95743e"
+  },
+  "images_built_from": {
+    "kind": "commit",
+    "value": "a41e03e4f30ed9004d98062c5790afa9df09ee16"
+  },
+  "images_sha256": "45fc9979d151703ab1971d2ea1b74a08f102b9c8f786ec89d7cdf8d2c3d29571",
+  "limits": {
+    "control-api": {
+      "cpuset": "0-1",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-1": {
+      "cpuset": "16",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-2": {
+      "cpuset": "17",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-3": {
+      "cpuset": "18",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-4": {
+      "cpuset": "19",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "dispatcher": {
+      "cpuset": "2-3",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-a": {
+      "cpuset": "4-5",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-b": {
+      "cpuset": "6-7",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "migrate": {
+      "cpuset": "8-11",
+      "memory": 0,
+      "nano_cpus": 0,
+      "pids_limit": 0
+    },
+    "postgres": {
+      "cpuset": "8-11",
+      "memory": 536870912,
+      "nano_cpus": 2000000000,
+      "pids_limit": 0
+    },
+    "redis": {
+      "cpuset": "12-13",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 0
+    }
+  },
+  "overrides": {},
+  "package": "P4-4",
+  "parameters": {
+    "command_timeout_seconds": 60,
+    "command_type": "PAUSE_TASK",
+    "counted_commands_per_device": 25,
+    "delivery_policy": "REQUIRE_ONLINE",
+    "devices": [
+      "lab-device-1",
+      "lab-device-2",
+      "lab-device-3",
+      "lab-device-4"
+    ],
+    "expires_in_seconds": 120,
+    "payload": {
+      "fixture": "docker-lab"
+    },
+    "poll_interval_seconds": 0.02,
+    "warmup_commands_per_device": 4,
+    "warmup_seconds": 120
+  },
+  "percentile_method": "nearest rank, sorted(values)[max(0, ceil(n * p) - 1)], over the commands that reached SUCCEEDED; failures are counted, not ranked",
+  "percentiles": [
+    "p50",
+    "p95",
+    "p99"
+  ],
+  "schema": "p4-4-prereg-1",
+  "statistics": {
+    "median_of_per_run": "per side, for each timing and percentile, the median of the five per-run percentiles of the used tries (statistics.median)",
+    "pooled": "per side, for each timing and percentile, nearest rank over every ranked command of the five used runs"
+  },
+  "threshold": {
+    "median_of_per_run": {
+      "definition": "for each timing T and percentile p: the largest absolute per-pair difference |pT(run of the pair's first side) - pT(run of the other side)| over the used tries of the six calibration pairs (three Go/Go, three Java/Java), pT being the per-run nearest-rank percentile",
+      "formula": "max_abs_per_pair_aa_difference"
+    },
+    "pooled": {
+      "definition": "for each timing T and percentile p: the larger of (i) the median_of_per_run threshold of (T, p) and (ii) for each calibration side (Go/Go, Java/Java) the absolute difference between pT over the ranked commands of the side's three A runs pooled and pT over its three B runs pooled (nearest rank, the used tries), the larger of the two sides",
+      "formula": "max(max_abs_per_pair_aa_difference, max_side_abs_pooled_a_minus_pooled_b)"
+    },
+    "source": "this window's calibration only; P4-2's self-test A/A noise is cited as instrument noise and not used"
+  },
+  "timings": [
+    "client_submit_to_succeeded_s",
+    "created_to_routed_us",
+    "routed_to_succeeded_us",
+    "created_to_succeeded_us"
+  ]
+}
