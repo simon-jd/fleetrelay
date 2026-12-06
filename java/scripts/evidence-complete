@@ -5,10 +5,10 @@
 Usage: java/scripts/evidence-complete PREFIX EVIDENCE_DIR [--ledger PATH]
 
 Attempts are listed from two places: the ledger lines whose label starts with PREFIX, and the attempt directories under
-build/lab-run/, build/lab-failover/, build/console-e2e/, build/runtime-matrix/ and build/service-image-check/ of this
-worktree whose label starts with PREFIX. A published attempt is a directory below EVIDENCE_DIR (counted, or under
-superseded/) that holds run.json or result.json, ledger.jsonl, or both; it is matched to an attempt by runner, label
-and recorded start time.
+build/lab-run/, build/lab-failover/, build/console-e2e/, build/runtime-matrix/, build/service-image-check/ and
+build/perf/ of this worktree whose label starts with PREFIX. A published attempt is a directory below EVIDENCE_DIR
+(counted, or under superseded/) that holds run.json or result.json, ledger.jsonl, or both; it is matched to an attempt
+by runner, label and recorded start time.
 
 Exit 1 when
   - an attempt has no published copy;
@@ -23,8 +23,8 @@ Exit 1 when
   - a published attempt has no run.json or result.json;
   - an attempt made in this worktree (an attempt directory under the build/ directories above, or a ledger attempt whose
     worktree root is this worktree) records the current fingerprint but its label does not start with PREFIX.
-Exit 2 when the ledger is missing or unreadable, or, for a PREFIX starting with p3-, when --ledger or FRJ_LAB_LEDGER is
-given (such prefixes read only the default ledger). Prints what it matched and the current fingerprint.
+Exit 2 when the ledger is missing or unreadable, or, for a PREFIX starting with p3- or p4-, when --ledger or
+FRJ_LAB_LEDGER is given (such prefixes read only the default ledger). Prints what it matched and the current fingerprint.
 """
 import argparse
 import json
@@ -34,7 +34,7 @@ import sys
 import harness
 import labkit
 
-BUILD_DIRS = ("lab-run", "lab-failover", "console-e2e", "runtime-matrix", "service-image-check")
+BUILD_DIRS = ("lab-run", "lab-failover", "console-e2e", "runtime-matrix", "service-image-check", "perf")
 # publish rewrites the repository root to <repo> and other home directories to ~ in these fields.
 LEDGER_PATH_FIELDS = {"out", "worktree"}
 

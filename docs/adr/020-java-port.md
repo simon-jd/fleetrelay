@@ -26,7 +26,8 @@ images have to run under those same limits.
    `stream-gateway`, `device-sim`, `loadgen`, `wsprobe`, `benchmarks` (JMH 1.37), `jcstress-tests` (jcstress
    0.16), `fleetrelay-config` (Go environment parsing, no Spring) and `fleetrelay-test-support`.
    `java/spike` is only built with `-Pspike`. One image recipe covers every service:
-   `deploy/docker/java-service.Dockerfile` (`--build-arg SERVICE=<module>`).
+   `deploy/docker/java-service.Dockerfile` (`--build-arg SERVICE=<service>`, one of the five modules with a final
+   stage: control-api, dispatcher, stream-gateway, device-sim, spike; P3-19).
    `python3 scripts/build-docker-lab.py --image-set java` builds `fleetrelay-java-<service>:candidate`
    from that recipe for every lab service. The default `--image-set` stays `go`.
 2. **Persistence: Spring `JdbcClient` with hand-written SQL on HikariCP, not JPA.** The store relies on
@@ -110,9 +111,12 @@ images have to run under those same limits.
 ## Phase 2 decisions (2026-11-28)
 
 Decisions made while porting the four services in packages P2-1 to P2-11. The record for each is its package
-document, `docs/java-port/phase2/P2-<n>.md`; line numbers below refer to those files. The phase-2 verify run is in
-`docs/evidence/2026-11-28-phase2-verify/`. Contracts are unchanged. Java-vs-Go differences are listed in each
-package's Deviations table, not here.
+document, `docs/java-port/phase2/P2-<n>.md`; line numbers below refer to those files. P2-10, the integration
+package, has no package document; its record is the phase-2 verify run in `docs/evidence/2026-11-28-phase2-verify/`.
+Some archived phase-2 files (raw evidence and pinned or checked files such as `P2-15.md`) still name commits by the
+ids they had before the branch's first publication; [commit-ids.md](../java-port/commit-ids.md) maps each of those
+ids to its published id. Contracts are unchanged. Java-vs-Go differences are listed in each package's Deviations
+table, not here.
 
 ### a. gRPC integration
 
@@ -127,7 +131,7 @@ deadline is set. The only deadlines derived from the stream `Ctx` are the ACK an
 `ConnectService.send` is the one gate for ServerHello, ServerHeartbeat and commands. It parks 50 ms at a time
 until `isReady`, reads the cancel flag again after `beforeOnNext`, `afterOnNext` and `afterDispatched`, never treats
 the return of `onNext` as delivery, and holds `synchronized` only around `isReady` and `onNext`. The queue in front
-of it is the `DeviceConnection` command buffer (default 16, P2-5.md:49). The cancel flag is set first by an
+of it is the `DeviceConnection` command buffer (default 16, P2-5.md:51). The cancel flag is set first by an
 `io.grpc.Context` listener (run with `Runnable::run`), which also cancels the stream `Ctx` and unparks the sender.
 `setOnCancelHandler` is only a late second setter, because grpc-java 1.86.0 runs it on the serializing call
 executor behind a blocking `onMessage`.
@@ -137,9 +141,9 @@ over grpc-netty, one channel per reconnect attempt, `shutdownNow()` when the att
 keep-alive. `RelayStream` gives the bidi call Go's blocking Send/Recv shape: sends and
 `cancel("context canceled", null)` share one lock, and a send after the server ended the call fails as Go's
 `SendMsg` does. It calls `onNext` without waiting for `isReady`; P2-8.md does not discuss client flow control. In
-the image Netty loads epoll from `/app/native` (decision 7). P2-8.md:16 records the executable epoll mapping for
-device-sim. stream-gateway's pom declares no epoll classifier, but its jar carries
-`netty-transport-native-epoll` linux-x86_64 transitively, and its `service-image-check` pass (P2-6.md:17) requires an
+the image Netty loads epoll from `/app/native` (decision 7). P2-8.md:18 records the executable epoll mapping for
+device-sim. stream-gateway's pom declares no epoll classifier (changed in phase 3, see below), but its jar carries
+`netty-transport-native-epoll` linux-x86_64 transitively, and its `service-image-check` pass (P2-6.md:19) requires an
 executable epoll mapping (`check_epoll` in `java/scripts/image-check`).
 
 Why: decision 4's starter is kept, and Go's `grpc.NewServer()` exposes only `fleetrelay.v1.DeviceRelayService`, so
@@ -158,7 +162,7 @@ Code: `java/pom.xml` (`grpc-bom` 1.86.0 before `spring-grpc-dependencies` 1.0.3,
 `cancelAfterOnNextSkipsDispatched`, `cancelAfterDispatchedSkipsAck`), `ConnectStateMachineIT`,
 `SimulatorProtocolIT`.
 
-Record: P2-6.md:44-50, :58, :95-98, :106, :111, :123, :125; P2-8.md:16, :35, :48, :69-74.
+Record: P2-6.md:46-52, :60, :97-100, :108, :113, :125, :127; P2-8.md:18, :37, :50, :71-76.
 
 ### b. Lettuce topology
 
@@ -185,17 +189,18 @@ Decision 3's three-connection split is the stream-gateway topology. Each service
   class, not by Lettuce. A `REDIS_ADDR` starting with `/` is a unix socket.
 
 Why: the gateway is the only service with a blocking stream read and a transaction, which is the case decision 3
-measured (F23); `GatewayLivenessIT` asserts the production split at or above 1500 ms (P2-6.md:122). The dispatcher's
+measured (F23); `GatewayLivenessIT` asserts the production split at or above 1500 ms (P2-6.md:124). The dispatcher's
 single connection is accepted deviation A4 of the P2-4 amendments (not the go-redis pool); auto-reconnect off plus close-before-dial keep the
 `CLIENT LIST` count at most 1 (F07, `RedisReconnectIT`). Follow-up FU-3 (the `/` unix-socket rule in stream-gateway
-and dispatcher, P2-3.md:187) is open: neither `GatewayRedis` nor `LettuceRedisOps` has it.
+and dispatcher, P2-3.md:189) is open: neither `GatewayRedis` nor `LettuceRedisOps` has it (changed in phase 3, see
+below).
 
 Code: `java/stream-gateway/src/main/java/dev/fleetrelay/gateway/redis/GatewayRedis.java`,
 `java/stream-gateway/src/main/java/dev/fleetrelay/gateway/delivery/DeliveryLoop.java`,
 `java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/LettuceRedisOps.java`,
 `java/control-api/src/main/java/dev/fleetrelay/controlapi/RedisPresence.java`.
 
-Record: P2-6.md:44, :87, :90, :110, :122; P2-4.md:45, :55, :65; P2-3.md:131, :161-163, :187.
+Record: P2-6.md:46, :89, :92, :112, :124; P2-4.md:47, :57, :67; P2-3.md:133, :163-165, :189.
 
 ### c. Ctx, cancellation and interrupts
 
@@ -220,12 +225,13 @@ default. Where it is used differs per service:
 - stream-gateway: every control-api HTTP call (`ControlClient`, including the delivery loop's command read) runs
   under `ctx.call`; the `/dispatched` and ACK POSTs use `streamCtx.withTimeout(3 s)`. Redis commands (`GatewayRedis`) run on the calling thread through Lettuce's
   synchronous API with no `Ctx`; nothing cancels them, and they are bounded by the Lettuce command timeouts (3 s
-  shared, 5 s consumer) and fail at once while disconnected (`REJECT_COMMANDS`).
+  shared, 5 s consumer) and fail at once while disconnected (`REJECT_COMMANDS`). (The `/readyz` `PING` changed in
+  phase 3, see below.)
 - control-api: no `Ctx` in main code. The bounds below interrupt the request thread or the readiness worker
   directly.
 
 A platform thread blocked in a lock wait does not see an interrupt; the store's javadoc calls that path
-unsupported.
+unsupported (changed in phase 3, see below).
 
 Bounds stay in service code: dispatcher 15 s batch child of the group context per outbox or retry arm, 2 s per
 item, 1 s defer, 2 s leadership check every 1 s, 1 s metrics stats; gateway 3 s ACK and `/dispatched`; HTTP
@@ -233,8 +239,9 @@ shutdown 3 s (dispatcher) and 5 s (gateway). control-api has no request context:
 store call (D-3). `/readyz` waits at most 5 s (`READY_BOUND`) for one virtual worker and interrupts only that
 worker. Store-backed routes run under `STORE_BOUND` = 35 s, which interrupts only the request thread, again every
 second until disarmed, and is disarmed with the flag cleared before any byte is written; pgjdbc `loginTimeout=10`
-with `PgConnectExecutor` bounds each login. The WebSocket writer is never interrupted and clears the interrupt flag
-before every send and close, because an interrupt that reaches Tomcat's blocking semaphore becomes a 1001 close.
+with `PgConnectExecutor` bounds each login (moved into `fleetrelay-store`, with store-level bounds, in phase 3, see
+below). The WebSocket writer is never interrupted and clears the interrupt flag before every send and close, because
+an interrupt that reaches Tomcat's blocking semaphore becomes a 1001 close.
 
 Shutdown order: `GoSignal.notifyContext(Ctx.background())` is installed first and its handler only cancels.
 dispatcher runs the HTTP shutdown, then `WorkerGroup.shutdown` (cancel, interrupt, join with no timeout, release:
@@ -243,9 +250,10 @@ Redis close, then leadership close), then closes the store. stream-gateway calls
 `handle.stop()`, `System.exit(0)`. device-sim returns from the reconnect loop, closes the journal state, stops the
 handle and exits through `System.exit(run(...))`. control-api installs no handler, so SIGTERM ends the JVM with 143.
 
-Why: JDBC and Lettuce take no Go context, so a cancel is an interrupt of the thread doing the call (P2-2.md:13).
+Why: JDBC and Lettuce take no Go context, so a cancel is an interrupt of the thread doing the call (P2-2.md:15).
 Tomcat does not cancel a request when the client goes away, so control-api's 5 s and 35 s bounds stand in for Go's
-request context (AM3, AM16) until FU-4 adds a socket bound or keepalive to the store's pool.
+request context (AM3, AM16) until FU-4 adds a socket bound or keepalive to the store's pool (FU-4 landed in phase 3,
+see below).
 
 Code: `java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/Ctx.java`, `WorkerGroup.java`, `GoSignal.java`,
 `GoClock.java` (same directory),
@@ -253,7 +261,8 @@ Code: `java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/Ctx.java`, `
 `java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/DispatcherLoop.java`,
 `java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/Outbox.java`,
 `java/control-api/src/main/java/dev/fleetrelay/controlapi/ControlRouter.java`,
-`java/control-api/src/main/java/dev/fleetrelay/controlapi/PgConnectExecutor.java`,
+`java/control-api/src/main/java/dev/fleetrelay/controlapi/PgConnectExecutor.java` (since phase 3
+`java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PgConnectExecutor.java`),
 `java/stream-gateway/src/main/java/dev/fleetrelay/gateway/GatewayApplication.java`,
 `java/stream-gateway/src/main/java/dev/fleetrelay/gateway/GatewayShutdown.java`,
 `java/stream-gateway/src/main/java/dev/fleetrelay/gateway/ws/SessionWriter.java`,
@@ -261,8 +270,8 @@ Code: `java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/Ctx.java`, `
 `CtxCancelRaceStress`, `WorkerGroupShutdownRaceStress`, `StoreBoundTest`, `ReadyTimeoutTest`,
 `TomcatCloseProbeIT.g7_interruptBeforeABlockingSendGives1001`.
 
-Record: P2-2.md:11-17, :30-45, :61-63; P2-3.md:97, :123, :162-163; P2-4.md:39-43, :64; P2-6.md:42, :99;
-P2-7.md:83-85; P2-8.md:35, :48.
+Record: P2-2.md:13-19, :32-47, :63-65; P2-3.md:99, :125, :164-165; P2-4.md:41-45, :66; P2-6.md:44, :101;
+P2-7.md:85-87; P2-8.md:37, :50.
 
 ### d. Journal owner lock (device-sim)
 
@@ -289,54 +298,159 @@ Code: `java/device-sim/src/main/java/dev/fleetrelay/devicesim/PosixIo.java`, `De
 `runningJavaSimulatorHoldsTheLockUntilItDies`), `JournalTest.rejectsCorruptionWrongDeviceAndConcurrentOwner`,
 `PosixIoTest`.
 
-Record: P2-8.md:16, :35, :37, :41, :75-76, :175.
+Record: P2-8.md:18, :37, :39, :43, :77-78, :177.
 
 ### Other
 
 - **Modules.** Phase 2 added `fleetrelay-runtime` (P2-2: `Ctx`, `WorkerGroup`, `GoSignal`, `GoTicker`, `GoSelect`,
-  `GoMux`, `GoMuxFilter`; production code needs only the JDK and the servlet API), `fleetrelay-relay` (P2-5: port of
-  `internal/relay`, compile dependency on `fleetrelay-contract` only) and `fleetrelay-it` (P2-10: Failsafe class
-  `dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT`, method `realServicesDeliverCommandToSimulator`,
-  parameterized `[java]` with the four Java boot jars and `[go]` with the four Go binaries from
-  `java/scripts/go-bin`; it ports `TestRealServicesDeliverCommandToSimulator`). Decision 1's list does not name
-  them; `java/pom.xml` does. Each service has one `spring-boot:repackage` execution and `finalName` is the artifact
-  id, so the jar is `java/<svc>/target/<svc>.jar` (P2-1.md:49). P2-10 changes no service code and records no
-  deviation.
+  `GoMux`, `GoMuxFilter`; production code needs only the JDK and the servlet API (changed in phase 3, see below)),
+  `fleetrelay-relay` (P2-5: port of `internal/relay`, compile dependency on `fleetrelay-contract` only) and
+  `fleetrelay-it` (P2-10: Failsafe class `dev.fleetrelay.it.RealServicesDeliverCommandToSimulatorIT`, method
+  `realServicesDeliverCommandToSimulator`, parameterized `[java]` with the four Java boot jars and `[go]` with the
+  four Go services built with `go build -race`, as `scripts/test-integration.sh` builds them; it ports
+  `TestRealServicesDeliverCommandToSimulator`). Decision 1's list does not name them; `java/pom.xml` does. Each
+  service has one `spring-boot:repackage` execution and `finalName` is the artifact id, so the jar is
+  `java/<svc>/target/<svc>.jar` (P2-1.md:51). P2-10 changes no service code; its one recorded deviation is
+  `it-no-jvm-race-detector` (the JVM has no race detector, `docs/java-port/contract-inventory.md` §16).
 - **HTTP.** Tomcat 11.0.27 stays the container for every Java HTTP service (AM5, owner decision, Option A). Requests
-  Tomcat rejects before any filter are recorded deviations (P2-2.md:81, 130 rows; P2-3 D-9 to D-28). `GoMuxFilter`
-  is registered first (`Ordered.HIGHEST_PRECEDENCE`) and answers unknown paths and wrong methods with Go's mux
-  replies, so Spring error JSON never does. control-api wraps it in `ControlFilter` and sets the AM7/AM11 connector
-  values (`ContainerDefaultsTest`); its header limit is 64 KiB, not Go's 1 MiB + 4 KiB, because Tomcat allocates
-  the limit per processor while a request head is incomplete, and sibling services must not copy a large limit. The
-  dispatcher starts `TomcatServletWebServerFactory` directly, without a Spring context, and sets a
-  virtual-thread-per-task executor on the connector, so decision 5's property has no effect there. stream-gateway
-  turns the `Keep-Alive` response header off connector-wide. Deployment rule: Java services are addressed by
-  RFC 1123 host names, because Tomcat rejects `Host: control_api:8080` (D-24). Record: P2-2.md:19, :77-103, :150;
-  P2-3.md:61, :95-96, :118, :151-155, :180; P2-4.md:47; P2-7.md:93.
+  Tomcat handles before any filter differently from Go (it rejects them, rewrites them or serves them) are recorded
+  deviations (P2-2.md:83, 130 rows; P2-3 D-9 to D-19 and D-24 to D-28). `GoMuxFilter` is registered first
+  (`Ordered.HIGHEST_PRECEDENCE`; changed in phase 3 for dispatcher and stream-gateway, see below) and answers unknown
+  paths and wrong methods with Go's mux replies, so Spring error JSON never does. control-api wraps it in
+  `ControlFilter` and sets the AM7/AM11 connector values (`ContainerDefaultsTest`); its header limit is 64 KiB, not Go's
+  1 MiB + 4 KiB, because Tomcat allocates the limit per processor while a request head is incomplete, and sibling
+  services must not copy a large limit. The dispatcher starts `TomcatServletWebServerFactory` directly, without a Spring
+  context, and sets a virtual-thread-per-task executor on the connector, so decision 5's property has no effect there.
+  stream-gateway turns the `Keep-Alive` response header off connector-wide. Deployment rule: Java services are addressed
+  by RFC 1123 host names, because Tomcat rejects `Host: control_api:8080` (D-24). Record: P2-2.md:21, :79-105, :152;
+  P2-3.md:63, :97-98, :120, :153-157, :182; P2-4.md:49; P2-7.md:95.
 - **JSON readers.** Since P2-11 every `GoJson` reader (`mapper()`, `restReader()`, `strictReader()`) passes its
   input through `GoInput` inside the parser factory before Jackson runs: Go's scanner checks the first value and
   gives Go's error texts, each ill-formed UTF-8 byte becomes U+FFFD, unpaired surrogate escapes become U+FFFD, and
   `CHARSET_DETECTION` is off. `RawJson` refuses a raw value that spans a replaced byte (B7). On top of that,
-  control-api's `GoDecode` rejects non-UTF-8 values (D-20) and matches names with `Locale.ROOT`, device-sim's
-  journal load has its own byte gate and `strictReader().with(Locale.ROOT)`, the gateway's WebSocket inbound path
-  uses codecs without Jackson (`GoScanner`, `EnvelopeDecoder`, `GoBody`), and wsprobe uses neither Jackson nor
-  `GoJson`. Code: `java/fleetrelay-core/src/main/java/dev/fleetrelay/core/json/GoJson.java`, `GoInput.java`,
-  `RawJson.java`. Record: P2-11.md:27-37, :100; P2-3.md:67; P2-7.md:57; P2-8.md:42.
+  control-api's `GoDecode` rejects non-UTF-8 values (D-20) and matches names with `Locale.ROOT` (changed in phase 3,
+  see below), device-sim's journal load has its own byte gate and `strictReader().with(Locale.ROOT)`, the gateway's
+  WebSocket inbound path uses codecs without Jackson (`GoScanner`, `EnvelopeDecoder`, `GoBody`), and wsprobe uses
+  neither Jackson nor `GoJson`. Code: `java/fleetrelay-core/src/main/java/dev/fleetrelay/core/json/GoJson.java`,
+  `GoInput.java`, `RawJson.java`. Record: P2-11.md:29-39, :102; P2-3.md:69; P2-7.md:59; P2-8.md:44.
 - **Signals and exit codes.** dispatcher, stream-gateway and device-sim install `GoSignal.notifyContext`
   (`sun.misc.Signal`) and exit 0 on SIGTERM and SIGINT. Only one handle may be active per process, and an inherited
   `SIG_IGN` leaves the handler unset, so Java services must not be started with INT or TERM ignored. control-api,
   stream-gateway and device-sim call `setRegisterShutdownHook(false)`; the dispatcher never runs a Spring context.
   control-api installs no handler (SIGTERM 143) and ends a startup failure with `Runtime.halt(1)`. Exit 2 is kept
   where Go exits 2 or panics: dispatcher without `DATABASE_URL` or after a worker `Throwable`, and stream-gateway
-  when the gRPC port cannot be bound. P2-2's generic table (P2-2.md:23-28) maps a Go panic to 1; the service
+  when the gRPC port cannot be bound. P2-2's generic table (P2-2.md:25-30) maps a Go panic to 1; the service
   packages follow Go's 2. An occupied gateway `HTTP_ADDR` exits 1 (A5.5). device-sim exits 86 after a persist
-  under `SIM_EXIT_AFTER_PERSIST` and resets SIGHUP to `SIG_DFL`. Record: P2-2.md:23-55; P2-3.md:100, :162;
-  P2-4.md:41, :56; P2-6.md:42, :91-92; P2-8.md:35, :48.
+  under `SIM_EXIT_AFTER_PERSIST` and resets SIGHUP to `SIG_DFL`. Record: P2-2.md:25-57; P2-3.md:102, :164;
+  P2-4.md:43, :58; P2-6.md:44, :93-94; P2-8.md:37, :50.
 - **Logging.** Not unified. control-api and device-sim each have a package-local `Slog` that writes Go
   `slog.NewJSONHandler` lines on stdout; library logging goes to stderr at WARN (control-api `logback.xml`) or is
   off (device-sim `logback.xml`). dispatcher's `logback.xml` writes `time`/`level`/`msg` lines to stdout without
-  attributes, and stream-gateway has no `logback.xml`; P2-4.md and P2-6.md record no logging decision. Record:
-  P2-3.md:69, :153; P2-8.md:35.
+  attributes, and stream-gateway has no `logback.xml` (both changed in phase 3, see below); P2-4.md and P2-6.md record
+  no logging decision. Record: P2-3.md:71, :155; P2-8.md:37.
+
+## Phase 3 decisions (2026-12-03)
+
+Phase 3 drove the Go and Java services with the same external tests and closed the phase-2 follow-ups FU-1 to FU-4. Each
+decision below has its own package document in `docs/java-port/phase3/`, with the measurements and tests behind it; the
+[verification report](../java-port/phase3/verification-report.md) collects the results, and inventory §16 lists the
+deviations that remain. Statements in the phase-2 section marked "changed in phase 3" are superseded by this section.
+
+### a. Store-level half-open and login bounds (P3-3)
+
+JDBC has no context deadline, so the store bounds every call itself, for control-api and the dispatcher, reads and
+writes, plain and TLS: `PgBounds.DEFAULT` is a 35 s call bound (a watchdog closes the call's plain TCP socket, the one
+under TLS, then aborts the connection, and Hikari evicts it), a 35 s read floor, a login bound of min(10 s,
+`connect_timeout`) applied through `PgLogin` to pooled and leadership connections alike, and a 2 s leader read bound.
+The store's own socket factory records the transport socket of every pooled connection; a user-selected factory is
+wrapped. The half-open path is half-open, not a lock wait: a platform thread blocked in a socket read or write does not
+see an interrupt, so the store's bounds end it (`OperationCancelledException` javadoc). `PgConnectExecutor` moved from
+control-api into `fleetrelay-store`, and AM17's local login executor is retired. control-api keeps its per-request
+`STORE_BOUND` (D-30, AM16) as the outer bound, so a hung store-backed request still gets its 500 at 35 s from the start
+of the handler; removing it and measuring the cost is a phase-4 follow-up. The aborted backend gets no cancel request.
+Record: [P3-3](../java-port/phase3/P3-3.md); evidence
+[`docs/evidence/2026-12-02-phase3-pg-half-open/`](../evidence/2026-12-02-phase3-pg-half-open/README.md).
+
+### b. pgx DSN resolution (P3-2)
+
+`PgUrl` resolves `DATABASE_URL` the way pgx v5's `ParseConfig` and pgxpool do: the URL and keyword/value forms, the
+`PG*` variables, pgconn's defaults (port, user, the default host candidates; an empty `sslmode` is treated as `prefer`),
+`pool_*` keys mapped to Hikari, the three pgx keys, runtime parameters, and TLS settings. A setting the JDBC driver
+cannot express makes startup fail closed with a message that names the setting (P3-2-D1 to P3-2-D24 in inventory §16).
+Apart from P3-2-D21 (a `jdbc:postgresql:` URL, which Java passes to the driver and pgx rejects) and the TLS library's
+host-name check (`verify-full-common-name`: in `verify-full` the driver accepts a host name found only in the
+certificate's common name, which Go refuses; open, see the phase-3 verification report), no connection string makes Java
+connect where pgx would not. A golden generated from pgx (`pgurl.txt`, 212 rows) is compared row by row. D-22 (FU-1) is
+closed. Record: [P3-2](../java-port/phase3/P3-2.md).
+
+### c. Unix-socket Redis (P3-5)
+
+A `REDIS_ADDR` that starts with `/` is a unix socket path in all three services, as go-redis selects it:
+`GatewayRedis.uri` and `LettuceRedisOps.uri` build a Lettuce socket URI with the TCP timeouts, and the stream-gateway
+pom now declares `netty-transport-native-epoll` for the `linux-x86_64` and `linux-aarch_64` classifiers the socket
+needs. FU-3 is closed. Record: [P3-5](../java-port/phase3/P3-5.md).
+
+### d. REST decoding rules (P3-4)
+
+control-api's request bodies are decoded by fleetrelay-core's `GoJson.restReader()` with `encoding/json`'s rules:
+`GoNames` matches a member name exactly first and then under Go's `foldName` (ASCII, U+017F as `S`, U+212A as `K`; no
+`Locale`), in all three readers and for records; a repeated key decodes into the existing value for struct and
+`[]string` members (`GoStringSlice` keeps Go's backing-array reuse) and the last scalar wins; ill-formed UTF-8 becomes
+one U+FFFD per byte in strings and an unknown name in keys; numbers may be as long as the 1 MiB body
+(`GoJson.MAX_NUMBER_LENGTH`, on every reader of the command payload; the journal keeps 10 000 digits). control-api's
+`FoldHandler`, its `Locale.ROOT` reader and the strict UTF-8 rejection of D-20 are deleted. A `payload` that holds
+ill-formed UTF-8 stays a recorded, fail-closed difference (`rest-raw-invalid-utf8`): `RawJson` holds the payload as a
+`String`. D-20 and D-21 (FU-2) are closed. Record: [P3-4](../java-port/phase3/P3-4.md). The gateway's command-status
+lookup reads the whole reply through the console decoder ([P3-13](../java-port/phase3/P3-13.md)), and the delivery
+payload becomes a protobuf `Struct` through `GoPayloadStruct`, with `strconv`'s number rules and an explicit stack
+([P3-5](../java-port/phase3/P3-5.md)).
+
+### e. HTTP server settings shared by the dispatcher and the stream-gateway (P3-10)
+
+`fleetrelay-runtime` holds what control-api already did on its connector, for the other two Tomcat-based services:
+`GoTomcatDefaults.customize(Connector)` (no `Keep-Alive` field, no request cap, no connection or keep-alive timeout, no
+connection cap, no header-count cap, a 64 KiB head limit (AM11), the relaxed target characters, encoded `/` and `\`
+passthrough, `continueResponseTiming` `onRead`, a 4092-byte chunk-extension limit), `GoTomcatDefaults.quietErrorPage`,
+and the `GoServerRules` filter (Go's unread-body and `Expect` closes, `Content-Length` for a finished body of at most
+2048 bytes, async replies settled on flush or `complete()`). `tomcat-embed-core` is a provided dependency of the runtime
+for these classes. In the dispatcher and the gateway `GoServerRules` sits ahead of `GoMuxFilter`; control-api is not
+changed. Both services keep their own log lines on stdout and send framework loggers to stderr at WARN (dispatcher
+`logback.xml`, gateway `logback-spring.xml`), as control-api does. The head limit, the 503 close and D-10 remain as
+recorded deviations. Independently of P3-10, AM14 d applies D-24's `_` Host case to every Tomcat-based Java service
+(inventory §16, D-24). Record: [P3-10](../java-port/phase3/P3-10.md); evidence
+[`docs/evidence/2026-12-03-phase3-http-defaults/`](../evidence/2026-12-03-phase3-http-defaults/README.md).
+
+### Other
+
+- **Readiness cancellation.** The gateway's `/readyz` binds its Redis PING wait and its control-api GET to the request
+  through `CloseWatch` (shared with the dispatcher), so an abandoned probe releases its thread; no timeout is added.
+  Record: [P3-5](../java-port/phase3/P3-5.md).
+- **Java images.** The build stage installs `unzip` so that, with an empty Maven cache, the Maven wrapper downloads the
+  `.zip` distribution and its checksum (`distributionSha256Sum`, unchanged) applies; only the device-sim image has a
+  healthcheck, which passes after the simulator's first accepted session, because the frozen lab expects devices
+  registered when `compose up --wait` returns (`device-sim-image-healthcheck`). Record:
+  [P3-19](../java-port/phase3/P3-19.md); evidence
+  [`docs/evidence/2026-12-03-phase3-java-image-readiness/`](../evidence/2026-12-03-phase3-java-image-readiness/README.md).
+- **Phase-3 harness.** `java/scripts/lab-run`, `lab-failover`, `console-e2e` and `evidence-complete` run the frozen
+  Docker lab, the mixed-gateway failover check and the console e2e against any mix of Go and Java images, record each
+  attempt with a code fingerprint in a ledger, and check that every counted attempt is published. Record:
+  [P3-1](../java-port/phase3/P3-1.md), [P3-15](../java-port/phase3/P3-15.md), [P3-17](../java-port/phase3/P3-17.md).
+- **PostgreSQL restart under load.** control-api turns off the JDK's cache of failed name lookups as the first
+  statement of `main` (`GoDns.noNegativeCache()`), so a container name that is briefly unresolvable while PostgreSQL
+  restarts resolves again on the next dial, as Go's resolver does; the dispatcher, the stream-gateway and the device
+  simulator keep the JDK default. The store's pool is `PostgresStore.WakingPool`: a borrow that finds no idle
+  connection while Hikari's connection creator sleeps in its backoff after a failed dial wakes that creator, so once
+  PostgreSQL is back the pool dials at once, as pgx dials for each acquire; no timeout, bound or pool setting changes,
+  and no §16 row changes. Record: [P3-20](../java-port/phase3/P3-20.md); evidence
+  [`docs/evidence/2026-12-03-phase3-pg-restart/`](../evidence/2026-12-03-phase3-pg-restart/README.md).
+- **Verification runs.** P3-6 (lab reliability with Java images and the Go/Java cross matrix), P3-7 (mixed gateways with
+  failover) and P3-8 (console e2e) ran the unchanged Go lab script (`scripts/verify-docker-lab.py`) and e2e topology
+  through the phase-3 harness (`lab-run`, the failover check `lab-failover`, `console-e2e`): P3-6 with Java and mixed Go
+  and Java image sets, P3-7 with one Go and one Java gateway, P3-8 with the Go and then the Java services. They made no
+  design decision: they found no client-observable difference and changed no code. Every counted run carries one code
+  fingerprint, that of the final phase-3 tree. Records: [P3-6](../java-port/phase3/P3-6.md),
+  [P3-7](../java-port/phase3/P3-7.md), [P3-8](../java-port/phase3/P3-8.md); summary: [phase-3 verification
+  report](../java-port/phase3/verification-report.md).
 
 ## Evidence (spike)
 

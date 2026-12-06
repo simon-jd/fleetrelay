@@ -1,0 +1,137 @@
+{
+  "timestamps": [
+    {
+      "name": "commands.created_at",
+      "process": "control-api",
+      "clock": "control-api process clock, taken before the presence check and the transaction",
+      "go": [
+        {
+          "file": "internal/control/service.go",
+          "line": 81,
+          "contains": "now := s.now()"
+        },
+        {
+          "file": "internal/control/service.go",
+          "line": 112,
+          "contains": "CreateCommand(ctx, req, now)"
+        },
+        {
+          "file": "internal/control/postgres/store.go",
+          "line": 225,
+          "contains": "created_at,updated_at"
+        }
+      ],
+      "java": [
+        {
+          "file": "java/fleetrelay-core/src/main/java/dev/fleetrelay/core/ControlService.java",
+          "line": 95,
+          "contains": "Instant now = now();"
+        },
+        {
+          "file": "java/fleetrelay-core/src/main/java/dev/fleetrelay/core/ControlService.java",
+          "line": 123,
+          "contains": "createCommand(req, now)"
+        },
+        {
+          "file": "java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PostgresStore.java",
+          "line": 672,
+          "contains": "created_at,updated_at"
+        },
+        {
+          "file": "java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PostgresStore.java",
+          "line": 675,
+          "contains": ", now);"
+        }
+      ]
+    },
+    {
+      "name": "command_attempts.routed_at",
+      "process": "dispatcher",
+      "clock": "dispatcher process clock, taken in the outbox path and the retry scan before the attempt insert",
+      "which": "first attempt is the smallest attempt number",
+      "go": [
+        {
+          "file": "cmd/dispatcher/main.go",
+          "line": 160,
+          "contains": "now := time.Now()"
+        },
+        {
+          "file": "cmd/dispatcher/main.go",
+          "line": 161,
+          "contains": "now, now.Add(3*time.Second)"
+        },
+        {
+          "file": "cmd/dispatcher/main.go",
+          "line": 193,
+          "contains": "now := time.Now()"
+        },
+        {
+          "file": "cmd/dispatcher/main.go",
+          "line": 194,
+          "contains": "now, now.Add(3*time.Second)"
+        }
+      ],
+      "java": [
+        {
+          "file": "java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/Outbox.java",
+          "line": 139,
+          "contains": "Instant now = Instant.now();"
+        },
+        {
+          "file": "java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/Outbox.java",
+          "line": 140,
+          "contains": "now, now.plus(ATTEMPT_WINDOW)"
+        },
+        {
+          "file": "java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/RetryScan.java",
+          "line": 65,
+          "contains": "Instant now = Instant.now();"
+        },
+        {
+          "file": "java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/RetryScan.java",
+          "line": 67,
+          "contains": "db.createAttempt"
+        },
+        {
+          "file": "java/dispatcher/src/main/java/dev/fleetrelay/dispatcher/RetryScan.java",
+          "line": 68,
+          "contains": "now.plus(Outbox.ATTEMPT_WINDOW)"
+        }
+      ]
+    },
+    {
+      "name": "commands.updated_at",
+      "process": "control-api",
+      "clock": "control-api process clock when it handles the device Acknowledge; the SUCCEEDED time is this value on the terminal row",
+      "go": [
+        {
+          "file": "internal/control/service.go",
+          "line": 129,
+          "contains": "Acknowledge(ctx, ack, s.now())"
+        },
+        {
+          "file": "internal/control/postgres/store.go",
+          "line": 397,
+          "contains": "updated_at=$4"
+        }
+      ],
+      "java": [
+        {
+          "file": "java/fleetrelay-core/src/main/java/dev/fleetrelay/core/ControlService.java",
+          "line": 143,
+          "contains": "acknowledge(ack, now())"
+        },
+        {
+          "file": "java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PostgresStore.java",
+          "line": 787,
+          "contains": "updated_at=$4"
+        },
+        {
+          "file": "java/fleetrelay-store/src/main/java/dev/fleetrelay/store/PostgresStore.java",
+          "line": 788,
+          "contains": ", now);"
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Go to Java test mapping
 
-Status is the result of `java/scripts/mvn -B clean verify` (summary: `docs/evidence/2026-11-28-phase2-verify/`).
+Status is the result of `java/scripts/mvn -B clean verify` (phase-2 summary: `docs/evidence/2026-11-28-phase2-verify/`; phase-3 summary: `docs/evidence/2026-12-03-phase3-verify/`).
 That command runs Surefire unit tests and Failsafe Docker integration tests. The integration tests use
 Testcontainers `postgres:17.6-alpine` with the real `migrations/*.up.sql` applied to an isolated schema per
 test (the Java port of `internal/testutil/postgres.go`). The Redis fixture takes its image tag from
@@ -99,6 +99,34 @@ they check:
 - `jcstress-tests` (`src/main/java`, run by `java/scripts/jcstress-check`): PassSanityStress, ForbiddenSanityStress
   (P2-1); CtxCancelRaceStress, WorkerGroupShutdownRaceStress (P2-2); OutboundReliableStress,
   RegistryGenerationStress, TelemetryCoalesceStress (P2-5).
+
+Phase 2 also added RedisObserverClassificationTest, which the list above left out:
+
+- `dispatcher` (P2-15, package `dev.fleetrelay.dispatcher`): RedisObserverClassificationTest.
+
+Phase 3 added these, per module, each with its Java package and the phase-3 package that added it; each package
+doc in `docs/java-port/phase3/` says what they check:
+
+- `fleetrelay-test-support` (P3-1, package `dev.fleetrelay.testsupport`): RedisUnixSocketFixtureIT.
+- `fleetrelay-store` (package `dev.fleetrelay.store`): PgUrlDifferentialTest, PoolSettingsIT (P3-2);
+  LeadershipPoolIsolationIT, OpenCancelIT, PgTransportFactoryTest, PgUrlSystemSourcesTest, StoreDeadlineTest,
+  StoreHalfOpenIT, StoreLoginBoundTest, StoreLoginOptionsTest, StoreShutdownTest, StoreSocketFactoryIT (P3-3);
+  PoolCreatorWakeIT, PoolCreatorWakeTest (P3-20); and a method of an existing class,
+  PgUrlAndSqlTest.escapesThatAreNotUtf8FailClosedOutsideTheFragment (P3-21).
+- `control-api` (package `dev.fleetrelay.controlapi`): HungStoreReplyIT (P3-3); PgRestartUnderLoadIT (P3-20).
+- `dispatcher` (package `dev.fleetrelay.dispatcher`): DispatcherLoginTimeoutIT, DispatcherPostgresHalfOpenIT,
+  DispatcherStartupSignalIT, HalfOpenRigIT, LeadershipHalfOpenIT (P3-3); DispatcherRedisUnixSocketIT,
+  LettuceRedisUriTest (P3-5); DispatcherHttpDefaultsDiffIT (P3-10).
+- `fleetrelay-core` (P3-4, package `dev.fleetrelay.core.json`): CommandPathNumberLimitTest, GoNamesTest,
+  RestDecodeDifferentialTest.
+- `fleetrelay-runtime` (package `dev.fleetrelay.runtime`): GoServerRulesTest (P3-10); GoDnsTest (P3-20).
+- `stream-gateway`: DeliveryNumberLimitTest (P3-4, package `dev.fleetrelay.gateway.delivery`);
+  DeliveryBatchIsolationTest, DeliveryStructPayloadDiffTest (P3-5, package `dev.fleetrelay.gateway.delivery`);
+  GatewayRedisUriTest (P3-5, package `dev.fleetrelay.gateway.redis`); DeliveryNullEntryIT, GatewayReadyzCancelIT,
+  GatewayReadyzRedisCancelIT, GatewayRedisUnixSocketIT (P3-5, package `dev.fleetrelay.gateway`);
+  GatewayHttpDefaultsDiffIT (P3-10, package `dev.fleetrelay.gateway`); LargeStatusReplyRetireIT (P3-13, package
+  `dev.fleetrelay.gateway`); ControlClientReplyTest (P3-13, package `dev.fleetrelay.gateway.connect`).
+- `device-sim` (P3-19, package `dev.fleetrelay.devicesim`): ReadyFileTest.
 
 Python unittest classes under `java/scripts/tests/` are not Java tests and are not listed here.
 

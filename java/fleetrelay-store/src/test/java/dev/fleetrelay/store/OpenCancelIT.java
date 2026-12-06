@@ -41,8 +41,14 @@ class OpenCancelIT {
     @Test
     void inlineCloseLeavesHikariWorkers() throws Exception {
         Outcome outcome = run(false, "-Dfleetrelay.store.inline-close=true");
+        assertThat(outcome.exit).isZero();
+        assertThat(outcome.log).contains("opener interrupted=true");
+        assertThat(outcome.log).contains("connector tasks=0, holder tokens=0");
+        assertThat(outcome.log).contains("JVM-LIVE-ACK");
+        assertThat(outcome.workers).isNotNegative();
         assertThatThrownBy(() -> assertThat(outcome.workers).as("Hikari workers").isZero())
                 .isInstanceOf(AssertionError.class);
+        assertThat(outcome.log).contains("inline-hold accepted=true released=left");
     }
 
     private static Outcome run(boolean holdExtra, String opt) throws Exception {
@@ -60,6 +66,8 @@ class OpenCancelIT {
             ProcessBuilder builder = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                     "dev.fleetrelay.store.OpenCancelHarness", dump.toAbsolutePath().toString());
             if (opt != null) {
+                // The inline child reads the caller's pool local. That walker is in java.base.
+                builder.command().add(1, "--add-opens=java.base/java.lang=ALL-UNNAMED");
                 builder.command().add(1, opt);
             }
             builder.environment().put("DATABASE_URL", url);

@@ -1,0 +1,113 @@
+Column-exact scan and unbounded scan. Live tables are line counts and character counts only.
+
+Unit test CloseWatchScanTest, no added CPU load, 20,000 data rows, 3,020,151 characters.
+The unbounded figure is one sample per case. The absent-key sample is the first unbounded scan in that JVM.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3158838,2035506,2022188,1949452,1916137 slowest-ns=3158838 slowest-ms=3.158838 reference-ns=10834872397 reference-ms=10834.872397 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=1782097,1742966,1789782,1751462,1661397 slowest-ns=1789782 slowest-ms=1.789782 reference-ns=3585634834 reference-ms=3585.634834 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=178 data-rows=177 keys-checked=177 cross-column-diffs=0
+live-check table=tcp6 lines=356 data-rows=355 keys-checked=355 cross-column-diffs=0
+
+Later run of the same test class, no added CPU load. Tests run 15, failures 0, 24.92 s.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=5940980,3293877,3287345,3295971,3201876 slowest-ns=5940980 slowest-ms=5.94098 reference-ns=19365244052 reference-ms=19365.244052 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=6255827,6830312,6337491,4270763,4072456 slowest-ns=6830312 slowest-ms=6.830312 reference-ns=4996058148 reference-ms=4996.058148 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=287 data-rows=286 keys-checked=286 cross-column-diffs=0
+live-check table=tcp6 lines=239 data-rows=238 keys-checked=238 cross-column-diffs=0
+
+Same scans under 16 busy platform threads, printed by ScanBench-v1.java (java -cp <its compiled class> ScanBench, no arguments; the load generator is P410Load.java). Five samples after three untimed calls. The synthetic table is the same shape as the unit test (header plus 20,000 data rows).
+
+check synthetic-missing rows-or-lines=20001 chars=3020151 ok
+check synthetic-last rows-or-lines=20001 chars=3020151 ok
+sample synthetic-missing-new chars=3020151 ms=2.020,1.972,1.969,1.983,1.970 slowest-ms=2.020
+sample synthetic-missing-old chars=3020151 ms=6049.235,4426.011,3983.322,6054.177,3992.630 slowest-ms=6054.177
+sample synthetic-last-new chars=3020151 ms=4.155,4.175,4.424,2.668,2.929 slowest-ms=4.424
+sample synthetic-last-old chars=3020151 ms=4625.262,3754.554,7111.444,8721.550,8121.857 slowest-ms=8721.550
+live-lines tcp=108 tcp6=189
+check live-tcp rows-or-lines=108 chars=16200 ok
+check live-tcp6 rows-or-lines=189 chars=31507 ok
+sample live-tcp-new chars=16200 ms=0.030,0.030,0.030,0.071,0.030 slowest-ms=0.071
+sample live-tcp-old chars=16200 ms=0.233,0.233,0.235,0.233,0.233 slowest-ms=0.235
+sample live-tcp6-new chars=31507 ms=0.127,0.100,0.096,0.094,0.092 slowest-ms=0.127
+sample live-tcp6-old chars=31507 ms=1.631,1.627,1.631,1.629,1.627 slowest-ms=1.631
+
+First run after the live-table sampling change, no added CPU load. Tests run 15, failures 0, 33.06 s.
+Column check: every data row up to 5,000, otherwise 500 keys spread over the table.
+Unbounded reference: data-row indexes below 1,500; every row when there are 800 or fewer, otherwise 48 keys.
+Missing-key reference: only when the table has 5,000 lines or fewer. The live case fails if its elapsed time reaches 180 s.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3650827,3696824,2150459,2125134,2124497 slowest-ns=3696824 slowest-ms=3.696824 reference-ns=23237354749 reference-ms=23237.354749 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=3051963,2999670,2988982,2998908,2984353 slowest-ns=3051963 slowest-ms=3.051963 reference-ns=9391470958 reference-ms=9391.470958 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=164 data-rows=163 column-keys=163 reference-keys=163 reference-window=163 cross-column-diffs=0
+live-check table=tcp6 lines=106 data-rows=105 column-keys=105 reference-keys=105 reference-window=105 cross-column-diffs=0
+live-proc tcp-lines=164 tcp6-lines=106 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=113.629957
+
+Private run of the same compareLive checks. Each synthetic data row is padded to 150 characters, the kernel seq width, then a newline. The table name on the live-check lines is the label passed into compareLive, not a live proc table.
+
+live-check table=tcp lines=5001 data-rows=5000 column-keys=5000 reference-keys=48 reference-window=1500 cross-column-diffs=0
+live-cost label=rows-5000 rows=5000 lines=5001 chars=755097 diffs=0 elapsed-ms=6229.055813
+live-check table=tcp lines=40001 data-rows=40000 column-keys=500 reference-keys=48 reference-window=1500 cross-column-diffs=0
+live-cost label=rows-40000 rows=40000 lines=40001 chars=6040097 diffs=0 elapsed-ms=5183.025588
+
+Later run of the same test class, no added CPU load. Tests run 15, failures 0, 23.65 s.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3509876,3610830,3705202,2182163,2118716 slowest-ns=3705202 slowest-ms=3.705202 reference-ns=19066421334 reference-ms=19066.421334 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=1696057,1683106,1679848,1672971,1717200 slowest-ns=1717200 slowest-ms=1.7172 reference-ns=4209232235 reference-ms=4209.232235 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=164 data-rows=163 column-keys=163 reference-keys=163 reference-window=163 cross-column-diffs=0
+live-check table=tcp6 lines=90 data-rows=89 column-keys=89 reference-keys=89 reference-window=89 cross-column-diffs=0
+live-proc tcp-lines=164 tcp6-lines=90 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=76.661308
+
+Later re-run of the same test class, no added CPU load. Tests run 15, failures 0, 34.09 s.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3635004,3644429,2152838,2735582,3879535 slowest-ns=3879535 slowest-ms=3.879535 reference-ns=24015165422 reference-ms=24015.165422 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=3960015,3947094,3968961,4050636,3999247 slowest-ns=4050636 slowest-ms=4.050636 reference-ns=9354779940 reference-ms=9354.77994 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=260 data-rows=259 column-keys=259 reference-keys=259 reference-window=259 cross-column-diffs=0
+live-check table=tcp6 lines=187 data-rows=186 column-keys=186 reference-keys=186 reference-window=186 cross-column-diffs=0
+live-proc tcp-lines=260 tcp6-lines=187 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=359.993731
+
+Later private run of the same compareLive checks. Same padded rows as the earlier private run (150 characters, then a newline). The table name on the live-check lines is the label passed into compareLive, not a live proc table.
+
+live-check table=tcp lines=5001 data-rows=5000 column-keys=5000 reference-keys=48 reference-window=1500 cross-column-diffs=0
+live-cost label=rows-5000 rows=5000 lines=5001 chars=755097 diffs=0 elapsed-ms=10428.686395
+live-check table=tcp lines=40001 data-rows=40000 column-keys=500 reference-keys=48 reference-window=1500 cross-column-diffs=0
+live-cost label=rows-40000 rows=40000 lines=40001 chars=6040097 diffs=0 elapsed-ms=7515.450174
+
+Later re-run of the same test class, no added CPU load. Tests run 15, failures 0, 36.85 s.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3328546,3379349,3664923,2154370,2157047 slowest-ns=3664923 slowest-ms=3.664923 reference-ns=26228681719 reference-ms=26228.681719 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=4130844,4134566,4132751,4131702,4131701 slowest-ns=4134566 slowest-ms=4.134566 reference-ns=9176019328 reference-ms=9176.019328 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=443 data-rows=442 column-keys=442 reference-keys=442 reference-window=442 cross-column-diffs=0
+live-check table=tcp6 lines=169 data-rows=168 column-keys=168 reference-keys=168 reference-window=168 cross-column-diffs=0
+live-proc tcp-lines=443 tcp6-lines=169 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=1012.20981
+
+Re-run after the prefixOfAddressColumns case was added (16 tests). No added CPU load. Tests run 16, failures 0, 20.61 s.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3723374,4277654,3741679,2224448,2248530 slowest-ns=4277654 slowest-ms=4.277654 reference-ns=15142089365 reference-ms=15142.089365 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=2426773,2437818,2477187,2560546,2487043 slowest-ns=2560546 slowest-ms=2.560546 reference-ns=5046168629 reference-ms=5046.168629 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=188 data-rows=187 column-keys=187 reference-keys=187 reference-window=187 cross-column-diffs=0
+live-check table=tcp6 lines=79 data-rows=78 column-keys=78 reference-keys=78 reference-window=78 cross-column-diffs=0
+live-proc tcp-lines=188 tcp6-lines=79 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=119.015962
+
+Re-run after review round 1 (bound 50 ms; the live-table difference guard accepts only the three cross-column kinds). 16 tests. No load generator; another build was running on the host. Tests run 16, failures 0, 20.36 s.
+
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3350259,7577991,3588554,4336268,3641889 slowest-ns=7577991 slowest-ms=7.577991 reference-ns=14145302454 reference-ms=14145.302454 bound-ms=50 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=10094239,9342399,9177123,2674655,2713382 slowest-ns=10094239 slowest-ms=10.094239 reference-ns=4111958305 reference-ms=4111.958305 bound-ms=50 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=662 data-rows=661 column-keys=661 reference-keys=661 reference-window=661 cross-column-diffs=0
+live-check table=tcp6 lines=429 data-rows=428 column-keys=428 reference-keys=428 reference-window=428 cross-column-diffs=0
+live-proc tcp-lines=662 tcp6-lines=429 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=1826.999299
+
+From the strict clean verify (java/scripts/mvn -B clean verify) of two acceptance runs, as printed in their logs. Acceptance 0b: the 16-test class with the 100 ms bound. Acceptance 1: the class after review round 1 (50 ms bound). Other test modules ran in the same build.
+
+Acceptance 0b:
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3566708,3111013,1893871,1714458,1719730 slowest-ns=3566708 slowest-ms=3.566708 reference-ns=9832701653 reference-ms=9832.701653 bound-ms=100 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=3154672,3138926,3131745,3182236,2340282 slowest-ns=3182236 slowest-ms=3.182236 reference-ns=3536479913 reference-ms=3536.479913 bound-ms=100 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=120 data-rows=119 column-keys=119 reference-keys=119 reference-window=119 cross-column-diffs=0
+live-check table=tcp6 lines=64 data-rows=63 column-keys=63 reference-keys=63 reference-window=63 cross-column-diffs=0
+live-proc tcp-lines=120 tcp6-lines=64 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=27.481815
+
+Acceptance 1:
+scan-linear case=missing rows=20000 chars=3020151 samples-ns=3461812,2922805,2944107,2509604,1999594 slowest-ns=3461812 slowest-ms=3.461812 reference-ns=10132103016 reference-ms=10132.103016 bound-ms=50 reads=3080154 read-factor=1.0198675496688743
+scan-linear case=last rows=20000 chars=3020151 samples-ns=1920838,1866670,1884433,1888961,2387957 slowest-ns=2387957 slowest-ms=2.387957 reference-ns=3585628459 reference-ms=3585.628459 bound-ms=50 reads=3080183 read-factor=1.0198771518377723
+live-check table=tcp lines=1855 data-rows=1854 column-keys=1854 reference-keys=48 reference-window=1500 cross-column-diffs=0
+live-check table=tcp6 lines=44 data-rows=43 column-keys=43 reference-keys=43 reference-window=43 cross-column-diffs=0
+live-proc tcp-lines=1855 tcp6-lines=44 tcp-diffs=0 tcp6-diffs=0 elapsed-ms=1055.16868

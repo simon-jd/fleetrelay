@@ -1,0 +1,22 @@
+Source: acceptance log of the clean verify, fleetrelay-store, OpenCancelIT, and the inline child log and thread dump from that run.
+
+[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 11.56 s <<< FAILURE! -- in dev.fleetrelay.store.OpenCancelIT
+[ERROR] dev.fleetrelay.store.OpenCancelIT.inlineCloseLeavesHikariWorkers -- Time elapsed: 2.563 s <<< FAILURE!
+java.lang.AssertionError: 
+
+Expecting code to raise a throwable.
+	at dev.fleetrelay.store.OpenCancelIT.inlineCloseLeavesHikariWorkers(OpenCancelIT.java:44)
+
+Child log (inline close):
+
+opener interrupted=true
+joined in 34 ms, outcome=dev.fleetrelay.runtime.CanceledException: context canceled
+connector tasks=0, holder tokens=0
+JVM-LIVE-ACK
+
+The text thread dump from that child has no line containing "fleetrelay-pg-worker".
+The dump's harness frame is:
+
+    at dev.fleetrelay.store.OpenCancelHarness.main(OpenCancelHarness.java:53)
+
+That line is the dumpThreads call, which runs after the harness has slept 1800 ms.

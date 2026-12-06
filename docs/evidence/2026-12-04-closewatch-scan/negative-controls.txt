@@ -1,0 +1,68 @@
+Private copies. Only CloseWatch.java differed from the worktree. Command, from the root of each copy:
+
+java/scripts/mvn -B -pl fleetrelay-runtime -am verify -Dtest=CloseWatchScanTest -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=NONE -Dfailsafe.failIfNoSpecifiedTests=false
+
+N-1. Mutation: unbounded table.indexOf(token, start) restored.
+Exit code: 1
+Failing assertion: CloseWatchScanTest.linearTimeMissingAndLastRow:168 timeCase:187
+Message: missing slowest 3542863710 ns exceeds bound 100000000 ns ==> expected: <true> but was: <false>
+The restored scan also failed the column-exact cases, because it is the reference scan. The linear-time failure is the required one. Slowest of five scans: 3543 ms.
+
+N-2. Mutation: a line matches when both tokens occur anywhere on it, and field 3 is returned. Columns are ignored.
+Exit code: 1
+Failing assertion: CloseWatchScanTest.localTokenOnlyAsReverseRemote:87 agree:256
+Message: expected: <0A> but was: <01>
+The forward row contains both addresses, so the column-blind scan returned that row's state for the reverse key.
+Also failed: CloseWatchScanTest.crossColumnLocalInRemoteColumn:112 expected: <null> but was: <06>
+
+N-3. Mutation: a missing row returns 01.
+Exit code: 1
+Failing assertion: CloseWatchScanTest.missingKey:46 agree:256
+Message: expected: <null> but was: <01>
+Also failed: CloseWatchScanTest.headerOnly:53 agree:256 expected: <null> but was: <01>
+
+N-2 re-run after the live-table sampling change. Fresh private copy. Same command. Only CloseWatch.java in that copy was mutated.
+Exit code: 1
+Failing assertion: CloseWatchScanTest.localTokenOnlyAsReverseRemote:87 agree:256
+Message: expected: <0A> but was: <01>
+Also failed: CloseWatchScanTest.crossColumnLocalInRemoteColumn:112 expected: <null> but was: <06>
+The quoted line numbers are the same as the first N-2 run.
+
+N-2 re-run again. Fresh private copy. Same command. Only CloseWatch.java in that copy was mutated: a line matches when both tokens occur anywhere on it, and field 3 is returned.
+Exit code: 1
+Failing assertion: CloseWatchScanTest.localTokenOnlyAsReverseRemote:87 agree:256
+Message: expected: <0A> but was: <01>
+Also failed: CloseWatchScanTest.crossColumnLocalInRemoteColumn:112 expected: <null> but was: <06>
+The quoted line numbers are the same as the first N-2 run. N-1 and N-3 were not run again.
+
+N-3b. Mutation: a found row returns null instead of its state column. Fresh private copy, 15-test class. Same command.
+Exit code: 1
+Failing assertions (8 of 15 tests), among them:
+CloseWatchScanTest.keyOnFirstMiddleAndLastRow:36 agree:256 expected: <01> but was: <null>
+CloseWatchScanTest.everyStateFrom01To0B:101 agree:256 expected: <01> but was: <null>
+CloseWatchScanTest.linearTimeMissingAndLastRow:169 timeCase:174 expected: <0B> but was: <null>
+CloseWatchScanTest.liveProcTables:161 compareLive:227 checkColumns:561 STOP: column-exact scan mismatch on a live tcp row ==> expected: <0A> but was: <null>
+
+N-4. Mutation: a field matches when the token is a prefix of it (the length check accepts a longer field, then the first characters are compared).
+First run, 15-test class: exit 0, 15 tests, 0 failures. No case had a token that is a proper prefix of its column, so the whole-field rule was pinned only for a suffix.
+The class then got prefixOfAddressColumns (a local token and a remote token one character shorter than their columns). Same private copy, the new test class copied in. Same command.
+Exit code: 1
+Failing assertion: CloseWatchScanTest.prefixOfAddressColumns:162
+Message: expected: <null> but was: <01>
+The unmutated class passed with the new case: 16 tests, 0 failures.
+
+After review round 1 (16-test class with the 50 ms bound and the narrower live-table difference guard; every line of the class after line 30 moved down by 3). Fresh private copy, same command.
+
+N-1 again. Mutation: findState returns the scan before the fix (unbounded table.indexOf(token, start), copied from the base commit).
+Exit code: 1
+Failures: 7 of 16 tests.
+Failing assertion: CloseWatchScanTest.linearTimeMissingAndLastRow:184 timeCase:203
+Message: missing slowest 3766633188 ns exceeds bound 50000000 ns ==> expected: <true> but was: <false>
+Also failed: crossColumnLocalInRemoteColumn:115 expected: <null> but was: <20>; crossColumnLocalInsideTxQueue:125 expected: <null> but was: <20>; crossColumnRemoteInLaterColumn:135 expected: <null> but was: <20>; crossColumnRemotePrefixOfTxQueue:147 expected: <0A> but was: <0000>; prefixOfAddressColumns:165 expected: <null> but was: <01>; substringOfLocalColumn:156 expected: <null> but was: <01>
+
+N-1 variant, same copy before the run above. Mutation: the new scan, plus an unbounded table.indexOf(local, index) on every line that returns null when the local token is not found anywhere after the line start.
+Exit code: 1
+Failures: 1 of 16 tests.
+Failing assertion: CloseWatchScanTest.linearTimeMissingAndLastRow:185 timeCase:203
+Message: last slowest 7745025321 ns exceeds bound 50000000 ns ==> expected: <true> but was: <false>
+With the key absent this variant returns at the first line, so only the last-row case is quadratic.

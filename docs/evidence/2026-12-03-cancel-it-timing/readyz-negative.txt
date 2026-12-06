@@ -1,0 +1,45 @@
+N-1 on c24d736622ba4f5df04126b96491c4bace1cd26f plus this package's changes. Each control ran in its own private copy of the tree
+(rsync without .git, build, target, node_modules); the tree's sources were not changed. No load generator. 2026-12-04 13:17 UTC.
+Command, from the copy's root:
+  env FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+== N-1a: CloseWatch keeps polling but never cancels the context
+--- java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/CloseWatch.java
++++ java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/CloseWatch.java
+@@ -34,7 +34,7 @@
+         AtomicBoolean stop = new AtomicBoolean();
+         Thread thread = Thread.ofVirtual().name("req-close").unstarted(() -> {
+             while (!stop.get()) {
+-                if (peerClosed(keys)) {
++                if (false && peerClosed(keys)) {
+                     ctx.cancel();
+                     return;
+                 }
+exit code: 1
+[ERROR] Tests run: 2, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 4.207 s <<< FAILURE! -- in dev.fleetrelay.gateway.GatewayReadyzRedisCancelIT
+[ERROR] dev.fleetrelay.gateway.GatewayReadyzRedisCancelIT.readyzEndsWhenTheClientLeavesDuringAStalledPing -- Time elapsed: 1.884 s <<< ERROR!
+java.util.concurrent.TimeoutException
+  at dev.fleetrelay.gateway.GatewayReadyzRedisCancelIT.readyzEndsWhenTheClientLeavesDuringAStalledPing(GatewayReadyzRedisCancelIT.java:102)
+[ERROR]   GatewayReadyzRedisCancelIT.readyzEndsWhenTheClientLeavesDuringAStalledPing:102 » Timeout
+
+== N-1b: GatewayProbeServlet starts the watch on a context the PING does not use
+--- java/stream-gateway/src/main/java/dev/fleetrelay/gateway/GatewayProbeServlet.java
++++ java/stream-gateway/src/main/java/dev/fleetrelay/gateway/GatewayProbeServlet.java
+@@ -45,7 +45,7 @@
+ 
+     private void readyz(HttpServletRequest request, HttpServletResponse response) throws IOException {
+         Ctx ctx = Ctx.background().withCancel();
+-        CloseWatch watch = CloseWatch.start(request, ctx);
++        CloseWatch watch = CloseWatch.start(request, Ctx.background().withCancel());
+         try {
+             if (!serving.ready() || !redis.ping(ctx)) {
+                 GoHttp.error(response, "unavailable", 503);
+exit code: 1
+[ERROR] Tests run: 2, Failures: 0, Errors: 1, Skipped: 0, Time elapsed: 4.599 s <<< FAILURE! -- in dev.fleetrelay.gateway.GatewayReadyzRedisCancelIT
+[ERROR] dev.fleetrelay.gateway.GatewayReadyzRedisCancelIT.readyzEndsWhenTheClientLeavesDuringAStalledPing -- Time elapsed: 1.852 s <<< ERROR!
+java.util.concurrent.TimeoutException
+  at dev.fleetrelay.gateway.GatewayReadyzRedisCancelIT.readyzEndsWhenTheClientLeavesDuringAStalledPing(GatewayReadyzRedisCancelIT.java:102)
+[ERROR]   GatewayReadyzRedisCancelIT.readyzEndsWhenTheClientLeavesDuringAStalledPing:102 » Timeout
+
+Both fail at GatewayReadyzRedisCancelIT.java:102, done.get(1500 ms), with TimeoutException: with no cancel from the departed
+client, the PING waits for the 3 s command timeout, which the test does not wait for. cancellingTheContextEndsAStalledPing passed in both.
