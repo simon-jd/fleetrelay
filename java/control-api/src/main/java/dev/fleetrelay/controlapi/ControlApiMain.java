@@ -77,7 +77,8 @@ public final class ControlApiMain {
     /**
      * The store bounds of control-api's pool: {@link PgBounds#fromSystemProperties()}, which is {@link PgBounds#DEFAULT}
      * in production. The store bounds every store call, its login and its connect executor (FU-4). The per-request
-     * {@code StoreBound} of D-30 stays in {@link ControlRouter} as the outer bound counted from the start of the
+     * {@code StoreBound} of D-30 stays in {@link ControlRouter} as the outer bound on DEVICES and COMMANDS only,
+     * counted from the start of the
      * handler; {@link ControlRouter#STORE_BOUND_PROPERTY} sets only that one.
      */
     static PgBounds storeBounds() {

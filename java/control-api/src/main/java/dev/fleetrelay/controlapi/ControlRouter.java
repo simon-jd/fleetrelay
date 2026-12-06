@@ -50,8 +50,9 @@ final class ControlRouter {
     static volatile Consumer<Thread> readyzObserver;
 
     /**
-     * AM16: every request on a route that calls the service or store runs under this bound, counted from the start
-     * of the handler. Longer than Hikari's 30 s connectionTimeout, so a stopped PostgreSQL keeps its 500 after 30 s.
+     * AM16: every request on a route that also makes a Redis presence lookup (DEVICES, COMMANDS) runs under this
+     * bound, counted from the start of the handler. The other store routes are bounded by the store's call bound
+     * (P4-6). Longer than Hikari's 30 s connectionTimeout, so a stopped PostgreSQL keeps its 500 after 30 s.
      */
     static final Duration STORE_BOUND = Duration.ofSeconds(35);
 
@@ -85,21 +86,25 @@ final class ControlRouter {
         return storeBound;
     }
 
-    static boolean storeRoute(String pattern) {
+    /**
+     * Routes that also make a Redis presence lookup. Those keep {@link #STORE_BOUND}, counted from the handler
+     * start, because the store's call bound does not cover the lookup. Every other store route has exactly one
+     * public store call and is bounded by that call (P4-6).
+     */
+    static boolean boundedRoute(String pattern) {
         return switch (pattern) {
-            case ControlHttp.DEVICES, ControlHttp.SESSIONS, ControlHttp.LEASES, ControlHttp.COMMANDS,
-                    ControlHttp.COMMAND, ControlHttp.DISPATCHED, ControlHttp.ACK -> true;
+            case ControlHttp.DEVICES, ControlHttp.COMMANDS -> true;
             default -> false;
         };
     }
 
     /**
-     * AM16: a half-open PostgreSQL path leaves a pooled connection in a socket read forever, because the frozen
-     * store's pool has no socket timeout and a client disconnect does not cancel the call (D-3); Go cancels it when
-     * its client gives up and pgx closes the connection. On expiry a scheduler interrupts the request thread, and
-     * only it: the store treats the interrupt as cancellation, the virtual thread's socket read closes the socket and
-     * Hikari evicts the connection. {@link #disarm} runs on the request thread before anything is written and
-     * clears the flag under the same lock, so a late interrupt never reaches Tomcat's write or a later request.
+     * AM16: the store's call bound ends a hung store call. StoreBound remains for the presence lookups the store
+     * does not cover. A client disconnect does not cancel the call (D-3); Go cancels it when its client gives up
+     * and pgx closes the connection. On expiry a scheduler interrupts the request thread, and only it: the store
+     * treats the interrupt as cancellation, the virtual thread's socket read closes the socket and Hikari evicts
+     * the connection. {@link #disarm} runs on the request thread before anything is written and clears the flag
+     * under the same lock, so a late interrupt never reaches Tomcat's write or a later request.
      */
     static final class StoreBound {
         static final StoreBound NONE = new StoreBound();
@@ -258,7 +263,7 @@ final class ControlRouter {
             writeErr(response, new IllegalStateException("unrouted " + request.getMethod() + " " + path));
             return;
         }
-        StoreBound bound = storeRoute(decision.pattern) ? StoreBound.arm(storeBound) : StoreBound.NONE;
+        StoreBound bound = boundedRoute(decision.pattern) ? StoreBound.arm(storeBound) : StoreBound.NONE;
         HttpServletResponse plain = response;
         if (bound != StoreBound.NONE) {
             response = new BoundResponse(plain, bound);

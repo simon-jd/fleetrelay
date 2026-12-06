@@ -4,12 +4,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.fleetrelay.config.ListenAddress;
 import dev.fleetrelay.core.Store;
+import dev.fleetrelay.core.json.GoJson;
 import dev.fleetrelay.core.memory.MemoryStore;
+import dev.fleetrelay.core.model.CreateCommandRequest;
+import dev.fleetrelay.core.model.DeliveryPolicy;
+import dev.fleetrelay.core.model.Device;
+import dev.fleetrelay.core.model.DeviceSession;
+import dev.fleetrelay.core.model.Role;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -23,6 +35,7 @@ import org.junit.jupiter.api.Test;
 class StoreBoundTest {
 
     static final String VIEW = "Authorization: Bearer dev-viewer-token";
+    static final String OP = "Authorization: Bearer dev-operator-token";
     static final String INT = "X-FleetRelay-Internal-Token: dev-internal-only";
 
     private final List<Boolean> flagsAtWrite = new CopyOnWriteArrayList<>();
@@ -56,20 +69,21 @@ class StoreBoundTest {
         ControlRouter router = new ControlRouter(new Wiring(new MemoryStore(), null, null, RawHttp.DEV_TOKENS,
                 ListenAddress.parse("127.0.0.1:0")));
         assertThat(router.storeBound()).isEqualTo(Duration.ofSeconds(35));
-        for (String p : new String[] {ControlHttp.DEVICES, ControlHttp.SESSIONS, ControlHttp.LEASES,
-            ControlHttp.COMMANDS, ControlHttp.COMMAND, ControlHttp.DISPATCHED, ControlHttp.ACK}) {
-            assertThat(ControlRouter.storeRoute(p)).as(p).isTrue();
-        }
-        for (String p : new String[] {ControlHttp.HEALTHZ, ControlHttp.READYZ, ControlHttp.METRICS}) {
-            assertThat(ControlRouter.storeRoute(p)).as(p).isFalse();
+        assertThat(ControlRouter.boundedRoute(ControlHttp.DEVICES)).isTrue();
+        assertThat(ControlRouter.boundedRoute(ControlHttp.COMMANDS)).isTrue();
+        for (String p : new String[] {ControlHttp.SESSIONS, ControlHttp.LEASES, ControlHttp.COMMAND,
+            ControlHttp.DISPATCHED, ControlHttp.ACK, ControlHttp.HEALTHZ, ControlHttp.READYZ, ControlHttp.METRICS}) {
+            assertThat(ControlRouter.boundedRoute(p)).as(p).isFalse();
         }
     }
 
     /**
-     * A store call blocked past the bound is interrupted: 500 internal error. A second request that is inside its own
-     * store call when the first bound fires (asserted) is not interrupted and finishes with the store's own 404; its
-     * own bound is 400 ms away when it finishes (R7-7). The stub restores the flag as the real store does (R7-4), so
-     * a clear flag at the write is disarm's doing.
+     * A store call blocked past the bound is interrupted: 500 internal error. A second GET /v1/devices that is inside
+     * its own store call when the first bound fires (asserted) is not interrupted and finishes with the same 200 body
+     * as a baseline read taken before the counter is armed. When that 500 has been received, the only timer entry left
+     * is the second request's own bound, and the second call returns within 900 ms of entering the store, before that
+     * bound (1 s from its handler start) can fire. The stub restores the flag as the real store does (R7-4), so a
+     * clear flag at the write is disarm's doing.
      */
     @Test
     void blockedStoreCallFailsAtTheBoundAndOnlyItsThreadIsInterrupted() throws Exception {
@@ -79,44 +93,63 @@ class StoreBoundTest {
         AtomicLong otherIn = new AtomicLong();
         AtomicLong otherOut = new AtomicLong();
         AtomicBoolean otherInterrupted = new AtomicBoolean();
+        AtomicBoolean count = new AtomicBoolean();
+        AtomicInteger calls = new AtomicInteger();
+        AtomicInteger pendingAtOther = new AtomicInteger(-1);
+        AtomicBoolean firstSeenInTime = new AtomicBoolean();
+        CountDownLatch firstReceived = new CountDownLatch(1);
         MemoryStore memory = new MemoryStore();
-        Store blocking = ControlHttpContractTest.intercept(memory, "listDevices", args -> {
-            blockedThread.set(Thread.currentThread());
-            try {
-                Thread.sleep(10_000);
-            } catch (InterruptedException e) {
-                firedAt.set(System.nanoTime());
-                interrupted.add(Thread.currentThread());
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("store call cancelled", e);
+        Store store = ControlHttpContractTest.intercept(memory, "listDevices", args -> {
+            if (!count.get()) {
+                return memory.listDevices();
             }
-            return List.of();
-        });
-        Store store = ControlHttpContractTest.intercept(blocking, "getCommand", args -> {
+            if (calls.incrementAndGet() == 1) {
+                blockedThread.set(Thread.currentThread());
+                try {
+                    Thread.sleep(10_000);
+                } catch (InterruptedException e) {
+                    firedAt.set(System.nanoTime());
+                    interrupted.add(Thread.currentThread());
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("store call cancelled", e);
+                }
+                return List.of();
+            }
             otherIn.set(System.nanoTime());
             try {
-                Thread.sleep(600);
+                // The first bound is disarmed before its 500 is written. Waiting until that 500 is received puts
+                // the pending() sample after that disarm, and 900 ms is inside the second request's own 1 s bound.
+                firstSeenInTime.set(firstReceived.await(900, TimeUnit.MILLISECONDS));
             } catch (InterruptedException e) {
                 otherInterrupted.set(true);
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(e);
             }
+            pendingAtOther.set(ControlRouter.StoreBound.pending());
             otherOut.set(System.nanoTime());
-            return memory.getCommand((String) args[0]);
+            return memory.listDevices();
         });
         try (ControlApiApplication.Running app = start(store, 1000)) {
+            RawHttp.Response baseline = RawHttp.get(app.port(), "/v1/devices", VIEW);
+            count.set(true);
             AtomicReference<RawHttp.Response> other = new AtomicReference<>();
             Thread second = Thread.ofVirtual().start(() -> {
                 try {
                     Thread.sleep(600);
-                    other.set(RawHttp.get(app.port(), "/v1/commands/nope", VIEW));
+                    other.set(RawHttp.get(app.port(), "/v1/devices", VIEW));
                 } catch (Exception e) {
                     throw new IllegalStateException(e);
                 }
             });
             long started = System.nanoTime();
-            RawHttp.Response r = RawHttp.get(app.port(), "/v1/devices", VIEW);
-            long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+            RawHttp.Response r;
+            long millis;
+            try {
+                r = RawHttp.get(app.port(), "/v1/devices", VIEW);
+                millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+            } finally {
+                firstReceived.countDown();
+            }
             second.join(5000);
             assertThat(r.status()).isEqualTo(500);
             assertThat(r.text()).isEqualTo("{\"error\":\"internal error\"}\n");
@@ -124,10 +157,16 @@ class StoreBoundTest {
             assertThat(interrupted).containsExactly(blockedThread.get());
             assertThat(otherIn.get()).as("the second request was in its store call when the bound fired")
                     .isPositive().isLessThan(firedAt.get());
-            assertThat(otherOut.get()).isGreaterThan(firedAt.get());
+            // otherInterrupted == false is what shows the second request's own bound never fired on its thread.
             assertThat(otherInterrupted).as("the other request's thread").isFalse();
-            assertThat(other.get().status()).isEqualTo(404);
-            assertThat(other.get().text()).isEqualTo("{\"error\":\"not found\"}\n");
+            assertThat(firstSeenInTime).as("first 500 not received within 900 ms of the second call").isTrue();
+            assertThat(otherOut.get()).isGreaterThan(firedAt.get());
+            assertThat(other.get().status()).isEqualTo(200);
+            assertThat(other.get().text()).isEqualTo(baseline.text());
+            assertThat(pendingAtOther.get()).as("only the second request's bound is still armed").isEqualTo(1);
+            // Capped by the 900 ms await above, so this is a sanity check; the interrupt flag above is the proof.
+            assertThat(Duration.ofNanos(otherOut.get() - otherIn.get()).toMillis())
+                    .as("the second call returned before its own bound").isLessThanOrEqualTo(900L);
             assertThat(flagsAtWrite).isNotEmpty().containsOnly(false);
         }
     }
@@ -236,7 +275,7 @@ class StoreBoundTest {
     @Test
     void boundSpentInASlowBodyStillReachesTheStoreCall() throws Exception {
         AtomicBoolean storeInterrupted = new AtomicBoolean();
-        Store store = ControlHttpContractTest.intercept(new MemoryStore(), "registerSession", args -> {
+        Store store = ControlHttpContractTest.intercept(new MemoryStore(), "createCommand", args -> {
             try {
                 interruptibleWait(10_000);
             } catch (IllegalStateException e) {
@@ -247,8 +286,10 @@ class StoreBoundTest {
         });
         try (ControlApiApplication.Running app = start(store, 300);
                 RawHttp.Conn conn = new RawHttp.Conn(app.port())) {
-            String body = "{\"device\":{\"device_id\":\"slow\"},\"gateway_id\":\"g\"}";
-            byte[] head = ("POST /v1/sessions HTTP/1.1\r\nHost: x\r\n" + INT + "\r\nContent-Type: application/json\r\n"
+            String body = "{\"device_id\":\"slow\",\"lease_id\":\"lease-1\",\"idempotency_key\":\"k\","
+                    + "\"command_type\":\"PAUSE_TASK\",\"delivery_policy\":\"QUEUE_UNTIL\","
+                    + "\"expires_at\":\"2030-01-01T00:00:00Z\"}";
+            byte[] head = ("POST /v1/commands HTTP/1.1\r\nHost: x\r\n" + OP + "\r\nContent-Type: application/json\r\n"
                     + "Content-Length: " + body.length() + "\r\n\r\n" + body.substring(0, 10))
                     .getBytes(StandardCharsets.US_ASCII);
             long started = System.nanoTime();
@@ -403,5 +444,128 @@ class StoreBoundTest {
             assertThat(millis).as("bound + 3 s").isLessThan(300L + 3000L);
             assertThat(flagsAtWrite).containsOnly(false);
         }
+    }
+
+    /**
+     * A body that outlasts the bound on a cleared route is answered normally: the body read swallows the interrupt,
+     * and nothing re-interrupts the store call that follows. The stub's 1.5 s wait is where a re-interrupt would land
+     * if the route were still armed.
+     */
+    @Test
+    void slowBodyOnAClearedRouteIsAnsweredNormally() throws Exception {
+        AtomicBoolean interrupted = new AtomicBoolean();
+        AtomicReference<DeviceSession> created = new AtomicReference<>();
+        MemoryStore memory = new MemoryStore();
+        Store store = ControlHttpContractTest.intercept(memory, "registerSession", args -> {
+            try {
+                interruptibleWait(1500);
+            } catch (IllegalStateException e) {
+                interrupted.set(true);
+                throw e;
+            }
+            DeviceSession session = memory.registerSession((Device) args[0], (String) args[1], (Instant) args[2]);
+            created.set(session);
+            return session;
+        });
+        try (ControlApiApplication.Running app = start(store, 300);
+                RawHttp.Conn conn = new RawHttp.Conn(app.port())) {
+            String body = "{\"device\":{\"device_id\":\"slow\"},\"gateway_id\":\"g\"}";
+            byte[] head = ("POST /v1/sessions HTTP/1.1\r\nHost: x\r\n" + INT + "\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + body.length() + "\r\n\r\n" + body.substring(0, 10))
+                    .getBytes(StandardCharsets.US_ASCII);
+            conn.send(head);
+            Thread.sleep(800); // the 300 ms bound would fire inside Tomcat's body read if the route were armed
+            conn.send(body.substring(10).getBytes(StandardCharsets.US_ASCII));
+            RawHttp.Response r = conn.read("POST");
+            assertThat(r.status()).isEqualTo(201);
+            assertThat(r.text()).isEqualTo(GoBytes.escapeMarkers(GoJson.write(created.get())) + "\n");
+            assertThat(interrupted).isFalse();
+            assertThat(flagsAtWrite).containsOnly(false);
+        }
+    }
+
+    /**
+     * The five cleared routes arm nothing: a 1.5 s interruptible store call under a 200 ms bound sees no interrupt
+     * and an empty timer queue, and the route answers as the memory store does. The same stub on DEVICES and on
+     * COMMANDS (QUEUE_UNTIL, so the presence lookup is not the thing that fails) is interrupted and the reply is 500.
+     */
+    @Test
+    void clearedRoutesArmNoBound() throws Exception {
+        MemoryStore memory = new MemoryStore();
+        Instant now = Instant.now();
+        DeviceSession session = memory.registerSession(
+                new Device("n2", "n", "sim", List.of("PAUSE_TASK"), null, ""), "gw", now);
+        var lease = memory.acquireLease("n2", "dev-operator", Duration.ofMinutes(10), now);
+        var created = memory.createCommand(new CreateCommandRequest("dev-operator", Role.OPERATOR, "n2", lease.id(),
+                "k", "PAUSE_TASK", "{}", DeliveryPolicy.QUEUE_UNTIL, now.plus(Duration.ofHours(1))), now);
+        memory.createAttempt(created.command().id(), "gw", session.generation(), now, now.plusSeconds(3600));
+        AtomicReference<String> slow = new AtomicReference<>();
+        AtomicBoolean interrupted = new AtomicBoolean();
+        AtomicInteger pending = new AtomicInteger(-1);
+        Store store = (Store) Proxy.newProxyInstance(Store.class.getClassLoader(), new Class<?>[] {Store.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals(slow.get())) {
+                        try {
+                            interruptibleWait(1500);
+                        } catch (IllegalStateException e) {
+                            interrupted.set(true);
+                            throw e;
+                        }
+                        pending.set(ControlRouter.StoreBound.pending());
+                    }
+                    try {
+                        return method.invoke(memory, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        String command = "{\"device_id\":\"n2\",\"lease_id\":\"" + lease.id() + "\",\"idempotency_key\":\"k-bound\","
+                + "\"command_type\":\"PAUSE_TASK\",\"payload\":{},\"delivery_policy\":\"QUEUE_UNTIL\","
+                + "\"expires_at\":\"2030-01-01T00:00:00Z\"}";
+        String receipt = "{\"device_id\":\"n2\",\"gateway_id\":\"gw\",\"session_generation\":" + session.generation()
+                + "}";
+        String ack = "{\"device_id\":\"n2\",\"gateway_id\":\"gw\",\"session_generation\":" + session.generation()
+                + ",\"lease_epoch\":" + created.command().leaseEpoch() + ",\"device_sequence\":"
+                + created.command().deviceSequence() + ",\"result\":\"SUCCEEDED\"}";
+        try (ControlApiApplication.Running app = start(store, 200)) {
+            assertCleared(slow, "registerSession", interrupted, pending, () -> RawHttp.post(app.port(), "/v1/sessions",
+                    "{\"device\":{\"device_id\":\"n2s\"},\"gateway_id\":\"gw\"}", INT), 201);
+            assertCleared(slow, "acquireLease", interrupted, pending, () -> RawHttp.post(app.port(),
+                    "/v1/leases/acquire", "{\"device_id\":\"n2\"}", OP), 201);
+            assertCleared(slow, "getCommand", interrupted, pending, () -> RawHttp.get(app.port(),
+                    "/v1/commands/" + created.command().id(), VIEW), 200);
+            assertCleared(slow, "markDispatched", interrupted, pending, () -> RawHttp.post(app.port(),
+                    "/v1/commands/" + created.command().id() + "/dispatched", receipt, INT), 200);
+            assertCleared(slow, "acknowledge", interrupted, pending, () -> RawHttp.post(app.port(),
+                    "/v1/commands/" + created.command().id() + "/ack", ack, INT), 200);
+            slow.set("listDevices");
+            interrupted.set(false);
+            RawHttp.Response devices = RawHttp.get(app.port(), "/v1/devices", VIEW);
+            assertThat(interrupted).as("DEVICES").isTrue();
+            assertThat(devices.status()).as("DEVICES").isEqualTo(500);
+            assertThat(devices.text()).isEqualTo("{\"error\":\"internal error\"}\n");
+            slow.set("createCommand");
+            interrupted.set(false);
+            RawHttp.Response commands = RawHttp.post(app.port(), "/v1/commands", command, OP);
+            assertThat(interrupted).as("COMMANDS").isTrue();
+            assertThat(commands.status()).as("COMMANDS").isEqualTo(500);
+            assertThat(commands.text()).isEqualTo("{\"error\":\"internal error\"}\n");
+        }
+    }
+
+    private static void assertCleared(AtomicReference<String> slow, String method, AtomicBoolean interrupted,
+            AtomicInteger pending, Io io, int status) throws Exception {
+        interrupted.set(false);
+        pending.set(-1);
+        slow.set(method);
+        RawHttp.Response response = io.run();
+        assertThat(interrupted).as(method).isFalse();
+        assertThat(pending.get()).as(method).isZero();
+        assertThat(response.status()).as(method + " " + response.text()).isEqualTo(status);
+    }
+
+    @FunctionalInterface
+    private interface Io {
+        RawHttp.Response run() throws Exception;
     }
 }
