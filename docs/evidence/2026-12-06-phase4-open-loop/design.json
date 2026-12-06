@@ -1,0 +1,122 @@
+{
+  "calibration": {
+    "both_sides_at_final": "the held step is run on both sides at the same rate and limits",
+    "holds": "runner exit 0, instrument_verdict within (P4-3 self-saturation limits), zero timeouts, zero service events (oom, die, restart) during the run, at the preregistered durations",
+    "idle_counts": "100, 1000, 2500 and 5000 step memory only (the rate does not apply); 0 runs at the lab limits without calibration",
+    "memory_step": "AM1 item 2: start at the lab limits (gateways 256 MiB, control-api 256 MiB); after a run that does not hold because a service was killed at or exited on its memory limit (docker oom event, die 137 after oom, or die exit 3 from -XX:+ExitOnOutOfMemoryError), raise that service's limit by 64 MiB on both sides alike (the two gateways together); limits only rise within a cell; above 1024 MiB for either service: escalate",
+    "one_side_retry": "step 0 runs both sides, go first. A later step runs first the side or sides that did not hold at the previous step and, when that holds, the other side at the same rate and limits; the step at which a level is taken has held on both sides at one rate and one pair of limits",
+    "open_levels": {
+      "100": {
+        "start_rate": 20
+      },
+      "1000": {
+        "start_rate": 50
+      },
+      "5000": {
+        "start_rate": 100
+      }
+    },
+    "other_failure": "a failure not attributed to a memory limit and not host interference (java/scripts/lab_signatures.py): calibration failure, escalate",
+    "published_under": "calibration/",
+    "rate_floor": "the rate is halved at most four times within a level (to 1/16 of the starting rate); a level that still does not hold on rate grounds escalates",
+    "rate_step": "halve the rate (same limits) after a run that does not hold with timeouts or sender lag and no memory event",
+    "start_rates_source": "the rates at which P4-3's self-test proved the load generator inside its self-saturation limits at each level (docs/java-port/phase4/P4-3.md, Limits found: 100, 1,000 and 5,000 sessions at 20, 50 and 100 commands per second); calibration only halves a rate, so no level runs above the instrument's proof",
+    "unclassified_failure": "a calibration run that does not hold for a reason other than a memory kill, timeouts or sender lag: when java/scripts/lab_signatures.py classifies it as host interference (for example the postgres start race, P4-14 not merged) the next step repeats the same rate and limits; otherwise escalate"
+  },
+  "counted_failure": {
+    "refused_attempt": "an attempt refused after its manifest line (lock timeout, prereg changed after scheduling) is a failed run of its pair (P4-5 AM4 item 3)",
+    "service_events": "P4-5 AM2 item 4: a counted run in which any service was OOM-killed, exited or restarted fails, even when the runner passed it",
+    "timeouts_and_errors": "timeouts and request errors in a counted run are results, reported by kind; they do not fail the run"
+  },
+  "decision_rule": {
+    "after_data": "the rule is not changed after seeing the data",
+    "carry_overs": "send-loop polling shows at 5000 idle sessions when the Java-minus-Go idle gateway CPU per second at 5000 sessions is a difference by this rule; CloseWatch shows when the Java-minus-Go scrape-minus-control dispatcher CPU per second is a difference by this rule",
+    "difference": "java median minus go median over the per-pair values",
+    "fit": "slopes compared the same way over the five per-pair slopes; the residuals are reported, not tested",
+    "noise_range": "for each table, statistic and side: max - min of the per-pair values of the used tries (five pairs; start to /readyz and first command: ten pairs)",
+    "rule": "a difference when |difference| > max(noise_range go, noise_range java), strictly; otherwise within noise"
+  },
+  "design_file": "P4-5 AM2 item 7: this file is written into the evidence directory and its SHA-256 recorded in window/events.jsonl before the first p4-5-cal- attempt; prereg.json embeds it (design) and its SHA-256 (design_sha256)",
+  "durations": {
+    "calibration": "the same durations as the counted cells of the level",
+    "idle": {
+      "duration_seconds": 60,
+      "pre_idle_seconds": 30
+    },
+    "open": {
+      "pre_idle_seconds": 30,
+      "steady_seconds": 180,
+      "timeout_ms": 10000,
+      "warmup_seconds": 60
+    },
+    "scrape": {
+      "pre_idle_seconds": 30,
+      "scrape_order": "control-first on even pairs, scrape-first on odd pairs (P4-16 order_for_pair)",
+      "scrape_rate_per_endpoint": 20,
+      "settle_seconds": 10,
+      "window_seconds": 120
+    },
+    "startup": {
+      "first": "A (go)",
+      "pairs": 10,
+      "reps_per_attempt": 1
+    }
+  },
+  "host": {
+    "marker": "<run-dir> host marker through java/perf/hostyield, one write per segment, until = segment end + 1 h",
+    "quiet_window": "java/perf/quietwatch --prefix p4-5- for every segment; one manifest (FRJ_PERF_MANIFEST) for the whole window"
+  },
+  "labels": {
+    "calibration": "p4-5-cal-<o100|o1000|o5000|i100|i1000|i2500|i5000>-s<step>-<go|java>",
+    "counted_pairs": "p4-5-<o100|o1000|o5000|sc|i0|i100|i1000|i2500|i5000>-[t<r>-]p<k>-<a|b>",
+    "startup": "p4-5-su-<service>-k<k>-t<r> on cell su-<service>-ab (k even) or su-<service>-ba (k odd); first command p4-5-fc-k<k>-t<r> on cell fc-ab / fc-ba; the repetitions are <label>-r0 and <label>-r1"
+  },
+  "order_in_window": [
+    "calibration open-100, open-1000, open-5000",
+    "calibration idle 100..5000",
+    "prereg.json",
+    "open-100",
+    "open-1000",
+    "open-5000",
+    "scrape",
+    "startup per service then first command",
+    "idle-0 .. idle-5000",
+    "repeats"
+  ],
+  "pair_order": "pair k runs the first side (A = go) then the other when k is even, the reverse when k is odd (perfkit.pairs)",
+  "repeat": {
+    "escalate": "a failure that is not host interference and not a memory kill at the calibrated limit; a fourth failure of one pair; a memory kill in three tries of one pair",
+    "failed": "runner exit not 0, instrument_verdict not within, any service event (oom, die, restart) during the run, or a postgres start race (P4-14 not merged): the run stays, the pair is repeated. Timeouts and errors in a counted run are results (reported by kind), not a failure",
+    "group": "one AB/BA pair; span = first run's perf start to second run's perf end",
+    "label": "<cell prefix>t<r>-p<k>-<a|b> through --only-pair k (startup: -k<k>-t<r>)",
+    "max_repeats_per_pair": 3,
+    "used_try": "the first valid try of the pair; a try after a valid try is a check failure",
+    "void": "quiet.voided_groups: a hit, a sample gap longer than three intervals, or no sample in the span; a shared :candidate tag change inside the span"
+  },
+  "runners": {
+    "calibration": "python3 -I java/loadgen/selftest/run open|idle --side go|java --label p4-5-cal-... with the cell's durations and --gateway-mem-limit-mib / --control-api-mem-limit-mib of the step (no prereg.json exists yet)",
+    "open, idle, scrape": "python3 -I java/loadgen/selftest/run pairs --prereg prereg.json --cell <cell> --label-prefix <prefix> [--only-pair k] --images images.json (P4-3 runner with P4-16): one fresh stack per run through perfkit, lab cpuset plan, the cell's overrides on both sides, A = Go image set, B = Java, device simulators Go",
+    "startup, first-command": "python3 java/perf/startup service --service <svc> | first-command --reps 1 --order AB|BA --prereg prereg.json --cell <cell of the order> --label <label> --images images.json (P4-1 with P4-16): one attempt per pair, lab limits on both sides (no override)"
+  },
+  "scrape_reading": "the scrape table is a service result: requests that miss the 1 s deadline are counted per endpoint and reported next to the services' cgroup CPU per second in both windows; the scrape instrument's parameters are the same for both sides and are not changed after preregistration",
+  "startup_reading": "start_call_to_ready_ms and started_at_to_ready_ms per repetition; a repetition ready at the first poll is an upper bound and is counted per side",
+  "statistics": {
+    "closewatch": "per side and pair: dispatcher CPU seconds per second in the scrape window minus in the control window (both 120 s, same stack); gateways reported the same way; scrape requests, errors and sender lag reported",
+    "cpu_per_1000_acks": "per service: (usage_usec at steady_until_ns - usage_usec at steady_from_ns, linear interpolation between the bracketing cgroup rows) / 1e6 / windows.steady.ack.count * 1000; the edge bias bound rate x p99.9 ack latency is reported with it",
+    "errors_timeouts": "per run and window: submitted, timeouts, receipt_less_failures, errors by kind; per side the sum and the per-run maximum",
+    "idle_cpu": "per side, count and gateway: (usage_usec at hold end - usage_usec at hold start) / 1e6 / hold seconds = CPU seconds per second; gateways summed as well",
+    "latency": "per run, per window (warmup = the first 60 s of intended send times, steady = the rest), receipt (submission to device receipt) and ack (submission to acknowledgement commit): HdrHistogram percentiles of the coordinated-omission-corrected interval logs merged over the window (checker.merge_window); per side the median of the five per-pair values",
+    "memory_fit": "per side and per pair: memory.current of the last cgroup row at or before the end of the 60 s hold, gateway-a + gateway-b summed (y) against the session count (x), and each gateway against the sessions on it (conn.csv); ordinary least squares slope (bytes per session) and intercept, residual per count; per side the median slope and intercept over the five pairs; control-api memory against the session count reported the same way (AM1 item 4)",
+    "memory_idle": "per service: mean memory.current and mean RSS (VmRSS) of the cgroup rows in the last 20 s of the pre-idle hold",
+    "memory_load": "per service: mean and maximum memory.current and RSS over the cgroup rows inside the steady window; memory.peak at the last row",
+    "percentiles": [
+      "p50",
+      "p90",
+      "p99",
+      "p99.9",
+      "max"
+    ],
+    "startup": "per side, service and pair: started_at_to_ready_ms and start_call_to_ready_ms; first command: submit_to_succeeded_ms and all_ready_to_succeeded_ms; ready_on_first_poll repetitions flagged as upper bounds",
+    "warmup_table": "per level and side: warmup p50/p99/p99.9 against steady, from the same runs"
+  }
+}

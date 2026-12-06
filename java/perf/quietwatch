@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Quiet-window monitor.
+
+Samples until SIGTERM, SIGINT or --duration. Pins itself to CPUs 28-31.
+Raw names, pids and cmdlines go to the private log. The public summary is one neutral
+JSON row per sample. The manifest file is read again on every sample, so a line appended
+after the monitor starts is visible on the next sample.
+"""
+import argparse
+import fcntl
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "java" / "scripts"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import labkit
+import privcfg
+import quiet
+import samplers
+
+SetupError = privcfg.SetupError
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def parse_manifest(text):
+    rows = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError as exc:
+            raise SetupError(f"manifest line {number} is not JSON") from exc
+    return rows
+
+
+def load_manifest(path):
+    """Read the manifest under a shared lock so an append is not seen half-written."""
+    path = pathlib.Path(path)
+    with open(path, "r") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
+        try:
+            text = handle.read()
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    return parse_manifest(text)
+
+
+def lock_holders(locks_text, dev_major, dev_minor, inode):
+    """Holder pids of FLOCK entries for this device and inode.
+
+    Major and minor are the hex fields of a `/proc/locks` line; the inode is decimal.
+    A line whose second field is `->` is a waiter, not a holder. POSIX, OFDLCK and
+    other lock types are ignored.
+    """
+    holders = set()
+    try:
+        want_major = int(dev_major)
+        want_minor = int(dev_minor)
+        want_inode = int(inode)
+    except (TypeError, ValueError):
+        return holders
+    for line in str(locks_text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 6 or parts[1] == "->" or parts[1] != "FLOCK":
+            continue
+        try:
+            pid = int(parts[4])
+            major_text, minor_text, inode_text = parts[5].split(":")
+            major = int(major_text, 16)
+            minor = int(minor_text, 16)
+            ino = int(inode_text, 10)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0 and major == want_major and minor == want_minor and ino == want_inode:
+            holders.add(pid)
+    return holders
+
+
+def read_proc_locks(root="/"):
+    """Text of `<root>/proc/locks`."""
+    return (pathlib.Path(root) / "proc" / "locks").read_text()
+
+
+def _processes_by_pid(processes):
+    found = {}
+    for proc in processes or []:
+        if proc.get("pid") is None:
+            continue
+        try:
+            found[int(proc["pid"])] = proc
+        except (TypeError, ValueError):
+            continue
+    return found
+
+
+def _ancestor_pids(start_pid, by_pid):
+    """Pids above `start_pid`. `start_pid` itself is not included."""
+    ancestors = set()
+    seen = set()
+    try:
+        current = int(start_pid)
+    except (TypeError, ValueError):
+        return ancestors
+    while current and current not in seen:
+        seen.add(current)
+        proc = by_pid.get(current)
+        if proc is None:
+            break
+        parent = proc.get("ppid")
+        if parent is None:
+            break
+        try:
+            parent = int(parent)
+        except (TypeError, ValueError):
+            break
+        if parent <= 0:
+            break
+        ancestors.add(parent)
+        current = parent
+    return ancestors
+
+
+def _matched_runner_pids(manifest, by_pid):
+    """Manifest runners whose pid and starttime both match a process-table row."""
+    found = []
+    for row in manifest or []:
+        if row.get("pid") is None or row.get("starttime") is None:
+            continue
+        try:
+            pid = int(row["pid"])
+        except (TypeError, ValueError):
+            continue
+        proc = by_pid.get(pid)
+        if proc is None:
+            continue
+        if str(proc.get("starttime") or "") != str(row["starttime"]):
+            continue
+        found.append(pid)
+    return found
+
+
+def _own_holders(holders, manifest, processes, self_pid):
+    """Split holder pids into (own, foreign).
+
+    Own: the holder is a manifest runner (pid and starttime), an ancestor of such a
+    runner, or an ancestor of self_pid. A descendant or a sibling is foreign.
+    """
+    by_pid = _processes_by_pid(processes)
+    runners = _matched_runner_pids(manifest, by_pid)
+    own_ids = set(runners)
+    for pid in runners:
+        own_ids.update(_ancestor_pids(pid, by_pid))
+    try:
+        self_id = int(self_pid) if self_pid is not None else 0
+    except (TypeError, ValueError):
+        self_id = 0
+    if self_id > 0:
+        own_ids.update(_ancestor_pids(self_id, by_pid))
+    own = set()
+    foreign = set()
+    for holder in holders:
+        try:
+            holder = int(holder)
+        except (TypeError, ValueError):
+            continue
+        if holder in own_ids:
+            own.add(holder)
+        else:
+            foreign.add(holder)
+    return own, foreign
+
+
+def _record_holders(detail, own, foreign):
+    if detail is None:
+        return
+    detail["lock_holders_own"] = sorted(own)
+    detail["lock_holders_foreign"] = sorted(foreign)
+
+
+def _exclusive_flock_blocks(path):
+    """None when `path` is missing, False when the non-blocking exclusive flock succeeds.
+
+    A missing file is not created. True means another holder blocked the flock.
+    """
+    if not os.path.exists(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def acceptance_lock_held(path, *, manifest=None, processes=None, self_pid=None,
+                         root="/", locks_text=None, detail=None):
+    """True when an exclusive flock is held by a process that is not the measurement's own.
+
+    A missing file is not held and is not created. A non-blocking exclusive flock that
+    succeeds means the lock is not held. When that flock fails, holders come from
+    `locks_text` or `<root>/proc/locks`. The lock is held unless the holder set is
+    non-empty and every holder is a manifest runner, an ancestor of a runner, or an
+    ancestor of `self_pid` (the monitor when omitted). An unreadable lock table, or a
+    failed flock with no matching holder line, counts as held.
+    """
+    if not _exclusive_flock_blocks(path):
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        _record_holders(detail, set(), set())
+        return True
+    if locks_text is None:
+        try:
+            locks_text = read_proc_locks(root)
+        except (OSError, UnicodeError):
+            _record_holders(detail, set(), set())
+            return True
+    holders = lock_holders(locks_text, os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+    if not holders:
+        _record_holders(detail, set(), set())
+        return True
+    if processes is None:
+        processes = scan_processes(root, samplers.parse_proc_stat)
+    if self_pid is None:
+        self_pid = os.getpid()
+    own, foreign = _own_holders(holders, manifest, processes, self_pid)
+    _record_holders(detail, own, foreign)
+    return bool(foreign)
+
+
+def docker_ps_rows():
+    proc = subprocess.run(
+        ["docker", "ps", "--no-trunc", "--format", "{{json .}}"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise SetupError(proc.stderr.strip() or "docker ps failed")
+    rows = []
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if line:
+            rows.append(json.loads(line))
+    return rows
+
+
+def status_uid(text):
+    for line in text.splitlines():
+        if line.startswith("Uid:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1])
+    return None
+
+
+def scan_processes(root, stat_parser):
+    """Every readable process: pid, ppid, uid, cwd, cmdline and starttime (stat field 22)."""
+    proc_root = pathlib.Path(root) / "proc"
+    rows = []
+    if not proc_root.is_dir():
+        return rows
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            status = (entry / "status").read_text()
+            stat = (entry / "stat").read_text()
+            raw = (entry / "cmdline").read_bytes()
+            cwd = os.readlink(entry / "cwd")
+            parsed = stat_parser(stat)
+        except (OSError, ValueError):
+            continue
+        uid = status_uid(status)
+        if uid is None:
+            continue
+        cmdline = [part.decode("utf-8", "surrogateescape") for part in raw.split(b"\0") if part]
+        rows.append({
+            "pid": int(entry.name),
+            "ppid": parsed["ppid"],
+            "uid": uid,
+            "cwd": cwd,
+            "cmdline": cmdline,
+            "starttime": str(parsed.get("starttime") or ""),
+        })
+    return rows
+
+
+def read_new_ledger(path, offset):
+    path = pathlib.Path(path)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return [], offset
+    if offset > len(data):
+        offset = 0
+    chunk = data[offset:]
+    records = []
+    for line in chunk.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            continue
+    return records, len(data)
+
+
+def one_sample(cfg, manifest, prefix, *, docker_ps, processes, ledger_lines, lock_held, uid):
+    return quiet.classify(
+        {
+            "docker_ps": docker_ps,
+            "processes": processes,
+            "ledger_lines": ledger_lines,
+            "lock_held": lock_held,
+            "uid": uid,
+        },
+        manifest,
+        prefix,
+        cfg,
+    )
+
+
+def append_json(path, row):
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as handle:
+        handle.write(json.dumps(row, sort_keys=True) + "\n")
+        handle.flush()
+
+
+def monitor(cfg, wp, prefix, manifest, summary_path, *, interval=5, duration=None, root="/",
+            ledger_path=None, uid=None, docker_ps=None, processes=None, lock_held=None,
+            clock=None, sleep=None, utc_now_fn=None, manifest_path=None):
+    """Sample until the duration elapses or the process is signalled. Returns the sample count."""
+    samplers.pin(samplers.DEFAULT_CPUS)
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    utc_now_fn = utc_now_fn or utc_now
+    uid = os.getuid() if uid is None else uid
+    ledger_path = pathlib.Path(ledger_path) if ledger_path is not None else labkit.default_ledger()
+    offset = ledger_path.stat().st_size if ledger_path.is_file() else 0
+    private_path = privcfg.private_log_dir(cfg, wp) / "quietwatch.jsonl"
+    stopped = {"flag": False}
+
+    def handle(signum, frame):
+        stopped["flag"] = True
+
+    previous_term = signal.signal(signal.SIGTERM, handle)
+    previous_int = signal.signal(signal.SIGINT, handle)
+    started = clock()
+    count = 0
+    try:
+        while not stopped["flag"]:
+            if duration is not None and clock() - started >= duration:
+                break
+            rows = docker_ps() if docker_ps is not None else docker_ps_rows()
+            procs = processes() if processes is not None else scan_processes(root, samplers.parse_proc_stat)
+            new_lines, offset = read_new_ledger(ledger_path, offset)
+            if manifest_path is not None:
+                manifest = load_manifest(manifest_path)
+            lock_detail = {}
+            if lock_held is not None:
+                held = lock_held()
+            else:
+                held = acceptance_lock_held(
+                    cfg["accept_lock"],
+                    manifest=manifest,
+                    processes=procs,
+                    self_pid=os.getpid(),
+                    root=root,
+                    detail=lock_detail,
+                )
+            classified = one_sample(
+                cfg, manifest, prefix, docker_ps=rows, processes=procs, ledger_lines=new_lines,
+                lock_held=held, uid=uid,
+            )
+            for key in ("lock_holders_own", "lock_holders_foreign"):
+                if key in lock_detail:
+                    classified["detail"][key] = list(lock_detail[key])
+            moment = utc_now_fn()
+            public = quiet.public_row(moment, classified)
+            private = {"utc": moment, **public, "detail": classified["detail"]}
+            append_json(private_path, private)
+            append_json(summary_path, public)
+            count += 1
+            if duration is not None and clock() - started >= duration:
+                break
+            deadline = clock() + interval
+            while not stopped["flag"] and clock() < deadline:
+                try:
+                    sleep(min(0.05, max(0.0, deadline - clock())))
+                except InterruptedError:
+                    stopped["flag"] = True
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGINT, previous_int)
+    return count
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wp", required=True)
+    parser.add_argument("--prefix", required=True)
+    parser.add_argument("--manifest", default=None)
+    parser.add_argument("--summary", required=True)
+    parser.add_argument("--interval", type=float, default=5)
+    parser.add_argument("--duration", type=float, default=None)
+    parser.add_argument("--private", default=None)
+    parser.add_argument("--root", default="/")
+    args = parser.parse_args(argv)
+    manifest_path = args.manifest or os.environ.get("FRJ_PERF_MANIFEST")
+    if not manifest_path:
+        print("quietwatch: manifest path is unset", file=sys.stderr)
+        return 2
+    if args.interval <= 0:
+        print("quietwatch: interval must be positive", file=sys.stderr)
+        return 2
+    try:
+        cfg = privcfg.load_private(args.private, os.environ)
+        manifest = load_manifest(manifest_path)
+    except SetupError as exc:
+        print(f"quietwatch: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"quietwatch: manifest is unreadable: {exc}", file=sys.stderr)
+        return 2
+    try:
+        monitor(
+            cfg, args.wp, args.prefix, manifest, args.summary,
+            interval=args.interval, duration=args.duration, root=args.root,
+            manifest_path=manifest_path,
+        )
+    except SetupError as exc:
+        print(f"quietwatch: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

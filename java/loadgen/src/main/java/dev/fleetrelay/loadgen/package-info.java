@@ -1,6 +1,5 @@
 /**
- * Simulates N devices in one process at a fixed command arrival rate and records latency with HdrHistogram.
- *
- * <p>Placeholder created in phase 0.3 so the reactor layout is fixed; filled in phase 4.
+ * Open-loop load generator: N device sessions on the gateways' gRPC Connect streams, commands submitted at a fixed
+ * arrival rate, and HdrHistogram latencies recorded against the intended send time.
  */
 package dev.fleetrelay.loadgen;

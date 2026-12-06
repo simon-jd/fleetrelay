@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Build Go and Java perf images from this worktree and write images.json.
+
+Tags are fleetrelay-perf-<service>:<go|java>-<12 characters>. The 12 characters are the commit when
+git status --porcelain is empty, otherwise the code fingerprint. Nothing is tagged :candidate and nothing is retagged.
+The host lab lock is held while building.
+
+Each build's stdout and stderr go to build-<service>-<side>.log next to images.json. The entry records that
+file name. A failed build keeps its log.
+"""
+import argparse
+import importlib.machinery
+import importlib.util
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "java" / "scripts"))
+import labkit
+
+SERVICES = ("control-api", "stream-gateway", "dispatcher", "device-sim")
+
+
+def load_builder(root):
+    """Load scripts/build-docker-lab.py from the repository. The file is not copied."""
+    path = pathlib.Path(root) / "scripts" / "build-docker-lab.py"
+    loader = importlib.machinery.SourceFileLoader("build_docker_lab", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def source_id(root):
+    """{kind, value, id12, git_sha, fingerprint}. id12 is the commit when the worktree is clean, else the fingerprint."""
+    root = pathlib.Path(root)
+    status = labkit.git_status(root)
+    head = labkit.git_head(root)
+    finger = labkit.fingerprint(root)
+    if status.strip() == "":
+        kind, value = "commit", head
+    else:
+        kind, value = "fingerprint", finger
+    return {"kind": kind, "value": value, "id12": value[:12], "git_sha": head, "fingerprint": finger}
+
+
+def perf_tag(service, side, id12):
+    if side not in ("go", "java"):
+        raise labkit.SetupError(f"side must be go or java, got {side!r}")
+    if service not in SERVICES:
+        raise labkit.SetupError(f"unknown service {service}")
+    if not id12 or len(id12) < 12:
+        raise labkit.SetupError("the image tag suffix needs 12 characters")
+    tag = f"fleetrelay-perf-{service}:{side}-{id12[:12]}"
+    if ":candidate" in tag:
+        raise labkit.SetupError("refusing to tag :candidate")
+    return tag
+
+
+def build_argv(service, side, root, id12, builder=None):
+    """The docker build command from build_command, with only the -t value replaced."""
+    root = pathlib.Path(root)
+    builder = builder or load_builder(root)
+    cmd, _image, _log = builder.build_command(
+        service, "candidate", side, root, None, root / "build" / "perf" / "images")
+    tag = perf_tag(service, side, id12)
+    rewritten = []
+    index = 0
+    replaced = 0
+    while index < len(cmd):
+        if cmd[index] == "-t":
+            rewritten.append("-t")
+            rewritten.append(tag)
+            index += 2
+            replaced += 1
+            continue
+        rewritten.append(cmd[index])
+        index += 1
+    if replaced != 1:
+        raise labkit.SetupError("build command must contain one -t")
+    if any(":candidate" in part for part in rewritten):
+        raise labkit.SetupError("refusing to tag :candidate")
+    if rewritten[:2] != ["docker", "build"]:
+        raise labkit.SetupError("refusing to retag; the command must be docker build")
+    return rewritten, tag
+
+
+def plan_builds(root, side="both", services=None, identity=None, builder=None):
+    root = pathlib.Path(root)
+    if side == "both":
+        sides = ("go", "java")
+    elif side in ("go", "java"):
+        sides = (side,)
+    else:
+        raise labkit.SetupError(f"--side must be go, java or both, got {side!r}")
+    chosen = list(services or SERVICES)
+    for service in chosen:
+        if service not in SERVICES:
+            raise labkit.SetupError(f"unknown service {service}")
+    ident = identity if identity is not None else source_id(root)
+    builder = builder or load_builder(root)
+    plans = []
+    for service in chosen:
+        for which in sides:
+            command, tag = build_argv(service, which, root, ident["id12"], builder)
+            plans.append({"service": service, "side": which, "tag": tag, "command": command, "identity": ident})
+    return plans
+
+
+def build_images(root, *, side="both", services=None, out=None, dry_run=False, lock=None, lock_timeout=3600,
+                 env=None, run=None, inspect_image=None, identity=None):
+    """Build the selected images, or with dry_run print the commands and build nothing."""
+    root = pathlib.Path(root)
+    plans = plan_builds(root, side, services, identity)
+    if dry_run:
+        for plan in plans:
+            print(" ".join(plan["command"]))
+        return plans
+    out = pathlib.Path(out) if out is not None else root / "build" / "perf" / "images" / "images.json"
+    lock_path = pathlib.Path(lock) if lock is not None else labkit.lock_path(None, env)
+
+    def _build():
+        records = []
+        log_dir = out.parent
+        log_dir.mkdir(parents=True, exist_ok=True)
+        for plan in plans:
+            log_name = f"build-{plan['service']}-{plan['side']}.log"
+            log_path = log_dir / log_name
+            stdout, err = "", ""
+            if run is None:
+                code, stdout, err = labkit.capture(plan["command"], timeout=3600)
+            else:
+                result = run(plan["command"])
+                if not isinstance(result, tuple) or len(result) not in (2, 3):
+                    raise labkit.SetupError("build runner must return (code, stderr) or (code, stdout, stderr)")
+                if len(result) == 2:
+                    code, err = result
+                else:
+                    code, stdout, err = result
+            chunks = []
+            for part in (stdout, err):
+                if not part:
+                    continue
+                text = part if str(part).endswith("\n") else str(part) + "\n"
+                chunks.append(text)
+            log_path.write_text("".join(chunks))
+            if code != 0:
+                raise labkit.SetupError(f"build {plan['tag']} exited {code}: {err}")
+            if inspect_image is None:
+                image_id = labkit.image_id(plan["tag"])
+            else:
+                image_id = inspect_image(plan["tag"])
+            if not image_id:
+                raise labkit.SetupError(f"image {plan['tag']} has no id")
+            ident = plan["identity"]
+            records.append({
+                "service": plan["service"],
+                "side": plan["side"],
+                "tag": plan["tag"],
+                "image_id": image_id,
+                "built_from": {"kind": ident["kind"], "value": ident["value"]},
+                "git_sha": ident["git_sha"],
+                "fingerprint": ident["fingerprint"],
+                "command": plan["command"],
+                "log": log_name,
+            })
+        labkit.write_json(out, records)
+        return records
+
+    with labkit.host_lock(lock_path, lock_timeout):
+        return _build()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--side", choices=("go", "java", "both"), default="both")
+    parser.add_argument("--service", action="append", default=[], help="service to build; repeatable")
+    parser.add_argument("--out", default=None, help="images.json path (default build/perf/images/images.json)")
+    parser.add_argument("--dry-run", action="store_true", help="print the build commands and build nothing")
+    parser.add_argument("--root", default=None)
+    parser.add_argument("--lock", default=None)
+    parser.add_argument("--lock-timeout", type=float, default=3600)
+    args = parser.parse_args(argv)
+    root = pathlib.Path(args.root) if args.root else ROOT
+    try:
+        build_images(root, side=args.side, services=args.service or None, out=args.out, dry_run=args.dry_run,
+                     lock=args.lock, lock_timeout=args.lock_timeout)
+    except (labkit.SetupError, labkit.CheckFailed) as exc:
+        print(f"images: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

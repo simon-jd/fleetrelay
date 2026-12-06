@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Host-yield check: write or delete the host marker, and run the four yield checks.
+
+The private configuration supplies every path. The public summary is built only from
+booleans, a count, a UTC timestamp and the SHA-256 of the private log.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "java" / "scripts"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import privcfg
+
+SetupError = privcfg.SetupError
+UNTIL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
+MINUTE = "%Y-%m-%dT%H:%MZ"
+
+
+def summary_row(utc, other_build_lock_free, gpu_lock_free, other_worker_idle, other_containers, private_log_sha256):
+    """Public summary. Callers pass booleans, a count, a UTC string and a hash, nothing else."""
+    return {
+        "utc": utc,
+        "other_build_lock_free": bool(other_build_lock_free),
+        "gpu_lock_free": bool(gpu_lock_free),
+        "other_worker_idle": bool(other_worker_idle),
+        "other_containers": int(other_containers),
+        "private_log_sha256": private_log_sha256,
+    }
+
+
+def yielded(row):
+    return bool(
+        row["other_build_lock_free"]
+        and row["gpu_lock_free"]
+        and row["other_worker_idle"]
+        and int(row["other_containers"]) == 0
+    )
+
+
+def flock_nonblocking(path):
+    """True when a non-blocking exclusive flock succeeds.
+
+    A missing file counts as free and is not created. The lock is released before return.
+    """
+    if not os.path.exists(path):
+        return True
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return True
+    finally:
+        os.close(fd)
+
+
+def default_listdir(path):
+    return os.listdir(path)
+
+
+def default_docker_ps():
+    proc = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        raise SetupError(proc.stderr.strip() or "docker ps failed")
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def evaluate(cfg, *, flock, listdir, docker_ps):
+    """The four checks. `flock(path)` is true when the lock is free."""
+    build_free = bool(flock(cfg["other_build_lock"]))
+    gpu_free = bool(flock(cfg["gpu_lock"]))
+    missing_dir = False
+    try:
+        names = [str(name) for name in listdir(cfg["other_worker_dir"])]
+    except FileNotFoundError:
+        names = []
+        missing_dir = True
+    idle = missing_dir or not any(name.endswith(".json") for name in names)
+    running = [str(name) for name in docker_ps()]
+    prefix = cfg["other_container_prefix"]
+    matched = [name for name in running if name.startswith(prefix)]
+    return {
+        "other_build_lock_free": build_free,
+        "gpu_lock_free": gpu_free,
+        "other_worker_idle": idle,
+        "other_containers": len(matched),
+        "raw": {
+            "build_lock": cfg["other_build_lock"],
+            "gpu_lock": cfg["gpu_lock"],
+            "worker_dir": cfg["other_worker_dir"],
+            "worker_names": names,
+            "worker_missing": missing_dir,
+            "prefix": prefix,
+            "docker_names": running,
+        },
+    }
+
+
+def format_raw(utc, outcome):
+    raw = outcome["raw"]
+    return "\n".join([
+        f"utc={utc}",
+        f"command=flock -n {raw['build_lock']}",
+        f"result={'free' if outcome['other_build_lock_free'] else 'busy'}",
+        f"command=flock -n {raw['gpu_lock']}",
+        f"result={'free' if outcome['gpu_lock_free'] else 'busy'}",
+        f"command=listdir {raw['worker_dir']}",
+        "result=" + ("missing" if raw["worker_missing"] else json.dumps(raw["worker_names"])),
+        "command=docker ps --format '{{.Names}}'",
+        f"prefix={raw['prefix']}",
+        f"names={json.dumps(raw['docker_names'])}",
+        f"other_containers={outcome['other_containers']}",
+        "",
+    ])
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    digest.update(pathlib.Path(path).read_bytes())
+    return digest.hexdigest()
+
+
+def run_cycle(cfg, wp, summary_path, *, flock, listdir, docker_ps, utc=None):
+    """Append the raw check to the private log and one summary row to the public path."""
+    utc = utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    outcome = evaluate(cfg, flock=flock, listdir=listdir, docker_ps=docker_ps)
+    log_path = privcfg.private_log_dir(cfg, wp) / "hostyield.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a") as handle:
+        handle.write(format_raw(utc, outcome))
+        handle.flush()
+    digest = file_sha256(log_path)
+    row = summary_row(
+        utc,
+        outcome["other_build_lock_free"],
+        outcome["gpu_lock_free"],
+        outcome["other_worker_idle"],
+        outcome["other_containers"],
+        digest,
+    )
+    summary_path = pathlib.Path(summary_path)
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(summary_path, "a") as handle:
+        handle.write(json.dumps(row, sort_keys=True) + "\n")
+    return row
+
+
+def check_loop(cfg, wp, summary_path, *, interval=300, max_hours=4, once=False, flock=None, listdir=None,
+               docker_ps=None, clock=None, sleep=None, utc_now=None, out=None):
+    """Run the four checks until all are true (0) or max-hours passes (3, `not yielded`)."""
+    flock = flock or flock_nonblocking
+    listdir = listdir or default_listdir
+    docker_ps = docker_ps or default_docker_ps
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    utc_now = utc_now or (lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+    out = out if out is not None else sys.stderr
+    limit = clock() + float(max_hours) * 3600.0
+    while True:
+        row = run_cycle(cfg, wp, summary_path, flock=flock, listdir=listdir, docker_ps=docker_ps, utc=utc_now())
+        if yielded(row):
+            return 0
+        if once or clock() >= limit:
+            print("not yielded", file=out)
+            return 3
+        sleep(interval)
+        if once or clock() >= limit:
+            print("not yielded", file=out)
+            return 3
+
+
+def format_minute(now):
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    return now.strftime(MINUTE)
+
+
+def write_marker(cfg, wp, until, now=None):
+    """Write exactly three lines: wp, start (UTC now, minute precision), until.
+
+    Refuses an until in the past or more than 48 hours ahead of that start.
+    """
+    if not UNTIL_RE.match(until or ""):
+        raise SetupError("until is not YYYY-MM-DDTHH:MMZ")
+    start = format_minute(now or datetime.now(timezone.utc))
+    start_dt = datetime.strptime(start, MINUTE).replace(tzinfo=timezone.utc)
+    until_dt = datetime.strptime(until, MINUTE).replace(tzinfo=timezone.utc)
+    if until_dt < start_dt:
+        raise SetupError("until is in the past")
+    if until_dt > start_dt + timedelta(hours=48):
+        raise SetupError("until is more than 48 hours ahead")
+    path = pathlib.Path(cfg["host_marker"])
+    text = f"wp={wp}\nstart={start}\nuntil={until}\n"
+    path.write_text(text)
+    return text
+
+
+def delete_marker(cfg, wp):
+    """Delete the host marker only when its wp= line names this WP."""
+    path = pathlib.Path(cfg["host_marker"])
+    if not path.is_file():
+        raise SetupError("host marker is missing")
+    named = [line for line in path.read_text().splitlines() if line.startswith("wp=")]
+    if named != [f"wp={wp}"]:
+        raise SetupError("host marker names another wp")
+    path.unlink()
+
+
+def _load(args):
+    try:
+        return privcfg.load_private(getattr(args, "private", None), os.environ)
+    except SetupError as exc:
+        print(f"hostyield: {exc}", file=sys.stderr)
+        return None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--private", default=None)
+    sub = parser.add_subparsers(dest="cmd")
+    write = sub.add_parser("write-marker")
+    write.add_argument("--wp", required=True)
+    write.add_argument("--until", required=True)
+    delete = sub.add_parser("delete-marker")
+    delete.add_argument("--wp", required=True)
+    check = sub.add_parser("check")
+    check.add_argument("--wp", required=True)
+    check.add_argument("--summary", required=True)
+    check.add_argument("--interval", type=float, default=300)
+    check.add_argument("--max-hours", type=float, default=4, dest="max_hours")
+    check.add_argument("--once", action="store_true")
+    args = parser.parse_args(argv)
+    if args.cmd is None:
+        parser.print_help()
+        return 2
+    cfg = _load(args)
+    if cfg is None:
+        return 2
+    try:
+        if args.cmd == "write-marker":
+            write_marker(cfg, args.wp, args.until)
+            return 0
+        if args.cmd == "delete-marker":
+            delete_marker(cfg, args.wp)
+            return 0
+        if args.cmd == "check":
+            return check_loop(
+                cfg, args.wp, args.summary, interval=args.interval, max_hours=args.max_hours, once=args.once,
+            )
+    except SetupError as exc:
+        print(f"hostyield: {exc}", file=sys.stderr)
+        return 2
+    except OSError:
+        print("hostyield: host marker cannot be updated", file=sys.stderr)
+        return 2
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,2208 @@
+#!/usr/bin/env python3
+"""P4-1 instrument self-test.
+
+One subcommand per case. A leaf case is a perf attempt: runner ``perf``, label starting with
+``p4-1-``, directory ``build/perf/<label>/``, the lab lock held, cleanup and a residual check
+on every path. run.json is written the way labkit writes it. selftest.json in that directory
+holds the measured values and the case's own pass/fail decision.
+
+An orchestrator (startup, interrupt, overrides, quiet, all) does not hold the lab lock across
+a child attempt. The child takes the same lock. Nested locks would stall.
+
+Exit 0 when the case passes its rule, 1 when the rule fails, 2 on a setup error.
+``--dry-run`` prints the planned actions and does not call docker, write a ledger line, or
+read the private configuration. ``--expect-refusal`` makes a cpuset refusal a pass for this
+runner: the attempt's own verdict stays failed.
+
+``all`` runs every case and does not stop on a failure. Labels are ``<prefix><case>``.
+"""
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "java" / "scripts"))
+sys.path.insert(0, str(HERE))
+
+import evidence_check
+import harness
+import labkit
+import perfkit
+import privcfg
+import quiet
+import samplers
+
+
+def _load_script(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+quietwatch = _load_script("quietwatch", HERE / "quietwatch")
+
+APPENDED = "-Dfrj.selftest=appended"
+XMX_APPENDED = "-Xmx1g"
+POSTGRES_IMAGE = "postgres:17.6-alpine"
+SAMPLER_CPUS = "28,29,30,31"
+SETTLE_S = 5
+CPU_SAMPLE_S = 30
+MEM_IDLE_S = 5
+MEM_AFTER_S = 10
+NOISE_HOLD_S = 15
+PARTIAL_HOLD_S = 12
+SAMPLE_GRACE_S = 6
+QUIET_A_S = 30
+QUIET_CLEAR_SAMPLES = 6
+QUIET_POLL_S = 5
+SAMPLER_SECONDS = 20
+WP = "P4-1"
+OOM_APPENDED = "-XX:-ExitOnOutOfMemoryError"
+DIRECT_APPENDED = "-XX:MaxDirectMemorySize=1g"
+NOCS_APPENDED = "-XX:-UseContainerSupport"
+OVERRIDE_CHILDREN = (
+    "-mem", "-cpu", "-jto",
+    "-neg-mismatch", "-neg-jto", "-neg-second", "-neg-hand", "-neg-xmx",
+    "-neg-oom", "-neg-direct", "-neg-nocs",
+)
+STARTUP_CHILDREN = ("-control-api", "-gateway-a", "-dispatcher", "-first")
+CASE_SUFFIXES = {
+    "accuracy-cpu": (),
+    "accuracy-mem": (),
+    "cpuset": (),
+    "cpuset-refusal": (),
+    "startup": STARTUP_CHILDREN,
+    "interrupt": ("-child",),
+    "overrides": OVERRIDE_CHILDREN,
+    "quiet": ("-m1", "-m2"),
+    "hostyield": (),
+    "samplers-go": (),
+    "samplers-java": (),
+}
+
+
+def require_labels(*labels):
+    for label in labels:
+        if not isinstance(label, str) or not label.startswith("p4-1-"):
+            raise labkit.SetupError(f"label must start with p4-1-, got {label!r}")
+        if not harness.LABEL_RE.match(label):
+            raise labkit.SetupError(f"label must match {harness.LABEL_RE.pattern}, got {label!r}")
+
+
+def require_images(path):
+    if not path or not pathlib.Path(path).is_file():
+        raise labkit.SetupError("images.json is missing")
+    return str(path)
+
+
+def make_attempt(label, role):
+    require_labels(label)
+    out = labkit.default_out(ROOT, "perf", label)
+    ledger = labkit.resolve_ledger(label, None, os.environ)
+    extra = {"role": role} if role else None
+    return labkit.Attempt("perf", label, out, ROOT, ledger, extra=extra)
+
+
+def write_selftest(attempt, payload):
+    if attempt is None:
+        return
+    payload = dict(payload)
+    payload["label"] = attempt.label
+    labkit.write_json(attempt.out / "selftest.json", payload)
+
+
+def _host_state_body(attempt, body):
+    def wrapped(current):
+        perfkit.record_host_state(current, ROOT, "before")
+        return body(current)
+    return wrapped
+
+
+def _host_state_cleanup(cleanup):
+    def wrapped(current):
+        problems = list(cleanup(current) or [])
+        try:
+            perfkit.record_host_state(current, ROOT, "after")
+        except labkit.SetupError as exc:
+            problems.append(str(exc))
+        return problems
+    return wrapped
+
+
+def run_leaf(attempt, body, cleanup):
+    perfkit.pin_runner(attempt)
+    return labkit.run_attempt(
+        attempt, _host_state_body(attempt, body), _host_state_cleanup(cleanup),
+        lock=labkit.lock_path(None),
+    )
+
+
+def run_orchestrator(attempt, body, cleanup):
+    """No lab lock: children call run_attempt and take it themselves."""
+    perfkit.pin_runner(attempt)
+    return labkit.run_attempt(
+        attempt, _host_state_body(attempt, body), _host_state_cleanup(cleanup), lock=None,
+    )
+
+
+def docker_text(argv, timeout=60):
+    code, out, err = labkit.capture(argv, timeout=timeout)
+    if code != 0:
+        detail = (err or out or "").strip().splitlines()
+        tail = detail[-1] if detail else ""
+        raise labkit.SetupError(f"{argv[0]} {argv[1] if len(argv) > 1 else ''} exited {code} {tail}".strip())
+    return out or ""
+
+
+def name_resources(name):
+    """Containers, networks and volumes whose names match ``name`` (docker's name filter)."""
+    found = {}
+    specs = (
+        ("containers", ["docker", "ps", "-a", "--filter", f"name={name}", "--format", "{{.Names}}"]),
+        ("networks", ["docker", "network", "ls", "--filter", f"name={name}", "--format", "{{.Name}}"]),
+        ("volumes", ["docker", "volume", "ls", "--filter", f"name={name}", "--format", "{{.Name}}"]),
+    )
+    for kind, argv in specs:
+        code, out, err = labkit.capture(argv, timeout=60)
+        if code != 0:
+            raise labkit.SetupError(f"{' '.join(argv[:3])} exited {code}")
+        found[kind] = sorted(line.strip() for line in (out or "").splitlines() if line.strip())
+    return found
+
+
+def live_lists(project):
+    return {"project": labkit.project_resources(project), "name": name_resources(project)}
+
+
+def lists_empty(node):
+    if not isinstance(node, dict):
+        return False
+    return all(not node.get(key) for key in ("containers", "networks", "volumes"))
+
+
+def all_empty(lists):
+    return lists_empty(lists.get("project")) and lists_empty(lists.get("name"))
+
+
+def project_empty(label):
+    return all_empty(live_lists(labkit.project_name(label)))
+
+
+def remove_container(name):
+    if not str(name).startswith("frj-"):
+        raise labkit.SetupError("refusing to remove a container outside frj-")
+    code, _out, err = labkit.capture(["docker", "rm", "-f", name], timeout=60)
+    if code not in (0, 1):
+        raise labkit.SetupError(f"docker rm -f exited {code} {(err or '').strip()}")
+
+
+def stop_process(proc, grace=10):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.send_signal(signal.SIGTERM)
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def read_run(attempt):
+    path = attempt.path
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_rows(path):
+    return evidence_check._read_csv_gz(path)
+
+
+def image_tag(images, service, side):
+    for rec in perfkit.load_images(images):
+        if rec.get("service") == service and rec.get("side") == side:
+            return rec.get("tag")
+    raise labkit.SetupError(f"images.json has no {service} {side} image")
+
+
+def service_tags(images, side, services):
+    tags = {}
+    for service in services:
+        key = perfkit.SERVICE_IMAGE.get(service)
+        if key is None:
+            raise labkit.SetupError(f"no image service for {service}")
+        which = side
+        tags[service] = image_tag(images, key, which)
+    return tags
+
+
+def flag_limits(images, side, override_path, cpuset_plan):
+    """expected_stack rows for the base file plus this case's override, if it has one."""
+    compose_env = perfkit.stack_environment(dict(os.environ), side, "go", images)
+    limits_cfg = perfkit.merged_config(
+        ROOT, override_path, env=compose_env, include_stack=False)
+    return perfkit.expected_stack(limits_cfg, cpuset_plan=cpuset_plan)
+
+
+def verify_up(records, images, side, override_path, cpuset_plan):
+    compose_env = perfkit.stack_environment(dict(os.environ), side, "go", images)
+    limits_cfg = perfkit.merged_config(
+        ROOT, override_path, env=compose_env, include_stack=False)
+    records_json = perfkit.load_images(images)
+    wanted = [
+        rec["tag"] for rec in records_json
+        if (rec.get("service") != "device-sim" and rec.get("side") == side)
+        or (rec.get("service") == "device-sim" and rec.get("side") == "go")
+    ]
+    verified = perfkit.verify_images(images, wanted)
+    by_key = {
+        (rec["service"], rec["side"]): verified[rec["tag"]]
+        for rec in records_json if rec.get("tag") in verified
+    }
+    image_ids = perfkit.service_image_ids(side, "go", by_key)
+    expected = perfkit.expected_stack(limits_cfg, image_ids, cpuset_plan=cpuset_plan)
+    containers = {service: row["container_id"] for service, row in records.items()}
+    perfkit.verify_stack(
+        containers, expected,
+        inspect_container=perfkit.docker_inspect_container,
+        read_text=perfkit.read_host_text,
+    )
+
+
+def flags_cleared(label):
+    code, out, err = labkit.capture(
+        ["docker", "ps", "-a", "--filter", f"name=frj-{label}-flags-", "--format", "{{.Names}}"],
+        timeout=60,
+    )
+    if code != 0:
+        raise labkit.SetupError(f"docker ps exited {code} {(err or '').strip()}")
+    return [line.strip() for line in (out or "").splitlines() if line.strip()] == []
+
+
+def private_copy(source, filename, **replacements):
+    cfg = privcfg.load_private(source, os.environ)
+    for key, value in replacements.items():
+        if key not in cfg:
+            raise labkit.SetupError(f"private configuration is missing {key}")
+        cfg[key] = value
+    dest = ROOT / "build" / "perf" / filename
+    resolved = dest.resolve()
+    base = (ROOT / "build" / "perf").resolve()
+    if resolved != base and base not in resolved.parents:
+        raise labkit.SetupError("private copy must stay under build/perf")
+    labkit.write_json(dest, cfg)
+    return dest
+
+
+_HOLD_LOCK = (
+    "import fcntl, os, sys, time\n"
+    "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)\n"
+    "try:\n"
+    "    fcntl.flock(fd, fcntl.LOCK_EX)\n"
+    "    time.sleep(float(sys.argv[2]))\n"
+    "finally:\n"
+    "    fcntl.flock(fd, fcntl.LOCK_UN)\n"
+    "    os.close(fd)\n"
+)
+
+
+def hold_file_lock(path, seconds):
+    """Hold an exclusive flock from a child process for `seconds`.
+
+    The quiet-case caller is a manifest runner. A lock it held itself would be its
+    own and would not be a hit, so the noise hold is a child of that runner.
+    """
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _HOLD_LOCK, str(path), str(seconds)],
+            timeout=float(seconds) + 60,
+            close_fds=True,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise labkit.SetupError(f"lock hold timed out: {exc}") from exc
+    if proc.returncode != 0:
+        raise labkit.SetupError(f"lock hold exited {proc.returncode}")
+
+
+def start_sampler(csv_path, spec_path, duration):
+    log_path = pathlib.Path(str(csv_path) + ".log")
+    handle = open(log_path, "w")
+    cmd = [
+        sys.executable, str(HERE / "samplers.py"), "cgroup",
+        "--out", str(csv_path),
+        "--interval", "1",
+        "--duration", str(duration),
+        "--spec", str(spec_path),
+        "--cpus", SAMPLER_CPUS,
+    ]
+    proc = subprocess.Popen(cmd, stdout=handle, stderr=subprocess.STDOUT)
+    return proc, handle
+
+
+def wait_sampler(proc, handle, timeout):
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop_process(proc)
+        code = proc.poll()
+    finally:
+        handle.close()
+    if code not in (0, None):
+        raise labkit.SetupError(f"cgroup sampler exited {code}")
+
+
+def container_pid(name):
+    info = perfkit.docker_inspect_container(name)
+    pid = int((info.get("State") or {}).get("Pid") or 0)
+    if pid <= 0:
+        raise labkit.SetupError(f"{name} has no pid")
+    return pid
+
+
+def write_spec(path, name, service, pid):
+    payload = {
+        "containers": [{"name": name, "service": service, "pid": pid}],
+        "addresses": {},
+    }
+    labkit.write_json(path, payload)
+
+
+# --- accuracy ---------------------------------------------------------------------------------------------------
+
+def accuracy_cpu(label, dry_run=False):
+    require_labels(label)
+    name = f"frj-{label}-cpu"
+    if dry_run:
+        print(
+            f"docker run -d --name {name} --cpus 0.5 --cpuset-cpus 24 --pull never "
+            f"{POSTGRES_IMAGE} sh -c 'while :; do :; done'"
+        )
+        print(f"settle {SETTLE_S}s; cgroup sampler {CPU_SAMPLE_S}s at 1s; "
+              f"cpu_cores in [{evidence_check.CPU_LOW}, {evidence_check.CPU_HIGH}]")
+        print(f"docker rm -f {name}")
+        return 0
+    created = []
+    sampler = {"proc": None, "handle": None}
+    payload = {
+        "case": "accuracy-cpu",
+        "label": label,
+        "container": name,
+        "csv": "cgroup.csv.gz",
+        "passed": False,
+    }
+    attempt = make_attempt(label, "accuracy-cpu")
+
+    def cleanup(_current):
+        problems = []
+        stop_process(sampler["proc"])
+        handle = sampler["handle"]
+        if handle is not None and not handle.closed:
+            handle.close()
+        for item in created:
+            try:
+                remove_container(item)
+            except labkit.SetupError as exc:
+                problems.append(str(exc))
+        if created:
+            try:
+                left = name_resources(created[0]).get("containers") or []
+            except labkit.SetupError as exc:
+                problems.append(str(exc))
+                left = []
+            if name in left:
+                problems.append(f"{name} left after cleanup")
+        return problems
+
+    def body(current):
+        docker_text([
+            "docker", "run", "-d", "--name", name, "--cpus", "0.5", "--cpuset-cpus", "24",
+            "--pull", "never", POSTGRES_IMAGE, "sh", "-c", "while :; do :; done",
+        ], timeout=120)
+        created.append(name)
+        time.sleep(SETTLE_S)
+        pid = container_pid(name)
+        spec = current.out / "spec.json"
+        write_spec(spec, name, "cpu", pid)
+        csv_path = current.out / "cgroup.csv.gz"
+        proc, handle = start_sampler(csv_path, spec, CPU_SAMPLE_S)
+        sampler["proc"] = proc
+        sampler["handle"] = handle
+        wait_sampler(proc, handle, CPU_SAMPLE_S + 60)
+        sampler["proc"] = None
+        table = [row for row in load_rows(csv_path) if row.get("container") == name]
+        cores, window_s = evidence_check._cpu_cores(table)
+        payload["cpu_cores"] = cores
+        payload["window_s"] = window_s
+        print(f"accuracy-cpu {label}: cpu_cores {cores:.6f} window_s {window_s:.3f}")
+        inside = evidence_check.CPU_LOW <= cores <= evidence_check.CPU_HIGH
+        window_ok = evidence_check.WINDOW_MIN_S <= window_s <= evidence_check.WINDOW_MAX_S
+        if not (inside and window_ok):
+            raise labkit.CheckFailed(
+                f"cpu_cores {cores:.6f} window_s {window_s:.3f} outside 0.45-0.55 over 30 s")
+        payload["passed"] = True
+        return 0
+
+    try:
+        return run_leaf(attempt, body, cleanup)
+    finally:
+        write_selftest(attempt, payload)
+
+
+def accuracy_mem(label, dry_run=False):
+    require_labels(label)
+    name = f"frj-{label}-mem"
+    if dry_run:
+        print(
+            f"docker run -d --name {name} --memory 256m --shm-size 128m --pull never "
+            f"{POSTGRES_IMAGE} sleep 180"
+        )
+        print(f"sample idle {MEM_IDLE_S}s; docker exec dd {evidence_check.MEM_ALLOC_MIB} MiB; sample {MEM_AFTER_S}s; "
+              f"mean delta >= {evidence_check.MEM_DELTA} and <= {evidence_check.MEM_HIGH}")
+        print(f"docker rm -f {name}")
+        return 0
+    created = []
+    sampler = {"proc": None, "handle": None}
+    payload = {
+        "case": "accuracy-mem",
+        "label": label,
+        "container": name,
+        "csv": "memory.csv.gz",
+        "passed": False,
+    }
+    attempt = make_attempt(label, "accuracy-mem")
+
+    def cleanup(_current):
+        problems = []
+        stop_process(sampler["proc"])
+        handle = sampler["handle"]
+        if handle is not None and not handle.closed:
+            handle.close()
+        for item in created:
+            try:
+                remove_container(item)
+            except labkit.SetupError as exc:
+                problems.append(str(exc))
+        if name in created:
+            try:
+                left = name_resources(name).get("containers") or []
+            except labkit.SetupError as exc:
+                problems.append(str(exc))
+                left = []
+            if name in left:
+                problems.append(f"{name} left after cleanup")
+        return problems
+
+    def body(current):
+        docker_text([
+            "docker", "run", "-d", "--name", name, "--memory", "256m", "--shm-size", "128m",
+            "--pull", "never", POSTGRES_IMAGE, "sleep", "180",
+        ], timeout=120)
+        created.append(name)
+        pid = container_pid(name)
+        spec = current.out / "spec.json"
+        write_spec(spec, name, "mem", pid)
+        csv_path = current.out / "memory.csv.gz"
+        duration = MEM_IDLE_S + MEM_AFTER_S + 30
+        proc, handle = start_sampler(csv_path, spec, duration)
+        sampler["proc"] = proc
+        sampler["handle"] = handle
+        time.sleep(MEM_IDLE_S)
+        before_mark = time.monotonic_ns()
+        code, _out, err = labkit.capture(
+            ["docker", "exec", name, "dd", "if=/dev/zero", "of=/dev/shm/fill", "bs=1M", f"count={evidence_check.MEM_ALLOC_MIB}"],
+            timeout=60,
+        )
+        after_mark = time.monotonic_ns()
+        if code != 0:
+            raise labkit.SetupError(f"dd exited {code} {(err or '').strip()}")
+        time.sleep(MEM_AFTER_S)
+        stop_process(proc, grace=15)
+        if handle is not None and not handle.closed:
+            handle.close()
+        sampler["proc"] = None
+        if not csv_path.is_file():
+            raise labkit.SetupError("memory sampler wrote no csv")
+        before_mean, after_mean = evidence_check._memory_means(load_rows(csv_path), before_mark, after_mark)
+        delta = after_mean - before_mean
+        payload["before_mono_ns_max"] = before_mark
+        payload["after_mono_ns_min"] = after_mark
+        payload["mean_before"] = before_mean
+        payload["mean_after"] = after_mean
+        payload["delta"] = delta
+        print(f"accuracy-mem {label}: mean_before {before_mean:.3f} mean_after {after_mean:.3f} delta {delta:.3f}")
+        if before_mark >= after_mark:
+            raise labkit.SetupError("memory windows overlap")
+        payload["allocated_mib"] = evidence_check.MEM_ALLOC_MIB
+        if delta < evidence_check.MEM_DELTA:
+            raise labkit.CheckFailed(f"memory delta {delta:.3f} is below 64 MiB")
+        if delta > evidence_check.MEM_HIGH:
+            raise labkit.CheckFailed(f"memory delta {delta:.3f} is above {evidence_check.MEM_HIGH}")
+        payload["passed"] = True
+        return 0
+
+    try:
+        return run_leaf(attempt, body, cleanup)
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- cpuset -----------------------------------------------------------------------------------------------------
+
+def bad_stack_text():
+    source = (HERE / "compose.perf.yml").read_text()
+    old = '  control-api:\n    cpuset: "0-1"\n'
+    new = '  control-api:\n    cpuset: "20-21"\n'
+    if old not in source:
+        raise labkit.SetupError("compose.perf.yml has no control-api lab cpuset")
+    return source.replace(old, new, 1)
+
+
+def refusal_of(attempt):
+    run = read_run(attempt)
+    failure = run.get("failure") or {}
+    step = str(failure.get("step") or "")
+    steps = [item.get("step") for item in run.get("steps") or []]
+    services = run.get("services") or {}
+    measured = bool(services) or any(name in ("sampler", "measure") for name in steps)
+    refused = run.get("verdict") == "failed" and "cpuset" in step and not measured
+    return refused, str(failure.get("error") or "")
+
+
+def cpuset_case(label, side, images, stack_file=None, expect_refusal=False, dry_run=False):
+    require_labels(label)
+    if side not in ("go", "java"):
+        raise labkit.SetupError(f"side must be go or java, got {side!r}")
+    if dry_run:
+        print(f"perfkit up side {side} label {label} images {images} stack {stack_file or 'compose.perf.yml'}")
+        if expect_refusal or stack_file:
+            print("cpuset check refuses a stack whose cpuset differs from the lab plan before measurement")
+        else:
+            print("verify_stack; record inspect CpusetCpus and cgroup cpuset.cpus.effective; perfkit down")
+        return 0
+    images = require_images(images)
+    for service, expected in evidence_check.LAB_PLAN.items():
+        live = perfkit.PLANS["lab"].get(service)
+        if evidence_check.cpu_set(live) != evidence_check.cpu_set(expected):
+            raise labkit.SetupError(f"lab plan table differs for {service}")
+    payload = {
+        "case": "cpuset",
+        "label": label,
+        "side": side,
+        "expected_refusal": bool(expect_refusal),
+        "passed": False,
+    }
+    attempt = make_attempt(label, "cpuset")
+    state = {"stack": stack_file}
+
+    def cleanup(current):
+        try:
+            return list(perfkit.down(
+                label, ROOT, attempt=current, stack_file=state["stack"]) or [])
+        except Exception as exc:
+            return [f"cleanup raised {type(exc).__name__}: {exc}"]
+
+    def body(current):
+        stack = stack_file
+        if expect_refusal and not stack:
+            stack = str(current.out / "stack-bad.yml")
+            pathlib.Path(stack).write_text(bad_stack_text())
+        state["stack"] = stack
+        try:
+            records = perfkit.up(
+                side, label, root=ROOT, device_side="go", images=images,
+                attempt=current, stack_file=stack, cpuset_plan="lab",
+            )
+        except labkit.CheckFailed as exc:
+            payload["refusal"] = str(exc)
+            raise
+        if expect_refusal:
+            payload["refusal"] = ""
+            return 1
+        verify_up(records, images, side, None, "lab")
+        rows = []
+        for service, expected in evidence_check.LAB_PLAN.items():
+            info = perfkit.docker_inspect_container(records[service]["container_id"])
+            host = info.get("HostConfig") or {}
+            inspect_cpus = host.get("CpusetCpus")
+            pid = int((info.get("State") or {}).get("Pid") or 0)
+            cgroup = None
+            if pid:
+                cgroup = perfkit.read_cgroup_limits(pid, perfkit.read_host_text)["cpuset.cpus.effective"]
+            elif service != "migrate":
+                raise labkit.SetupError(f"{service} has no pid")
+            rows.append({
+                "service": service,
+                "inspect_cpuset": inspect_cpus,
+                "cgroup_cpuset": cgroup,
+            })
+            if evidence_check.cpu_set(inspect_cpus) != evidence_check.cpu_set(expected):
+                raise labkit.CheckFailed(f"{service} inspect cpuset {inspect_cpus}")
+            if cgroup is None:
+                if service != "migrate":
+                    raise labkit.CheckFailed(f"{service} cgroup cpuset missing")
+            elif evidence_check.cpu_set(cgroup) != evidence_check.cpu_set(expected):
+                raise labkit.CheckFailed(f"{service} cgroup cpuset {cgroup}")
+        payload["containers"] = rows
+        print(f"cpuset {label}: {len(rows)} services match the lab plan")
+        payload["passed"] = True
+        return 0
+
+    try:
+        code = run_leaf(attempt, body, cleanup)
+        if expect_refusal:
+            refused, text = refusal_of(attempt)
+            payload["refusal"] = payload.get("refusal") or text
+            empty = project_empty(label)
+            payload["passed"] = bool(refused and empty)
+            print(f"cpuset refusal {label}: refused {refused} empty {empty}")
+            if refused and empty:
+                return 0
+            if not attempt.path.is_file():
+                return 2
+            run = read_run(attempt)
+            if run.get("verdict") == "error" and not refused:
+                return 2
+            return 1
+        payload["passed"] = code == 0 and payload.get("passed", False)
+        return code
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- startup ----------------------------------------------------------------------------------------------------
+
+def startup_case(label, images, reps=3, dry_run=False):
+    require_labels(label, *(label + suffix for suffix in STARTUP_CHILDREN))
+    if reps != 3:
+        raise labkit.SetupError("reps must be 3")
+    children = {
+        "control-api": label + "-control-api",
+        "gateway-a": label + "-gateway-a",
+        "dispatcher": label + "-dispatcher",
+    }
+    first = label + "-first"
+    if dry_run:
+        for service, child in children.items():
+            print(f"startup service --service {service} --label {child} --reps 3 --order AB")
+        print(f"startup first-command --label {first} --reps 1 --order AB")
+        print(evidence_check.GATEWAY_B_NOTE)
+        return 0
+    images = require_images(images)
+    payload = {
+        "case": "startup",
+        "label": label,
+        "gateway_b": evidence_check.GATEWAY_B_NOTE,
+        "attempts": list(children.values()) + [first],
+        "services": {},
+        "first_command": {},
+        "passed": False,
+    }
+    procs = []
+    attempt = make_attempt(label, "orchestrator")
+
+    def cleanup(_current):
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.send_signal(signal.SIGINT)
+                except OSError:
+                    pass
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=180)
+                except subprocess.TimeoutExpired:
+                    stop_process(proc)
+        return []
+
+    def launch(cmd, log_path):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(log_path, "w")
+        proc = subprocess.Popen(cmd, stdout=handle, stderr=subprocess.STDOUT)
+        procs.append(proc)
+        try:
+            code = proc.wait(timeout=7200)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.send_signal(signal.SIGINT)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=180)
+            except subprocess.TimeoutExpired:
+                stop_process(proc)
+            raise labkit.SetupError(f"{pathlib.Path(cmd[1]).name} timed out")
+        finally:
+            handle.close()
+        return code
+
+    def body(current):
+        failed = 0
+        setup = 0
+        for service, child in children.items():
+            cmd = [
+                sys.executable, str(HERE / "startup"), "service",
+                "--service", service, "--label", child, "--reps", "3", "--order", "AB",
+                "--root", str(ROOT), "--images", images,
+            ]
+            try:
+                code = launch(cmd, current.out / f"{service}.log")
+            except labkit.SetupError as exc:
+                print(f"startup {child}: {exc}", file=sys.stderr)
+                code = 2
+            print(f"startup {child}: exit {code}")
+            path = labkit.default_out(ROOT, "perf", child) / "startup.json"
+            grouped = {"go": [], "java": []}
+            if path.is_file():
+                for row in json.loads(path.read_text()):
+                    side = row.get("side")
+                    if side not in grouped:
+                        continue
+                    grouped[side].append({
+                        "started_at_to_ready_ms": row.get("started_at_to_ready_ms"),
+                        "start_call_to_ready_ms": row.get("start_call_to_ready_ms"),
+                        "first_log_line_ms": row.get("first_log_line_ms"),
+                        "address_known_ms": row.get("address_known_ms"),
+                        "first_poll_ms": row.get("first_poll_ms"),
+                        "docker_start_return_ms": row.get("docker_start_return_ms"),
+                        "ready_on_first_poll": row.get("ready_on_first_poll"),
+                        "polls": row.get("polls"),
+                    })
+            payload["services"][service] = {
+                side: {"repetitions": grouped[side]} for side in ("go", "java")
+            }
+            for side in ("go", "java"):
+                evidence_check.print_startup_side(label, service, side, grouped[side])
+            if code == 1:
+                failed = 1
+            elif code != 0:
+                setup = code or 2
+        cmd = [
+            sys.executable, str(HERE / "startup"), "first-command",
+            "--label", first, "--reps", "1", "--order", "AB",
+            "--root", str(ROOT), "--images", images,
+        ]
+        try:
+            code = launch(cmd, current.out / "first-command.log")
+        except labkit.SetupError as exc:
+            print(f"startup {first}: {exc}", file=sys.stderr)
+            code = 2
+        print(f"startup {first}: exit {code}")
+        path = labkit.default_out(ROOT, "perf", first) / "startup.json"
+        first_rows = {}
+        if path.is_file():
+            for row in json.loads(path.read_text()):
+                side = row.get("side")
+                if side in ("go", "java"):
+                    first_rows[side] = {
+                        "submit_to_succeeded_ms": row.get("submit_to_succeeded_ms"),
+                        "all_ready_to_succeeded_ms": row.get("all_ready_to_succeeded_ms"),
+                    }
+        payload["first_command"] = first_rows
+        if code == 1:
+            failed = 1
+        elif code != 0:
+            setup = code or 2
+        complete = True
+        for service in evidence_check.STARTUP_SERVICES:
+            for side in evidence_check.SIDES:
+                reps_rows = payload["services"].get(service, {}).get(side, {}).get("repetitions") or []
+                if len(reps_rows) != 3:
+                    complete = False
+        for side in evidence_check.SIDES:
+            row = payload["first_command"].get(side) or {}
+            if "submit_to_succeeded_ms" not in row or "all_ready_to_succeeded_ms" not in row:
+                complete = False
+        if setup and not failed:
+            return 2
+        if failed or setup or not complete:
+            raise labkit.CheckFailed("startup repetitions are incomplete")
+        payload["passed"] = True
+        return 0
+
+    try:
+        return run_orchestrator(attempt, body, cleanup)
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- interrupt --------------------------------------------------------------------------------------------------
+
+def interrupt_child(label, images, side):
+    require_labels(label)
+    if side not in ("go", "java"):
+        raise labkit.SetupError(f"side must be go or java, got {side!r}")
+    images = require_images(images)
+    payload = {"case": "interrupt", "label": label, "role": "interrupt-child", "passed": False}
+    attempt = make_attempt(label, "interrupt-child")
+    project = labkit.project_name(label)
+
+    def cleanup(current):
+        problems = []
+        try:
+            problems.extend(perfkit.down(label, ROOT, attempt=current) or [])
+        except Exception as exc:
+            problems.append(f"cleanup raised {type(exc).__name__}: {exc}")
+        try:
+            lists = live_lists(project)
+        except labkit.SetupError as exc:
+            lists = {"project": {}, "name": {}}
+            problems.append(str(exc))
+        current.record["residual_lists"] = lists
+        current.save()
+        if not all_empty(lists):
+            problems.append("residual lists are not empty")
+        return problems
+
+    def body(current):
+        with current.stage("up"):
+            perfkit.up(side, label, root=ROOT, device_side="go", images=images, attempt=current)
+        while True:
+            time.sleep(0.5)
+
+    try:
+        code = run_leaf(attempt, body, cleanup)
+        payload["passed"] = code == 2 and read_run(attempt).get("verdict") == "interrupted"
+        return code
+    finally:
+        write_selftest(attempt, payload)
+
+
+def interrupt_case(label, images, side, dry_run=False):
+    require_labels(label, label + "-child")
+    if side not in ("go", "java"):
+        raise labkit.SetupError(f"side must be go or java, got {side!r}")
+    child = label + "-child"
+    if dry_run:
+        print(f"child perfkit up side {side} label {child}")
+        print("wait until run.json services are set; SIGINT the child; expect verdict interrupted and exit 2")
+        print(f"docker ps/network/volume filtered by project and name {labkit.project_name(child)} are empty")
+        return 0
+    images = require_images(images)
+    payload = {
+        "case": "interrupt",
+        "label": label,
+        "role": "orchestrator",
+        "child_label": child,
+        "passed": False,
+    }
+    procs = []
+    attempt = make_attempt(label, "orchestrator")
+
+    def cleanup(_current):
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    os.kill(proc.pid, signal.SIGINT)
+                except OSError:
+                    pass
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=180)
+                except subprocess.TimeoutExpired:
+                    stop_process(proc)
+        return []
+
+    def body(current):
+        cmd = [
+            sys.executable, str(pathlib.Path(__file__).resolve()), "_interrupt-child",
+            "--label", child, "--images", images, "--side", side,
+        ]
+        log = open(current.out / "child.log", "w")
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+        procs.append(proc)
+        run_path = labkit.default_out(ROOT, "perf", child) / "run.json"
+        deadline = time.monotonic() + 900
+        ready = False
+        code = None
+        try:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if run_path.is_file():
+                    try:
+                        data = json.loads(run_path.read_text())
+                    except ValueError:
+                        data = {}
+                    if isinstance(data, dict) and data.get("services"):
+                        ready = True
+                        break
+                time.sleep(0.5)
+            if not ready:
+                raise labkit.SetupError("interrupt child did not finish up")
+            try:
+                os.kill(proc.pid, signal.SIGINT)
+            except OSError as exc:
+                raise labkit.SetupError(f"SIGINT to the interrupt child failed: {exc}") from exc
+            try:
+                code = proc.wait(timeout=180)
+            except subprocess.TimeoutExpired:
+                stop_process(proc)
+                raise labkit.SetupError("interrupt child did not exit after SIGINT")
+        finally:
+            log.close()
+        run = {}
+        if run_path.is_file():
+            try:
+                run = json.loads(run_path.read_text())
+            except ValueError:
+                run = {}
+        project = labkit.project_name(child)
+        live = live_lists(project)
+        recorded = run.get("residual_lists") or {}
+        payload["child_verdict"] = run.get("verdict")
+        payload["child_exit_code"] = code
+        payload["residual_lists"] = recorded
+        payload["live_empty"] = all_empty(live)
+        ok = (
+            code == 2
+            and run.get("verdict") == "interrupted"
+            and lists_empty(recorded.get("project"))
+            and lists_empty(recorded.get("name"))
+            and all_empty(live)
+        )
+        print(f"interrupt {child}: verdict {run.get('verdict')} exit {code} empty {ok}")
+        if not ok:
+            raise labkit.CheckFailed(
+                f"interrupt child verdict {run.get('verdict')} exit {code}")
+        payload["passed"] = True
+        return 0
+
+    try:
+        return run_orchestrator(attempt, body, cleanup)
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- overrides --------------------------------------------------------------------------------------------------
+
+def write_prereg(directory, payload):
+    labkit.write_json(pathlib.Path(directory) / "prereg.json", payload)
+
+
+def negative_result(attempt, label, refused):
+    empty = project_empty(label)
+    flags_ok = flags_cleared(label)
+    run = read_run(attempt)
+    failure = run.get("failure") or {}
+    verdict_ok = run.get("verdict") in ("failed", "error") and not (run.get("services") or {}) and failure.get("step")
+    return empty, flags_ok, bool(refused and verdict_ok and empty and flags_ok), run
+
+
+def run_negative(label, role, work):
+    """Refuse before compose. ``work`` raises CheckFailed or SetupError on the expected refusal."""
+    payload = {
+        "case": "overrides",
+        "label": label,
+        "role": role,
+        "expected_refusal": True,
+        "passed": False,
+        "project_empty": False,
+    }
+    attempt = make_attempt(label, role)
+    state = {"refused": False, "text": ""}
+
+    def cleanup(_current):
+        return []
+
+    def body(current):
+        try:
+            work(current, state)
+        except (labkit.CheckFailed, labkit.SetupError) as exc:
+            state["refused"] = True
+            state["text"] = str(exc)
+            raise
+        state["refused"] = False
+        return 1
+
+    try:
+        code = run_leaf(attempt, body, cleanup)
+        empty, flags_ok, ok, _run = negative_result(attempt, label, state["refused"])
+        payload["refusal"] = state["text"]
+        payload["project_empty"] = empty
+        payload["flags_removed"] = flags_ok
+        payload["passed"] = ok
+        print(f"overrides {role} {label}: refused {state['refused']} empty {empty} flags_clear {flags_ok}")
+        if ok:
+            return 0
+        if not attempt.path.is_file():
+            return 2
+        if not state["refused"] and code == 2:
+            return 2
+        return 1
+    finally:
+        write_selftest(attempt, payload)
+
+
+def neg_mismatch(label, _images):
+    def work(current, _state):
+        prereg = {"kind": "go-vs-java", "overrides": {}, "parameters": {}}
+        write_prereg(current.out, prereg)
+        run_a = {
+            "kind": "go-vs-java", "variant": "A", "image_set": "go",
+            "overrides": {"gateway_mem_limit_mib": 192}, "parameters": {},
+        }
+        run_b = {
+            "kind": "go-vs-java", "variant": "B", "image_set": "java",
+            "overrides": {"gateway_mem_limit_mib": 256}, "parameters": {},
+        }
+        perfkit.check_pair(run_a, run_b, prereg)
+    return run_negative(label, "neg-mismatch", work)
+
+
+def neg_jto(label, _images):
+    def work(current, _state):
+        prereg = {"kind": "go-vs-java", "overrides": {}, "parameters": {}}
+        write_prereg(current.out, prereg)
+        appended = {"control-api": APPENDED}
+        run_a = {
+            "kind": "go-vs-java", "variant": "A", "image_set": "go",
+            "overrides": {"java_opts_append": appended}, "parameters": {},
+        }
+        run_b = {
+            "kind": "go-vs-java", "variant": "B", "image_set": "java",
+            "overrides": {"java_opts_append": dict(appended)}, "parameters": {},
+        }
+        messages = []
+        try:
+            perfkit.check_pair(run_a, run_b, prereg)
+        except (labkit.CheckFailed, labkit.SetupError) as exc:
+            messages.append(str(exc))
+        try:
+            perfkit.make_override(
+                kind="go-vs-java", image_set="go", java_opts_append=appended)
+        except (labkit.CheckFailed, labkit.SetupError) as exc:
+            messages.append(str(exc))
+        if len(messages) < 2:
+            _state["refused"] = False
+            _state["text"] = " | ".join(messages)
+            return
+        raise labkit.CheckFailed(" | ".join(messages))
+    return run_negative(label, "neg-jto", work)
+
+
+def neg_second(label, _images):
+    def work(current, _state):
+        images_a = current.out / "images-a.json"
+        images_b = current.out / "images-b.json"
+        images_a.write_text("{}\n")
+        images_b.write_text("{}\n")
+        prereg = {
+            "kind": "java-only",
+            "variant_key": "java_opts_append.control-api",
+            "variants": {"A": "-Dfrj.selftest=a", "B": "-Dfrj.selftest=b"},
+            "overrides": {},
+            "parameters": {},
+        }
+        write_prereg(current.out, prereg)
+        run_a = {
+            "kind": "java-only", "variant": "A", "image_set": "java", "images": str(images_a),
+            "overrides": {
+                "java_opts_append": {"control-api": "-Dfrj.selftest=a"},
+                "gateway_mem_limit_mib": 192,
+            },
+            "parameters": {},
+        }
+        run_b = {
+            "kind": "java-only", "variant": "B", "image_set": "java", "images": str(images_b),
+            "overrides": {
+                "java_opts_append": {"control-api": "-Dfrj.selftest=b"},
+                "gateway_mem_limit_mib": 256,
+            },
+            "parameters": {},
+        }
+        perfkit.check_pair(run_a, run_b, prereg)
+    return run_negative(label, "neg-second", work)
+
+
+def neg_hand(label, _images):
+    def work(current, _state):
+        path = current.out / "hand-override.json"
+        path.write_text(json.dumps({
+            "services": {"control-api": {"environment": {"JAVA_TOOL_OPTIONS": XMX_APPENDED}}},
+        }) + "\n")
+        write_prereg(current.out, {
+            "kind": "java-only",
+            "note": "hand override sets JAVA_TOOL_OPTIONS",
+            "overrides": {},
+            "parameters": {},
+        })
+        perfkit.check_override_file(path)
+    return run_negative(label, "neg-hand", work)
+
+
+def neg_java_flag(label, images, role, appended):
+    """Refuse one Java-only java_opts_append at the final-flag check. Same path as neg-xmx."""
+    images = require_images(images)
+    tag = image_tag(images, "control-api", "java")
+    payload = {
+        "case": "overrides",
+        "label": label,
+        "role": role,
+        "expected_refusal": True,
+        "passed": False,
+        "project_empty": False,
+        "flags_removed": False,
+    }
+    attempt = make_attempt(label, role)
+    state = {"refused": False, "text": ""}
+
+    def cleanup(current):
+        return list(perfkit.remove_flag_containers(current) or [])
+
+    def body(current):
+        write_prereg(current.out, {
+            "kind": "java-only",
+            "image_set": "java",
+            "overrides": {"java_opts_append": {"control-api": appended}},
+            "parameters": {},
+        })
+        made = perfkit.make_override(
+            kind="java-only",
+            image_set="java",
+            device_side="go",
+            java_opts_append={"control-api": appended},
+            inspect_env=perfkit.docker_image_env,
+            image_tags={"control-api": tag},
+        )
+        path = None
+        if made["document"]["services"]:
+            path, _digest = perfkit.write_override(current.out, made["document"])
+        limits = flag_limits(images, "java", path, "lab")
+        with current.stage("flags-check"):
+            try:
+                perfkit.collect_final_flags(
+                    made, label, current.out, side="java", device_side="go", images=images,
+                    image_tags={"control-api": tag}, experiment_parameters=None,
+                    print_flags=None, attempt=current, limits=limits,
+                )
+            except labkit.SetupError as exc:
+                text = str(exc)
+                if "final value differs" not in text:
+                    raise
+                state["refused"] = True
+                state["text"] = text
+                current.fail_step("flags-check", exc, exit_code=2)
+                raise
+        state["refused"] = False
+        return 1
+
+    try:
+        code = run_leaf(attempt, body, cleanup)
+        empty = project_empty(label)
+        cleared = flags_cleared(label)
+        run = read_run(attempt)
+        failure = run.get("failure") or {}
+        refused = state["refused"] and run.get("verdict") in ("failed", "error") and not (run.get("services") or {})
+        payload["refusal"] = state["text"]
+        payload["project_empty"] = empty
+        payload["flags_removed"] = cleared
+        payload["passed"] = bool(refused and empty and cleared and failure.get("step"))
+        print(f"overrides {role} {label}: refused {refused} empty {empty} flags_removed {cleared}")
+        if payload["passed"]:
+            return 0
+        if not state["refused"] and code == 2:
+            return 2
+        if not attempt.path.is_file():
+            return 2
+        return 1
+    finally:
+        write_selftest(attempt, payload)
+
+
+def neg_xmx(label, images):
+    return neg_java_flag(label, images, "neg-xmx", XMX_APPENDED)
+
+
+def neg_oom(label, images):
+    return neg_java_flag(label, images, "neg-oom", OOM_APPENDED)
+
+
+def neg_direct(label, images):
+    return neg_java_flag(label, images, "neg-direct", DIRECT_APPENDED)
+
+
+def neg_nocs(label, images):
+    return neg_java_flag(label, images, "neg-nocs", NOCS_APPENDED)
+
+
+def observe_gateways(records):
+    found = {}
+    for service in ("gateway-a", "gateway-b"):
+        info = perfkit.docker_inspect_container(records[service]["container_id"])
+        host = info.get("HostConfig") or {}
+        pid = int((info.get("State") or {}).get("Pid") or 0)
+        if pid <= 0:
+            raise labkit.SetupError(f"{service} has no pid")
+        limits = perfkit.read_cgroup_limits(pid, perfkit.read_host_text)
+        found[service] = {
+            "memory": int(host.get("Memory") or 0),
+            "memory_max": str(limits["memory.max"]).strip(),
+        }
+        if found[service]["memory"] != evidence_check.GATEWAY_MEMORY:
+            raise labkit.CheckFailed(f"{service} Memory {found[service]['memory']}")
+        if found[service]["memory_max"] != str(evidence_check.GATEWAY_MEMORY):
+            raise labkit.CheckFailed(f"{service} memory.max {found[service]['memory_max']}")
+    return found
+
+
+def observe_control_cpu(records):
+    info = perfkit.docker_inspect_container(records["control-api"]["container_id"])
+    host = info.get("HostConfig") or {}
+    pid = int((info.get("State") or {}).get("Pid") or 0)
+    if pid <= 0:
+        raise labkit.SetupError("control-api has no pid")
+    limits = perfkit.read_cgroup_limits(pid, perfkit.read_host_text)
+    row = {
+        "nano_cpus": int(host.get("NanoCpus") or 0),
+        "cpuset": host.get("CpusetCpus"),
+        "cpu_max": str(limits["cpu.max"]).strip(),
+        "cpuset_effective": str(limits["cpuset.cpus.effective"]).strip(),
+    }
+    if row["nano_cpus"] != evidence_check.CONTROL_NANO:
+        raise labkit.CheckFailed(f"NanoCpus {row['nano_cpus']}")
+    if evidence_check.cpu_set(row["cpuset"]) != evidence_check.cpu_set(evidence_check.CONTROL_CPUSET):
+        raise labkit.CheckFailed(f"CpusetCpus {row['cpuset']}")
+    if row["cpu_max"].split() != evidence_check.CONTROL_CPU_MAX.split():
+        raise labkit.CheckFailed(f"cpu.max {row['cpu_max']}")
+    if evidence_check.cpu_set(row["cpuset_effective"]) != evidence_check.cpu_set(evidence_check.CONTROL_CPUSET):
+        raise labkit.CheckFailed(f"cpuset.cpus.effective {row['cpuset_effective']}")
+    return row
+
+
+def namespace_pid(host_pid):
+    text = pathlib.Path(f"/proc/{int(host_pid)}/status").read_text()
+    for line in text.splitlines():
+        if line.startswith("NSpid:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[-1].isdigit():
+                return int(parts[-1])
+    raise labkit.SetupError("NSpid is missing")
+
+
+def observe_jto(records, image_value, directory):
+    info = perfkit.docker_inspect_container(records["control-api"]["container_id"])
+    state_pid = int((info.get("State") or {}).get("Pid") or 0)
+    if state_pid <= 0:
+        raise labkit.SetupError("control-api has no pid")
+    service_pid, _words = samplers.find_service_pid("/", state_pid)
+    ns_pid = namespace_pid(service_pid)
+    name = (info.get("Name") or "").lstrip("/") or records["control-api"].get("name")
+    code, out, err = labkit.capture(["docker", "logs", name], timeout=60)
+    if code != 0:
+        raise labkit.SetupError(f"docker logs exited {code}")
+    log_text = (out or "") + ("" if (out or "").endswith("\n") or not out else "\n") + (err or "")
+    (directory / "container.log").write_text(log_text if log_text.endswith("\n") or log_text == "" else log_text + "\n")
+    (directory / "image-java-tool-options.txt").write_text(image_value + "\n")
+    proc = subprocess.run(
+        ["docker", "exec", name, "cat", f"/proc/{ns_pid}/environ"],
+        capture_output=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise labkit.SetupError(f"docker exec environ exited {proc.returncode}")
+    env_text = proc.stdout.replace(b"\x00", b"\n").decode("utf-8", "replace")
+    jto_line = ""
+    for line in env_text.splitlines():
+        if line.startswith("JAVA_TOOL_OPTIONS="):
+            jto_line = line
+            break
+    (directory / "environ.txt").write_text(jto_line + "\n" if jto_line else "")
+    expected = f"{image_value} {APPENDED}"
+    options = None
+    marker = "Picked up JAVA_TOOL_OPTIONS:"
+    for line in log_text.splitlines():
+        if marker in line:
+            options = line.split(marker, 1)[1].strip()
+            break
+    env_value = None
+    if jto_line.startswith("JAVA_TOOL_OPTIONS="):
+        env_value = jto_line.split("=", 1)[1]
+    if options != expected or env_value != expected:
+        raise labkit.CheckFailed("JAVA_TOOL_OPTIONS does not equal the image value plus the appended option")
+    return {"appended": APPENDED, "expected": expected}
+
+
+def positive_override(label, role, images, side, kind, override_kwargs, cpuset_plan, observe):
+    images = require_images(images)
+    payload = {"case": "overrides", "label": label, "role": role, "passed": False}
+    attempt = make_attempt(label, role)
+    state = {"override": None}
+
+    def cleanup(current):
+        problems = []
+        try:
+            problems.extend(perfkit.down(
+                label, ROOT, state["override"], attempt=current) or [])
+        except Exception as exc:
+            problems.append(f"cleanup raised {type(exc).__name__}: {exc}")
+        problems.extend(perfkit.remove_flag_containers(current) or [])
+        return problems
+
+    def body(current):
+        kwargs = dict(override_kwargs)
+        kwargs.setdefault("kind", kind)
+        kwargs.setdefault("image_set", side)
+        kwargs.setdefault("device_side", "go")
+        write_prereg(current.out, {
+            "kind": kind,
+            "image_set": side,
+            "cpuset_plan": cpuset_plan,
+            "overrides": {key: value for key, value in override_kwargs.items() if key != "kind"},
+            "parameters": {},
+        })
+        if kwargs.get("java_opts_append"):
+            kwargs["inspect_env"] = perfkit.docker_image_env
+            kwargs["image_tags"] = service_tags(images, side, list(kwargs["java_opts_append"]))
+        made = perfkit.make_override(**kwargs)
+        path = None
+        if made["document"]["services"]:
+            path, _digest = perfkit.write_override(current.out, made["document"])
+            state["override"] = path
+        if made["java_tool_options"]:
+            limits = flag_limits(images, side, path, cpuset_plan)
+            with current.stage("flags-check"):
+                current.record["flags"] = perfkit.collect_final_flags(
+                    made, label, current.out, side=side, device_side="go", images=images,
+                    image_tags=kwargs.get("image_tags"), experiment_parameters=None,
+                    print_flags=None, attempt=current, limits=limits,
+                )
+                current.save()
+        records = perfkit.up(
+            side, label, root=ROOT, device_side="go", override_path=path, images=images,
+            attempt=current, cpuset_plan=cpuset_plan,
+        )
+        verify_up(records, images, side, path, cpuset_plan)
+        extra = observe(current, records, made)
+        payload.update(extra)
+        payload["passed"] = True
+        return 0
+
+    try:
+        code = run_leaf(attempt, body, cleanup)
+        if code != 0:
+            payload["passed"] = False
+        return code
+    finally:
+        write_selftest(attempt, payload)
+
+
+def override_mem(label, images):
+    def observe(_current, records, _made):
+        gateways = observe_gateways(records)
+        print(f"overrides mem {label}: {evidence_check.GATEWAY_MEMORY}")
+        return {"gateways": gateways}
+
+    return positive_override(
+        label, "mem", images, "go", "go-vs-java",
+        {"gateway_mem_limit_mib": 192}, "lab", observe,
+    )
+
+
+def override_cpu(label, images):
+    plan = "control-api-2cpu"
+    if evidence_check.cpu_set(perfkit.PLANS[plan]["control-api"]) != evidence_check.cpu_set(evidence_check.CONTROL_CPUSET):
+        raise labkit.SetupError("control-api-2cpu plan differs from the checker")
+
+    def observe(_current, records, _made):
+        row = observe_control_cpu(records)
+        print(f"overrides cpu {label}: NanoCpus {row['nano_cpus']} cpuset {row['cpuset']}")
+        return {"control-api": row}
+
+    return positive_override(
+        label, "cpu", images, "go", "go-vs-java",
+        {"control_api_cpus": 2, "cpuset_plan": plan}, plan, observe,
+    )
+
+
+def override_jto(label, images):
+    def observe(current, records, made):
+        image_value = made["java_tool_options"]["control-api"]["image"]
+        row = observe_jto(records, image_value, current.out)
+        print(f"overrides jto {label}: appended {APPENDED}")
+        return row
+
+    return positive_override(
+        label, "jto", images, "java", "java-only",
+        {"java_opts_append": {"control-api": APPENDED}}, "lab", observe,
+    )
+
+
+def overrides_case(label, images, dry_run=False):
+    children = [label + suffix for suffix in OVERRIDE_CHILDREN]
+    require_labels(label, *children)
+    if dry_run:
+        print(f"override mem 192 MiB on {children[0]} (go)")
+        print(f"override control_api_cpus 2 plan control-api-2cpu on {children[1]} (go)")
+        print(f"override java_opts_append {APPENDED} on {children[2]} (java)")
+        print("refuse mismatched overrides, go-vs-java java_opts_append, a second java-only override,")
+        print("a hand file that sets JAVA_TOOL_OPTIONS, java_opts_append -Xmx1g,")
+        print("java_opts_append -XX:-ExitOnOutOfMemoryError, java_opts_append -XX:MaxDirectMemorySize=1g,")
+        print("and java_opts_append -XX:-UseContainerSupport")
+        return 0
+    images = require_images(images)
+    steps = (
+        ("mem", override_mem),
+        ("cpu", override_cpu),
+        ("jto", override_jto),
+        ("neg-mismatch", neg_mismatch),
+        ("neg-jto", neg_jto),
+        ("neg-second", neg_second),
+        ("neg-hand", neg_hand),
+        ("neg-xmx", neg_xmx),
+        ("neg-oom", neg_oom),
+        ("neg-direct", neg_direct),
+        ("neg-nocs", neg_nocs),
+    )
+    payload = {
+        "case": "overrides",
+        "label": label,
+        "role": "aggregate",
+        "attempts": children,
+        "results": {},
+        "passed": False,
+    }
+    attempt = make_attempt(label, "aggregate")
+
+    def cleanup(_current):
+        return []
+
+    def body(_current):
+        failed = 0
+        setup = 0
+        named = {
+            "mem": children[0],
+            "cpu": children[1],
+            "jto": children[2],
+            "neg-mismatch": children[3],
+            "neg-jto": children[4],
+            "neg-second": children[5],
+            "neg-hand": children[6],
+            "neg-xmx": children[7],
+            "neg-oom": children[8],
+            "neg-direct": children[9],
+            "neg-nocs": children[10],
+        }
+        for name, fn in steps:
+            try:
+                code = fn(named[name], images)
+            except labkit.CheckFailed as exc:
+                print(f"overrides {name}: {exc}", file=sys.stderr)
+                code = 1
+            except labkit.SetupError as exc:
+                print(f"overrides {name}: {exc}", file=sys.stderr)
+                code = 2
+            except Exception as exc:
+                print(f"overrides {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                code = 2
+            payload["results"][name] = code
+            print(f"overrides {name}: {code}")
+            if code == 1:
+                failed = 1
+            elif code != 0:
+                setup = 2
+        if setup and not failed:
+            return 2
+        if failed or setup:
+            return 1 if failed else 2
+        payload["passed"] = True
+        return 0
+
+    try:
+        return run_orchestrator(attempt, body, cleanup)
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- samplers ---------------------------------------------------------------------------------------------------
+
+def _public_quiet(row):
+    missing = [key for key in quiet.PUBLIC_KEYS if key not in row]
+    if missing:
+        raise labkit.SetupError("quiet sample is missing public counts")
+    return {key: row[key] for key in quiet.PUBLIC_KEYS}
+
+
+def wait_for_quiet(minutes, sample, *, sleep=None, clock=None, utc=None):
+    """Sample every 5 s until 6 consecutive samples have zero hits, or `minutes` elapse.
+
+    Stored samples are the public counts only. `quiet` is false when the deadline
+    passes first; `host_not_quiet` is then the last sample's public counts.
+    """
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    utc = utc or labkit.utc_now
+    if minutes <= 0:
+        raise labkit.SetupError("wait-quiet-min must be positive")
+    start_stamp = utc()
+    deadline = clock() + float(minutes) * 60.0
+    streak = 0
+    samples = []
+    while True:
+        if samples and clock() >= deadline:
+            break
+        public = _public_quiet(sample())
+        samples.append(public)
+        if int(public.get("hits") or 0) == 0:
+            streak += 1
+        else:
+            streak = 0
+        if streak >= QUIET_CLEAR_SAMPLES:
+            return {
+                "quiet": True,
+                "start": start_stamp,
+                "end": utc(),
+                "samples": samples,
+                "host_not_quiet": None,
+            }
+        if clock() >= deadline:
+            break
+        remaining = deadline - clock()
+        sleep(min(QUIET_POLL_S, max(0.0, remaining)))
+    last = samples[-1] if samples else {}
+    return {
+        "quiet": False,
+        "start": start_stamp,
+        "end": utc(),
+        "samples": samples,
+        "host_not_quiet": last,
+    }
+
+
+def sampler_survivors(runner_pid, started):
+    """Sampler processes still visible as children of the runner, or still present in /proc."""
+    alive = []
+    for pid in started:
+        if pathlib.Path(f"/proc/{int(pid)}").exists():
+            alive.append(int(pid))
+    for child in samplers.child_pids("/", runner_pid):
+        try:
+            words = samplers.cmdline_words("/", child)
+        except OSError:
+            continue
+        if any(os.path.basename(word) == "samplers.py" for word in words):
+            alive.append(int(child))
+    return sorted(set(alive))
+
+
+def live_cgroup_dirs(records):
+    """The cgroup directory derived from each running service's own State.Pid."""
+    found = {}
+    problems = []
+    for service in evidence_check.SAMPLER_SERVICES:
+        row = records.get(service) or {}
+        info = perfkit.docker_inspect_container(row.get("container_id"))
+        state_pid = int((info.get("State") or {}).get("Pid") or 0)
+        if state_pid <= 0:
+            problems.append(f"{service} has no pid")
+            continue
+        try:
+            found[service] = samplers.cgroup_dir(state_pid, "/")
+        except (OSError, ValueError) as exc:
+            problems.append(f"{service} cgroup {exc}")
+            continue
+        if service not in evidence_check.SAMPLER_CHILD_SERVICES:
+            continue
+        try:
+            parent = samplers.cmdline_words("/", state_pid)
+        except OSError as exc:
+            problems.append(f"{service} parent cmdline {exc}")
+            continue
+        if not samplers.is_docker_init(parent):
+            problems.append(f"{service} State.Pid is not docker-init")
+    return found, problems
+
+
+def confirm_recorded_processes(directory):
+    """The published process record matches the live process tree."""
+    path = evidence_check._sampler_root(directory) / "cgroup.csv.gz.procs.json"
+    problems = []
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        return [f"procs {exc}"]
+    for item in document.get("processes") or []:
+        service = item.get("service")
+        if service not in evidence_check.SAMPLER_SERVICES:
+            continue
+        try:
+            service_pid = int(item.get("pid"))
+            state_pid = int(item.get("state_pid"))
+        except (TypeError, ValueError):
+            problems.append(f"{service} pid is missing")
+            continue
+        if service in ("postgres", "redis"):
+            if service_pid != state_pid:
+                problems.append(f"{service} pid is not State.Pid")
+            continue
+        try:
+            parsed = samplers.parse_proc_stat(pathlib.Path(f"/proc/{service_pid}/stat").read_text())
+            parent = samplers.cmdline_words("/", state_pid)
+            live = samplers.cmdline_words("/", service_pid)
+        except (OSError, ValueError) as exc:
+            problems.append(f"{service} process {exc}")
+            continue
+        if parsed["ppid"] != state_pid or not samplers.is_docker_init(parent):
+            problems.append(f"{service} recorded pid is not a child of docker-init")
+        if list(item.get("cmdline") or []) != live:
+            problems.append(f"{service} recorded cmdline differs from the process")
+    return problems
+
+
+def samplers_case(label, side, images, dry_run=False):
+    """One stack, then the measuring run's samplers for 20 s."""
+    require_labels(label)
+    if side not in ("go", "java"):
+        raise labkit.SetupError(f"side must be go or java, got {side!r}")
+    if dry_run:
+        print(
+            f"samplers side {side} label {label}: perfkit up, verify_stack, "
+            f"start_samplers for {SAMPLER_SECONDS}s (cgroup 1s, pgconn 5s, host 1s), "
+            "stop_samplers, down"
+        )
+        return 0
+    images = require_images(images)
+    payload = {
+        "case": "samplers",
+        "label": label,
+        "side": side,
+        "device_side": "go",
+        "seconds": SAMPLER_SECONDS,
+        "passed": False,
+    }
+    attempt = make_attempt(label, "samplers")
+
+    def cleanup(current):
+        problems = []
+        try:
+            perfkit.stop_samplers(current)
+        except Exception as exc:
+            problems.append(f"sampler stop raised {type(exc).__name__}: {exc}")
+        try:
+            problems.extend(perfkit.down(label, ROOT, attempt=current) or [])
+        except Exception as exc:
+            problems.append(f"cleanup raised {type(exc).__name__}: {exc}")
+        return problems
+
+    def body(current):
+        records = perfkit.up(
+            side, label, root=ROOT, device_side="go", images=images,
+            attempt=current, cpuset_plan="lab",
+        )
+        verify_up(records, images, side, None, "lab")
+        perfkit.start_samplers(current, records, current.out / "samplers")
+        started = [entry["proc"].pid for entry in current.sampler_procs]
+        time.sleep(SAMPLER_SECONDS)
+        perfkit.stop_samplers(current)
+        derived, live_problems = live_cgroup_dirs(records)
+        payload["cgroup_dirs"] = derived
+        found, summary = evidence_check.evaluate_sampler_attempt(
+            current.out, side=side, device_side="go", cgroup_dirs=derived,
+        )
+        payload["cgroup_rows"] = summary.get("cgroup_rows")
+        payload["pg_samples"] = summary.get("pg_samples")
+        payload["host_cpus"] = summary.get("host_cpus")
+        payload["overhead"] = summary.get("overhead")
+        print(evidence_check.format_overhead_table(label, summary.get("overhead")))
+        live_problems.extend(confirm_recorded_processes(current.out))
+        survivors = sampler_survivors(os.getpid(), started)
+        payload["sampler_survivors"] = survivors
+        if survivors:
+            live_problems.append(f"sampler processes still running: {survivors}")
+        problems = live_problems + found
+        if problems:
+            raise labkit.CheckFailed("; ".join(problems))
+        payload["passed"] = True
+        return 0
+
+    try:
+        code = run_leaf(attempt, body, cleanup)
+        if code != 0:
+            payload["passed"] = False
+        return code
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- quiet ------------------------------------------------------------------------------------------------------
+
+def run_quietwatch(manifest, summary, private_path, duration=None):
+    cmd = [
+        sys.executable, str(HERE / "quietwatch"),
+        "--wp", WP, "--prefix", "p4-1-",
+        "--manifest", str(manifest),
+        "--summary", str(summary),
+        "--private", str(private_path),
+    ]
+    if duration is not None:
+        cmd.extend(["--duration", str(duration)])
+    return cmd
+
+
+def partial_stack(label, manifest):
+    """Postgres and redis only. Returns (code, span)."""
+    require_labels(label)
+    project = labkit.project_name(label)
+    perfkit.manifest_append(manifest, label, project, os.getpid())
+    span = {}
+    payload = {"case": "manifest", "label": label, "role": "manifest", "passed": False}
+    attempt = make_attempt(label, "manifest")
+
+    def cleanup(current):
+        try:
+            return list(perfkit.down(label, ROOT, attempt=current) or [])
+        except Exception as exc:
+            return [f"cleanup raised {type(exc).__name__}: {exc}"]
+
+    def body(current):
+        perfkit.manifest_append(manifest, label, project, os.getpid())
+        span["start"] = labkit.utc_now()
+        perfkit.claim_empty_project(project, current)
+        argv = perfkit.compose_argv(project, ROOT) + ["up", "-d", "--wait", "postgres", "redis"]
+        code = labkit.run_logged(argv, current.out / "compose-up.log", ROOT, timeout=900, attempt=current)
+        if code not in (0, None):
+            raise labkit.SetupError(f"compose up exited {code}")
+        time.sleep(PARTIAL_HOLD_S)
+        span["end"] = labkit.utc_now()
+        payload["passed"] = True
+        return 0
+
+    try:
+        code = run_leaf(attempt, body, cleanup)
+        return code, span
+    finally:
+        write_selftest(attempt, payload)
+
+
+def noise_name(label):
+    digest = hashlib.sha256(label.encode("utf-8")).hexdigest()[:8]
+    return f"frj-p4-1-noise-{digest}"
+
+
+def quiet_hits(rows, groups, noise_name_value):
+    hits_outside = []
+    noise_hits = 0
+    noise = next((group for group in groups if group.get("name") == noise_name_value), None)
+    if noise is None:
+        return 0, ["no noise span"], evidence_check.voided_groups(rows, groups)
+    for row in rows:
+        moment = evidence_check.parse_utc(row["utc"])
+        hits = int(row.get("hits") or 0)
+        inside_noise = evidence_check._span_contains(noise, moment)
+        if inside_noise:
+            noise_hits += hits
+        elif hits:
+            hits_outside.append(row["utc"])
+        for group in groups:
+            if group.get("name") == noise_name_value:
+                continue
+            if evidence_check._span_contains(group, moment) and hits:
+                hits_outside.append(f"{group.get('name')} {row['utc']}")
+    return noise_hits, hits_outside, evidence_check.voided_groups(rows, groups)
+
+
+def quiet_case(label, images, private, dry_run=False, wait_quiet_min=0):
+    m1 = label + "-m1"
+    m2 = label + "-m2"
+    require_labels(label, m1, m2)
+    if wait_quiet_min < 0:
+        raise labkit.SetupError("wait-quiet-min must be >= 0")
+    if dry_run:
+        if wait_quiet_min:
+            print(
+                f"wait up to {wait_quiet_min} min for {QUIET_CLEAR_SAMPLES} quiet samples "
+                f"at {QUIET_POLL_S}s before window (a)"
+            )
+        print(f"quietwatch {QUIET_A_S}s with an empty manifest at {label}")
+        print(f"then quietwatch across manifest attempts {m1} and {m2} (postgres, redis)")
+        print(f"between them, docker run --name {noise_name(label)} {POSTGRES_IMAGE} sleep 30")
+        print(
+            f"hold the test accept_lock for {NOISE_HOLD_S}s from a child process; "
+            "voided_groups returns the noise group"
+        )
+        return 0
+    images = require_images(images)
+    if not private and not os.environ.get("FRJ_PERF_PRIVATE"):
+        raise labkit.SetupError("FRJ_PERF_PRIVATE is unset")
+    payload = {
+        "case": "quiet",
+        "label": label,
+        "summary_a": "summary-a.jsonl",
+        "summary_b": "summary-b.jsonl",
+        "groups_file": "groups.json",
+        "noise_group": "noise",
+        "attempts": [m1, m2],
+        "passed": False,
+    }
+    watch = {"proc": None, "handle": None}
+    created = []
+    previous_manifest = os.environ.get("FRJ_PERF_MANIFEST")
+    attempt = make_attempt(label, "orchestrator")
+
+    def cleanup(_current):
+        stop_process(watch["proc"])
+        handle = watch["handle"]
+        if handle is not None and not handle.closed:
+            handle.close()
+        for name in list(created):
+            try:
+                remove_container(name)
+            except labkit.SetupError:
+                pass
+        if previous_manifest is None:
+            os.environ.pop("FRJ_PERF_MANIFEST", None)
+        else:
+            os.environ["FRJ_PERF_MANIFEST"] = previous_manifest
+        return []
+
+    def body(current):
+        if wait_quiet_min:
+            cfg = privcfg.load_private(private, os.environ)
+            ledger = labkit.default_ledger()
+            ledger_state = {"path": ledger, "offset": ledger.stat().st_size if ledger.is_file() else 0}
+
+            def sample():
+                rows = quietwatch.docker_ps_rows()
+                procs = quietwatch.scan_processes("/", samplers.parse_proc_stat)
+                new_lines, ledger_state["offset"] = quietwatch.read_new_ledger(
+                    ledger_state["path"], ledger_state["offset"],
+                )
+                held = quietwatch.acceptance_lock_held(
+                    cfg["accept_lock"],
+                    manifest=[],
+                    processes=procs,
+                    self_pid=os.getpid(),
+                )
+                classified = quietwatch.one_sample(
+                    cfg, [], "p4-1-",
+                    docker_ps=rows, processes=procs, ledger_lines=new_lines,
+                    lock_held=held, uid=os.getuid(),
+                )
+                return quiet.public_row(labkit.utc_now(), classified)
+
+            waited = wait_for_quiet(wait_quiet_min, sample)
+            payload["wait_quiet"] = {
+                "start": waited["start"],
+                "end": waited["end"],
+                "samples": waited["samples"],
+            }
+            if not waited["quiet"]:
+                payload["host_not_quiet"] = waited["host_not_quiet"]
+                raise labkit.SetupError("host_not_quiet")
+        manifest = current.out / "manifest.jsonl"
+        if not manifest.exists():
+            manifest.write_text("")
+        perfkit.manifest_append(manifest, label, labkit.project_name(label), os.getpid())
+        os.environ["FRJ_PERF_MANIFEST"] = str(manifest)
+        lock_path = ROOT / "build" / "perf" / f"{label}-accept.lock"
+        copy = private_copy(private, f"{label}-private.json", accept_lock=str(lock_path))
+        summary_a = current.out / "summary-a.jsonl"
+        with labkit.host_lock(labkit.lock_path(None), 3600):
+            proc = subprocess.run(
+                run_quietwatch(manifest, summary_a, copy, QUIET_A_S),
+                timeout=QUIET_A_S + 60,
+            )
+        if proc.returncode != 0:
+            raise labkit.SetupError(f"quietwatch (a) exited {proc.returncode}")
+        summary_b = current.out / "summary-b.jsonl"
+        handle = open(current.out / "quietwatch-b.log", "w")
+        watch_proc = subprocess.Popen(
+            run_quietwatch(manifest, summary_b, copy),
+            stdout=handle, stderr=subprocess.STDOUT,
+        )
+        watch["proc"] = watch_proc
+        watch["handle"] = handle
+        try:
+            code1, span1 = partial_stack(m1, manifest)
+            if code1 != 0:
+                raise labkit.SetupError(f"manifest attempt {m1} exited {code1}")
+            name = noise_name(label)
+            span_noise = {"start": labkit.utc_now()}
+            with labkit.host_lock(labkit.lock_path(None), 3600):
+                docker_text([
+                    "docker", "run", "-d", "--name", name, "--pull", "never",
+                    POSTGRES_IMAGE, "sleep", "30",
+                ], timeout=120)
+                created.append(name)
+                hold_file_lock(lock_path, NOISE_HOLD_S)
+                remove_container(name)
+                created.remove(name)
+            time.sleep(SAMPLE_GRACE_S)
+            span_noise["end"] = labkit.utc_now()
+            code2, span2 = partial_stack(m2, manifest)
+            if code2 != 0:
+                raise labkit.SetupError(f"manifest attempt {m2} exited {code2}")
+        finally:
+            stop_process(watch_proc, grace=15)
+            if handle is not None and not handle.closed:
+                handle.close()
+            watch["proc"] = None
+        groups = [
+            {"name": "m1", "start": span1["start"], "end": span1["end"]},
+            {"name": "noise", "start": span_noise["start"], "end": span_noise["end"]},
+            {"name": "m2", "start": span2["start"], "end": span2["end"]},
+        ]
+        labkit.write_json(current.out / "groups.json", {"groups": groups, "noise_group": "noise"})
+        rows_a = evidence_check._read_jsonl(summary_a)
+        rows_b = evidence_check._read_jsonl(summary_b)
+        hits_a = sum(int(row.get("hits") or 0) for row in rows_a)
+        noise_hits, outside, voided = quiet_hits(rows_b, groups, "noise")
+        payload["hits_a"] = hits_a
+        payload["noise_hits"] = noise_hits
+        payload["voided"] = voided
+        print(f"quiet {label}: summary_a hits {hits_a} noise_hits {noise_hits} voided {voided}")
+        if hits_a != 0 or noise_hits <= 0 or outside or voided != ["noise"]:
+            raise labkit.CheckFailed(
+                f"quiet window failed hits_a {hits_a} noise_hits {noise_hits} outside {outside} voided {voided}")
+        payload["passed"] = True
+        return 0
+
+    try:
+        return run_orchestrator(attempt, body, cleanup)
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- hostyield --------------------------------------------------------------------------------------------------
+
+def hostyield_case(label, private, dry_run=False):
+    require_labels(label)
+    if dry_run:
+        print(f"hostyield check --once --wp {WP} with host_marker under build/perf/")
+        print("exit 0 (yielded) or 3 (not yielded) both pass")
+        return 0
+    if not private and not os.environ.get("FRJ_PERF_PRIVATE"):
+        raise labkit.SetupError("FRJ_PERF_PRIVATE is unset")
+    marker = ROOT / "build" / "perf" / f"{label}-host-marker"
+    payload = {"case": "hostyield", "label": label, "summary": "summary.jsonl", "passed": False}
+    attempt = make_attempt(label, "hostyield")
+
+    def cleanup(_current):
+        return []
+
+    def body(current):
+        copy = private_copy(private, f"{label}-private.json", host_marker=str(marker))
+        summary = current.out / "summary.jsonl"
+        proc = subprocess.run(
+            [
+                sys.executable, str(HERE / "hostyield"),
+                "--private", str(copy),
+                "check", "--wp", WP, "--summary", str(summary), "--once",
+            ],
+            timeout=180,
+        )
+        code = proc.returncode
+        rows = evidence_check._read_jsonl(summary) if summary.is_file() else []
+        payload["exit_code"] = code
+        payload["yielded"] = code == 0
+        payload["result"] = "yielded" if code == 0 else "not yielded" if code == 3 else "error"
+        if rows:
+            payload["summary_line"] = rows[-1]
+        print(f"hostyield {label}: exit {code} {payload['result']}")
+        if code not in (0, 3) or not rows:
+            raise labkit.SetupError(f"hostyield check exited {code}")
+        row = rows[-1]
+        if set(row) != set(evidence_check.HOSTYIELD_KEYS):
+            raise labkit.CheckFailed("hostyield summary keys differ")
+        payload["passed"] = True
+        return 0
+
+    try:
+        return run_leaf(attempt, body, cleanup)
+    finally:
+        write_selftest(attempt, payload)
+
+
+# --- all --------------------------------------------------------------------------------------------------------
+
+def all_labels(prefix):
+    if not isinstance(prefix, str) or not prefix.startswith("p4-1-"):
+        raise labkit.SetupError("label prefix must start with p4-1-")
+    labels = []
+    for name, suffixes in CASE_SUFFIXES.items():
+        label = prefix + name
+        labels.append(label)
+        labels.extend(label + suffix for suffix in suffixes)
+    require_labels(*labels)
+    return labels
+
+
+def run_all(prefix, images, private, reps=3, dry_run=False, wait_quiet_min=0):
+    all_labels(prefix)
+    if reps != 3:
+        raise labkit.SetupError("reps must be 3")
+    if wait_quiet_min < 0:
+        raise labkit.SetupError("wait-quiet-min must be >= 0")
+    jobs = (
+        ("accuracy-cpu", lambda: accuracy_cpu(prefix + "accuracy-cpu", dry_run)),
+        ("accuracy-mem", lambda: accuracy_mem(prefix + "accuracy-mem", dry_run)),
+        ("cpuset", lambda: cpuset_case(prefix + "cpuset", "go", images, dry_run=dry_run)),
+        ("cpuset-refusal", lambda: cpuset_case(
+            prefix + "cpuset-refusal", "go", images, expect_refusal=True, dry_run=dry_run)),
+        ("samplers-go", lambda: samplers_case(prefix + "samplers-go", "go", images, dry_run)),
+        ("samplers-java", lambda: samplers_case(prefix + "samplers-java", "java", images, dry_run)),
+        ("startup", lambda: startup_case(prefix + "startup", images, reps, dry_run)),
+        ("interrupt", lambda: interrupt_case(prefix + "interrupt", images, "go", dry_run)),
+        ("overrides", lambda: overrides_case(prefix + "overrides", images, dry_run)),
+        ("quiet", lambda: quiet_case(prefix + "quiet", images, private, dry_run, wait_quiet_min)),
+        ("hostyield", lambda: hostyield_case(prefix + "hostyield", private, dry_run)),
+    )
+    outcomes = []
+    for name, fn in jobs:
+        try:
+            code = fn()
+        except labkit.CheckFailed as exc:
+            print(f"{name}: {exc}", file=sys.stderr)
+            code = 1
+        except labkit.SetupError as exc:
+            print(f"{name}: {exc}", file=sys.stderr)
+            code = 2
+        except Exception as exc:
+            print(f"{name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            code = 2
+        outcomes.append((name, code))
+        print(f"{name} {code}")
+    failed = sum(1 for _name, code in outcomes if code == 1)
+    setup = sum(1 for _name, code in outcomes if code not in (0, 1))
+    passed = sum(1 for _name, code in outcomes if code == 0)
+    print(f"summary passed {passed} failed {failed} setup {setup}")
+    if failed:
+        return 1
+    if setup:
+        return 2
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="print planned actions and do not run them")
+    sub = parser.add_subparsers(dest="cmd")
+
+    cpu = sub.add_parser("accuracy-cpu", help="cgroup cpu_cores of a 0.5 CPU busy loop")
+    cpu.add_argument("--label", required=True)
+
+    mem = sub.add_parser("accuracy-mem", help="cgroup memory_current around a 64 MiB allocation")
+    mem.add_argument("--label", required=True)
+
+    sets = sub.add_parser("cpuset", help="stack cpusets equal the lab plan, or a differing stack is refused")
+    sets.add_argument("--label", required=True)
+    sets.add_argument("--side", required=True, choices=("go", "java"))
+    sets.add_argument("--images", required=True)
+    sets.add_argument("--stack-file", default=None)
+    sets.add_argument("--expect-refusal", action="store_true",
+                      help="a refusal before measurement is a pass for this runner")
+
+    start = sub.add_parser("startup", help="three startup repetitions per side and one first-command per side")
+    start.add_argument("--label", required=True)
+    start.add_argument("--images", required=True)
+    start.add_argument("--reps", type=int, default=3)
+
+    intr = sub.add_parser("interrupt", help="SIGINT during perfkit up leaves an interrupted attempt and no residue")
+    intr.add_argument("--label", required=True)
+    intr.add_argument("--images", required=True)
+    intr.add_argument("--side", required=True, choices=("go", "java"))
+
+    hidden = sub.add_parser("_interrupt-child", help=argparse.SUPPRESS)
+    hidden.add_argument("--label", required=True)
+    hidden.add_argument("--images", required=True)
+    hidden.add_argument("--side", required=True, choices=("go", "java"))
+
+    over = sub.add_parser("overrides", help="memory, cpu and JAVA_TOOL_OPTIONS overrides, plus refusals")
+    over.add_argument("--label", required=True)
+    over.add_argument("--images", required=True)
+
+    sampled = sub.add_parser("samplers", help="cgroup, pgconn and host samplers on one stack")
+    sampled.add_argument("--label", required=True)
+    sampled.add_argument("--side", required=True, choices=("go", "java"))
+    sampled.add_argument("--images", required=True)
+
+    quiet = sub.add_parser("quiet", help="quiet window with manifest attempts and one noise container")
+    quiet.add_argument("--label", required=True)
+    quiet.add_argument("--images", required=True)
+    quiet.add_argument("--private", default=None)
+    quiet.add_argument("--wait-quiet-min", type=float, default=0,
+                       help="minutes to wait for a quiet host before window (a); 0 does not wait")
+
+    host = sub.add_parser("hostyield", help="one hostyield check cycle")
+    host.add_argument("--label", required=True)
+    host.add_argument("--private", default=None)
+
+    every = sub.add_parser("all", help="run every case; do not stop on a failure")
+    every.add_argument("--label-prefix", required=True)
+    every.add_argument("--images", required=True)
+    every.add_argument("--private", default=None)
+    every.add_argument("--reps", type=int, default=3)
+    every.add_argument("--wait-quiet-min", type=float, default=0,
+                       help="passed to the quiet case; 0 does not wait")
+
+    args = parser.parse_args(argv)
+    if not args.cmd:
+        parser.print_help()
+        return 2
+    try:
+        if args.cmd == "accuracy-cpu":
+            return accuracy_cpu(args.label, args.dry_run)
+        if args.cmd == "accuracy-mem":
+            return accuracy_mem(args.label, args.dry_run)
+        if args.cmd == "cpuset":
+            return cpuset_case(
+                args.label, args.side, args.images, args.stack_file, args.expect_refusal, args.dry_run)
+        if args.cmd == "startup":
+            return startup_case(args.label, args.images, args.reps, args.dry_run)
+        if args.cmd == "interrupt":
+            return interrupt_case(args.label, args.images, args.side, args.dry_run)
+        if args.cmd == "_interrupt-child":
+            return interrupt_child(args.label, args.images, args.side)
+        if args.cmd == "overrides":
+            return overrides_case(args.label, args.images, args.dry_run)
+        if args.cmd == "samplers":
+            return samplers_case(args.label, args.side, args.images, args.dry_run)
+        if args.cmd == "quiet":
+            return quiet_case(args.label, args.images, args.private, args.dry_run, args.wait_quiet_min)
+        if args.cmd == "hostyield":
+            return hostyield_case(args.label, args.private, args.dry_run)
+        if args.cmd == "all":
+            return run_all(
+                args.label_prefix, args.images, args.private, args.reps, args.dry_run, args.wait_quiet_min,
+            )
+    except labkit.SetupError as exc:
+        print(f"selftest: {exc}", file=sys.stderr)
+        return 2
+    except labkit.CheckFailed as exc:
+        print(f"selftest: {exc}", file=sys.stderr)
+        return 1
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
