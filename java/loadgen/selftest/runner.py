@@ -1,0 +1,1861 @@
+"""Self-test runner for one loadgen attempt and for the fixed plan.
+
+The measurement stack is the repository's ``java/perf/perfkit.py``, loaded when an attempt
+starts. A missing module is an error, not a skipped test.
+
+``publish`` copies every attempt of a prefix. An attempt whose recorded code fingerprint is
+the worktree's current fingerprint goes to ``runs/<label>``; any other attempt goes to
+``superseded/<label>``, so attempts made on earlier code stay published but are not counted.
+
+P4-16 options (each defaults to the P4-3 behaviour): labels ``p4-5-`` and ``p4-16-`` besides ``p4-3-``
+(a ``p4-5-`` label other than ``p4-5-cal-`` needs ``--prereg``); ``--prereg``/``--cell`` (prereg.json's
+digest read before the schedule and handed to perfkit, which compares the run with the cell before compose;
+perf ``parameters`` then hold only the preregistered values and the runner's own record goes to
+``loadgen_parameters``); ``pairs`` (the AB/BA schedule of one prereg cell through ``perfkit.run_pairs``, with
+``--only-pair`` for a single-pair repeat); ``--control-api-mem-limit-mib``; ``idle --sessions 0`` (a hold
+without a load generator, ``hold/hold.json``); ``--pre-idle-seconds`` (a hold after the service records and the
+connection sampler start, before the load); and ``scrape`` (``scrape.py``, ``scrape/``).
+"""
+
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse
+import contextlib
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import resource
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PIN_CPUS = list(range(20, 28))
+WALL_GRACE_S = 120
+# Session start, the ONLINE wait, one lease per device and the outbox drain grow with the session count.
+WALL_PER_SESSION_S = 0.1
+KILL_WAIT_S = 10
+SAMPLE_INTERVAL_S = 1.0
+LABEL_PREFIXES = ("p4-3-", "p4-5-", "p4-16-", "p4-7-", "p4-17-")
+PREREG_REQUIRED_PREFIX = "p4-5-"
+PREREG_EXEMPT_PREFIX = "p4-5-cal-"
+# (counted prefix, calibration prefix): a counted label needs --prereg, its calibration labels do not (P4-17).
+PREREG_RULES = ((PREREG_REQUIRED_PREFIX, PREREG_EXEMPT_PREFIX), ("p4-7-", "p4-7-cal-"))
+# Labels whose images path perfkit gets as the frozen P4-3/P4-16 runner gives it: resolved to an absolute path.
+ABSOLUTE_IMAGES_PREFIXES = ("p4-3-", "p4-16-")
+IMAGE_SETS = ("go", "java")
+MODES = ("open", "idle", "rest", "scrape")
+# Parameters a prereg.json cell may hold for the loadgen runner. pairs and first are the pair schedule
+# (perfkit.run_pairs); the memory limits are overrides and live in the cell's overrides.
+CELL_PARAMETER_KEYS = (
+    "mode", "sessions", "rate", "warmup_seconds", "steady_seconds", "duration_seconds", "timeout_ms", "clients",
+    "rest_read", "pre_idle_seconds", "scrape_rate_per_endpoint", "window_seconds", "settle_seconds",
+    "scrape_order",
+)
+SCHEDULE_KEYS = ("pairs", "first")
+OVERRIDE_FIELDS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib")
+# The CloseWatch carry-over scrapes these services' /metrics and /readyz (control-api is not scraped).
+SCRAPE_SERVICES = (("dispatcher", 8082), ("gateway-a", 8081), ("gateway-b", 8081))
+SCRAPE_PATHS = ("/metrics", "/readyz")
+
+
+def label_problem(label: str, prereg) -> str | None:
+    """Why the runner refuses ``label`` (or a label prefix), or None."""
+    label = str(label)
+    if not label.startswith(LABEL_PREFIXES):
+        return f"label {label} must start with " + ", ".join(LABEL_PREFIXES)
+    if prereg_required(label) and not prereg:
+        counted = "P4-5" if label.startswith(PREREG_REQUIRED_PREFIX) else "P4-7"
+        return f"label {label} is a counted {counted} label and needs --prereg"
+    return None
+
+
+def prereg_required(label: str) -> bool:
+    """True for a counted label (p4-5-, p4-7-) that is not one of its calibration labels (p4-5-cal-, p4-7-cal-)."""
+    label = str(label)
+    return any(label.startswith(counted) and not label.startswith(calibration)
+               for counted, calibration in PREREG_RULES)
+
+
+def repo_root() -> Path:
+    return HERE.parents[2]
+
+
+def rel(root: Path, path: Path) -> str:
+    path = Path(path)
+    try:
+        return str(path.resolve().relative_to(Path(root).resolve()))
+    except ValueError:
+        return str(path)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def load_perfkit():
+    """Load the repository's ``java/perf/perfkit.py``. None when the module is missing."""
+    path = repo_root() / "java" / "perf" / "perfkit.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("frj_perfkit", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_checker():
+    path = HERE.parent / "check" / "checker.py"
+    spec = importlib.util.spec_from_file_location("frj_loadgen_checker", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"checker is not available at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_labkit(root: Path):
+    """Load ``java/scripts/labkit.py`` from ``root``, or from this repository when that copy is absent.
+
+    The module imports ``harness`` from the same directory, so that directory is on
+    ``sys.path`` for the import.
+    """
+    path = Path(root) / "java" / "scripts" / "labkit.py"
+    if not path.is_file():
+        path = HERE.parents[2] / "java" / "scripts" / "labkit.py"
+    spec = importlib.util.spec_from_file_location("frj_labkit", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"labkit is not available at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    scripts = str(path.parent)
+    added = scripts not in sys.path
+    if added:
+        sys.path.insert(0, scripts)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if added and scripts in sys.path:
+            sys.path.remove(scripts)
+    return module
+
+
+def publishable_images(raw: bytes, root) -> bytes:
+    """images.json after the attempt publisher's path rewrite. Bytes are not re-serialised."""
+    return load_labkit(root).rewrite_text(raw, root)[0]
+
+
+def jar_json_path(root: Path) -> Path:
+    return Path(root) / "build" / "loadgen-selftest" / "jar.json"
+
+
+def plan_file() -> Path:
+    return HERE / "plan.json"
+
+
+def checker_file() -> Path:
+    return HERE.parent / "check" / "checker.py"
+
+
+class AttemptSpec:
+    def __init__(
+        self,
+        *,
+        label: str,
+        side: str,
+        mode: str,
+        cell: str | None = None,
+        sessions: int | None = None,
+        rate: float | None = None,
+        warmup_seconds: float | None = None,
+        steady_seconds: float | None = None,
+        duration_seconds: float | None = None,
+        timeout_ms: int | None = None,
+        clients: int | None = None,
+        rest_read: bool = False,
+        gateway_mem_limit_mib: int | None = None,
+        control_api_mem_limit_mib: int | None = None,
+        pre_idle_seconds: float | None = None,
+        scrape_rate_per_endpoint: float | None = None,
+        window_seconds: float | None = None,
+        settle_seconds: float | None = None,
+        scrape_order: str | None = None,
+        prereg: str | None = None,
+        prereg_cell: str | None = None,
+        pair: int | None = None,
+    ):
+        self.label = label
+        self.side = side
+        self.mode = mode
+        self.cell = cell
+        self.sessions = sessions
+        self.rate = rate
+        self.warmup_seconds = warmup_seconds
+        self.steady_seconds = steady_seconds
+        self.duration_seconds = duration_seconds
+        self.timeout_ms = timeout_ms
+        self.clients = clients
+        self.rest_read = rest_read
+        self.gateway_mem_limit_mib = gateway_mem_limit_mib
+        self.control_api_mem_limit_mib = control_api_mem_limit_mib
+        self.pre_idle_seconds = pre_idle_seconds
+        self.scrape_rate_per_endpoint = scrape_rate_per_endpoint
+        self.window_seconds = window_seconds
+        self.settle_seconds = settle_seconds
+        self.scrape_order = scrape_order
+        self.prereg = prereg
+        self.prereg_cell = prereg_cell
+        self.pair = pair
+
+    def copy(self, **changes) -> "AttemptSpec":
+        values = dict(vars(self))
+        values.update(changes)
+        return AttemptSpec(**values)
+
+    def hold(self) -> bool:
+        """Idle with no session: no load generator, a timed hold (P4-16 item 7)."""
+        return self.mode == "idle" and self.sessions == 0
+
+    def starts_loadgen(self) -> bool:
+        return self.mode in ("open", "idle", "rest") and not self.hold()
+
+    def output_dir(self) -> str:
+        if self.mode == "scrape":
+            return "scrape"
+        if self.hold():
+            return "hold"
+        return "loadgen"
+
+    def prereg_parameters(self) -> dict:
+        """The run parameters compared with prereg.json: no label, side, cell or override."""
+        data = {"mode": self.mode}
+        for key in CELL_PARAMETER_KEYS[1:]:
+            value = getattr(self, key)
+            if key == "rest_read":
+                if value:
+                    data[key] = True
+            elif value is not None:
+                data[key] = value
+        return data
+
+    def problem(self) -> str | None:
+        """A new option with a value the runner cannot run, or None. Frozen P4-3 invocations are not checked."""
+        if self.mode not in MODES:
+            return f"mode {self.mode} is not one of {', '.join(MODES)}"
+        if self.pre_idle_seconds is not None and (_not_number(self.pre_idle_seconds) or self.pre_idle_seconds < 0):
+            return "pre_idle_seconds must be a number of seconds >= 0"
+        for key in OVERRIDE_FIELDS:
+            value = getattr(self, key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+                return f"{key} must be an int greater than 0"
+        if self.mode == "idle" and self.sessions is not None and (
+                isinstance(self.sessions, bool) or not isinstance(self.sessions, int) or self.sessions < 0):
+            return "idle sessions must be an int >= 0"
+        if self.hold() and (_not_number(self.duration_seconds) or self.duration_seconds <= 0):
+            return "idle with 0 sessions needs duration_seconds > 0"
+        if self.mode == "scrape":
+            scrape = _load_scrape()
+            for key in ("scrape_rate_per_endpoint", "window_seconds", "settle_seconds"):
+                value = getattr(self, key)
+                if _not_number(value) or value <= 0:
+                    return f"scrape needs {key} > 0"
+            if self.scrape_order not in scrape.ORDERS:
+                return f"scrape_order must be one of {', '.join(scrape.ORDERS)}"
+            if self.settle_seconds < 2 * scrape.REQUEST_TIMEOUT_S:
+                return f"settle_seconds must be at least {2 * scrape.REQUEST_TIMEOUT_S} s (twice the request timeout)"
+            try:
+                scrape.per_endpoint(self.scrape_rate_per_endpoint, self.window_seconds)
+            except ValueError as exc:
+                return str(exc)
+        return None
+
+    def parameters(self) -> dict:
+        data = {"label": self.label, "side": self.side, "mode": self.mode}
+        if self.cell is not None:
+            data["cell"] = self.cell
+        for key in (
+            "sessions",
+            "rate",
+            "warmup_seconds",
+            "steady_seconds",
+            "duration_seconds",
+            "timeout_ms",
+            "clients",
+        ):
+            value = getattr(self, key)
+            if value is not None:
+                data[key] = value
+        if self.rest_read:
+            data["rest_read"] = True
+        if self.gateway_mem_limit_mib is not None:
+            data["gateway_mem_limit_mib"] = self.gateway_mem_limit_mib
+        # P4-16 keys appear only when set, so a P4-3 invocation keeps its frozen record.
+        for key in ("control_api_mem_limit_mib", "pre_idle_seconds", "scrape_rate_per_endpoint", "window_seconds",
+                    "settle_seconds", "scrape_order"):
+            value = getattr(self, key)
+            if value is not None:
+                data[key] = value
+        return data
+
+
+def _not_number(value) -> bool:
+    return isinstance(value, bool) or not isinstance(value, (int, float))
+
+
+def _load_scrape():
+    path = HERE / "scrape.py"
+    spec = importlib.util.spec_from_file_location("frj_loadgen_scrape", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"scrape.py is not available at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _number(value: float) -> str:
+    number = float(value)
+    if number == int(number):
+        return str(int(number))
+    return str(number)
+
+
+def parse_compose(text: str) -> dict:
+    """First occurrence of each key. The first HTTP_ADDR in the lab file is control-api."""
+    found: dict[str, str] = {}
+    for match in re.finditer(r"^[ \t]*([A-Za-z0-9_]+):[ \t]*(\S+)", text, re.M):
+        key, value = match.group(1), match.group(2).strip("'\"")
+        found.setdefault(key, value)
+    missing = [
+        key
+        for key in (
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+            "POSTGRES_DB",
+            "DEV_OPERATOR_TOKEN",
+            "HTTP_ADDR",
+            "GRPC_ADDR",
+            "DATABASE_URL",
+        )
+        if key not in found
+    ]
+    if missing:
+        raise RuntimeError("compose.yml is missing " + ", ".join(missing))
+
+    def port_of(addr: str) -> str:
+        if addr.startswith(":"):
+            return addr[1:]
+        if ":" in addr:
+            return addr.rsplit(":", 1)[1]
+        return addr
+
+    url = found["DATABASE_URL"]
+    port_match = re.search(r":(\d+)/", url)
+    if port_match is None:
+        raise RuntimeError("DATABASE_URL has no port")
+    return {
+        "user": found["POSTGRES_USER"],
+        "password": found["POSTGRES_PASSWORD"],
+        "db": found["POSTGRES_DB"],
+        "token": found["DEV_OPERATOR_TOKEN"],
+        "http_port": port_of(found["HTTP_ADDR"]),
+        "grpc_port": port_of(found["GRPC_ADDR"]),
+        "pg_port": port_match.group(1),
+    }
+
+
+def _host_address(records: dict, name: str) -> str:
+    row = records.get(name)
+    if not isinstance(row, dict) or not row.get("address"):
+        raise RuntimeError(f"{name} has no container address")
+    address = str(row["address"])
+    lowered = address.lower()
+    if "127.0.0.1" in address or "localhost" in lowered or address.startswith("0.0.0.0"):
+        raise RuntimeError(f"{name} address {address} is a published host address")
+    return address
+
+
+def jdbc_url(address: str, cfg: dict) -> str:
+    return (
+        f"jdbc:postgresql://{address}:{cfg['pg_port']}/{cfg['db']}"
+        f"?user={cfg['user']}&password={cfg['password']}&sslmode=disable"
+    )
+
+
+def build_addresses(records: dict, cfg: dict) -> dict:
+    gateway_a = _host_address(records, "gateway-a")
+    gateway_b = _host_address(records, "gateway-b")
+    control = _host_address(records, "control-api")
+    postgres = _host_address(records, "postgres")
+    gateways = f"{gateway_a}:{cfg['grpc_port']},{gateway_b}:{cfg['grpc_port']}"
+    return {
+        "gateways": gateways,
+        "control_api": f"http://{control}:{cfg['http_port']}",
+        "database_url": jdbc_url(postgres, cfg),
+        "operator_token": cfg["token"],
+        "gateway-a": gateway_a,
+        "gateway-b": gateway_b,
+        "control-api": control,
+        "postgres": postgres,
+        "grpc_port": cfg["grpc_port"],
+    }
+
+
+def load_jar_record(root: Path) -> dict:
+    path = jar_json_path(root)
+    if not path.is_file():
+        raise RuntimeError(f"missing {rel(root, path)}; run the build subcommand first")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def resolve_jar(root: Path, record: dict) -> Path:
+    jar = Path(record["jar"])
+    if not jar.is_absolute():
+        jar = Path(root) / jar
+    return jar
+
+
+def pin_loadgen() -> None:
+    os.sched_setaffinity(0, PIN_CPUS)
+    _soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+
+
+def spawn_loadgen(argv, *, cwd, env, stdout, preexec_fn):
+    return subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdout=stdout,
+        stderr=subprocess.STDOUT,
+        preexec_fn=preexec_fn,
+        start_new_session=True,
+    )
+
+
+def sample_established(destination: str) -> int:
+    try:
+        proc = subprocess.run(
+            ["ss", "-H", "-t", "-n", "state", "established", "dst", destination],
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return -1
+    if proc.returncode != 0:
+        return -1
+    return sum(1 for line in proc.stdout.splitlines() if line.strip())
+
+
+SERVICE_EVENT_DRAIN_S = 1.0
+
+
+def service_events_argv(project: str, since_ns: int) -> list[str]:
+    """docker events of the compose project's containers from ``since_ns`` on, replayed and then streamed."""
+    argv = [
+        "docker",
+        "events",
+        "--format",
+        "{{json .}}",
+        "--since",
+        f"{since_ns // 1_000_000_000}.{since_ns % 1_000_000_000:09d}",
+        "--filter",
+        "type=container",
+        "--filter",
+        f"label=com.docker.compose.project={project}",
+    ]
+    for action in ("oom", "kill", "die", "start", "restart"):
+        argv += ["--filter", f"event={action}"]
+    return argv
+
+
+def inspect_container(container_id: str) -> dict | None:
+    """Restart count and OOM flag of one container, or None when docker cannot inspect it. Only these fields are
+    read: a container's full inspect output holds its environment and mounts."""
+    try:
+        proc = subprocess.run(
+            ["docker", "inspect", "--format", "{{.RestartCount}} {{.State.OOMKilled}} {{.State.Status}} {{.State.ExitCode}}", container_id],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    parts = proc.stdout.split()
+    if proc.returncode != 0 or len(parts) != 4:
+        return None
+    try:
+        return {
+            "restart_count": int(parts[0]),
+            "oom_killed": parts[1] == "true",
+            "status": parts[2],
+            "exit_code": int(parts[3]),
+        }
+    except ValueError:
+        return None
+
+
+class ServiceWatch:
+    """Container events (oom, kill, die, start, restart) of the attempt's compose project from just before the
+    loadgen starts until it has exited, then each service container's restart count and OOM flag. Written to
+    ``services/events.jsonl`` and ``services/state.json`` in the attempt directory, keeping only the time, the
+    compose service name, the action and the exit code or signal: an event's other attributes name host paths."""
+
+    def __init__(self, project: str, containers: dict, out_dir: Path):
+        self.project = project
+        self.containers = containers
+        self.out_dir = Path(out_dir)
+        self.proc = None
+        self.thread = None
+        self.events: list[dict] = []
+        self.error = ""
+
+    def start(self) -> None:
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        since_ns = time.time_ns() - 1_000_000_000
+        try:
+            self.proc = subprocess.Popen(
+                service_events_argv(self.project, since_ns),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except OSError as exc:
+            self.error = f"docker events did not start: {exc}"
+            return
+        self.thread = threading.Thread(target=self._read, name="frj-service-events", daemon=True)
+        self.thread.start()
+
+    def _read(self) -> None:
+        for line in self.proc.stdout:
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(raw, dict):
+                continue
+            actor = raw.get("Actor") if isinstance(raw.get("Actor"), dict) else {}
+            attributes = actor.get("Attributes") if isinstance(actor.get("Attributes"), dict) else {}
+            action = str(raw.get("Action") or raw.get("status") or "")
+            if action not in ("oom", "kill", "die", "start", "restart"):
+                continue
+            event = {
+                "time_ns": int(raw.get("timeNano") or 0),
+                "service": str(attributes.get("com.docker.compose.service") or ""),
+                "action": action,
+            }
+            if "exitCode" in attributes:
+                try:
+                    event["exit_code"] = int(attributes["exitCode"])
+                except (TypeError, ValueError):
+                    pass
+            if "signal" in attributes:
+                event["signal"] = str(attributes["signal"])
+            self.events.append(event)
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            time.sleep(SERVICE_EVENT_DRAIN_S)
+            early = self.proc.poll()
+            if early is not None and early != 0:
+                self.error = f"docker events exited {early}"
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            if self.thread is not None:
+                self.thread.join(timeout=5)
+            self.proc.stdout.close()
+        state = {}
+        for service, row in sorted(self.containers.items()):
+            container_id = row.get("container_id") if isinstance(row, dict) else None
+            if not container_id or row.get("exit_code") is not None:
+                continue
+            seen = inspect_container(container_id)
+            if seen is None:
+                self.error = self.error or f"docker inspect failed for {service}"
+                continue
+            state[service] = seen
+        self.events.sort(key=lambda event: (event["time_ns"], event["service"], event["action"]))
+        with (self.out_dir / "events.jsonl").open("w", encoding="utf-8") as handle:
+            for event in self.events:
+                handle.write(json.dumps(event, sort_keys=True) + "\n")
+        (self.out_dir / "state.json").write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def watch_services(project: str, containers: dict, out_dir: Path) -> ServiceWatch:
+    return ServiceWatch(project, containers, out_dir)
+
+
+def _signal_group(pid: int, sig: int) -> None:
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def connection_sampler(stop: threading.Event, started: threading.Event, run_dir: Path, destinations: list[tuple[str, str]]) -> None:
+    path = run_dir / "conn.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        # t_ns: monotonic time before the round's first ss; end_ns: after its last. Every count of a round was taken
+        # inside [t_ns, end_ns], so a window bound on end_ns cannot include a count taken after the bound.
+        handle.write("t_ns,gateway,count,end_ns\n")
+        handle.flush()
+        while not stop.is_set():
+            t_ns = time.monotonic_ns()
+            counts = []
+            for gateway, destination in destinations:
+                try:
+                    count = sample_established(destination)
+                except Exception:
+                    count = -1
+                if not isinstance(count, int) or isinstance(count, bool):
+                    count = -1
+                counts.append((gateway, count))
+            end_ns = time.monotonic_ns()
+            for gateway, count in counts:
+                handle.write(f"{t_ns},{gateway},{count},{end_ns}\n")
+            handle.flush()
+            started.set()
+            if stop.wait(SAMPLE_INTERVAL_S):
+                break
+
+
+def wall_limit(spec: AttemptSpec) -> float:
+    """Run length plus WALL_GRACE_S plus WALL_PER_SESSION_S per device session, plus the pre-load idle hold."""
+    sessions = spec.clients if spec.mode == "rest" and spec.clients is not None else spec.sessions
+    grace = float(WALL_GRACE_S) + float(WALL_PER_SESSION_S) * float(sessions or 0)
+    pre_idle = float(spec.pre_idle_seconds or 0)
+    if spec.mode == "open":
+        return float(spec.warmup_seconds or 0) + float(spec.steady_seconds or 0) + grace + pre_idle
+    if spec.mode == "scrape":
+        scrape = _load_scrape()
+        run = 2 * float(spec.window_seconds or 0) + float(spec.settle_seconds or 0) + scrape.LEAD_S
+        return run + grace + pre_idle
+    return float(spec.duration_seconds or 0) + grace + pre_idle
+
+
+def build_argv(spec: AttemptSpec, run_dir: Path, root: Path, jar_record: dict, addresses: dict) -> list[str]:
+    jar = resolve_jar(root, jar_record)
+    dep = jar.parent / "dependency"
+    gc = rel(root, run_dir / "gc.log")
+    output = rel(root, run_dir)
+    classpath = f"{rel(root, jar)}:{rel(root, dep)}/*"
+    if spec.mode == "rest":
+        devices = spec.clients if spec.clients is not None else spec.sessions
+    else:
+        devices = spec.sessions
+    argv = [
+        "java",
+        "--enable-native-access=ALL-UNNAMED",
+        # ZGC: G1 young pauses reached 75-101 ms while 5 000 channels were dialled (first 5 000-session self-test).
+        "-XX:+UseZGC",
+        f"-Xlog:gc*:file={gc}",
+        "-cp",
+        classpath,
+        "dev.fleetrelay.loadgen.Loadgen",
+        "--gc-log",
+        gc,
+        "--output",
+        output,
+        "--gateways",
+        addresses["gateways"],
+        "--devices",
+        str(devices),
+        "--run",
+        spec.label,
+    ]
+    if spec.mode == "open":
+        duration = float(spec.warmup_seconds or 0) + float(spec.steady_seconds or 0)
+        argv += [
+            "--control-api",
+            addresses["control_api"],
+            "--database-url",
+            addresses["database_url"],
+            "--operator-token",
+            addresses["operator_token"],
+            "--rate",
+            _number(spec.rate if spec.rate is not None else 0),
+            "--warmup",
+            _number(spec.warmup_seconds or 0),
+            "--duration",
+            _number(duration),
+        ]
+        if spec.timeout_ms is not None:
+            argv += ["--timeout-ms", str(spec.timeout_ms)]
+        argv.append("--conn-csv-required")
+    elif spec.mode == "idle":
+        argv += ["--idle", "--duration", _number(spec.duration_seconds or 0), "--conn-csv-required"]
+    else:
+        argv += [
+            "--rest-throughput",
+            "--control-api",
+            addresses["control_api"],
+            "--database-url",
+            addresses["database_url"],
+            "--operator-token",
+            addresses["operator_token"],
+            "--clients",
+            str(spec.clients),
+            "--duration",
+            _number(spec.duration_seconds or 0),
+        ]
+        if spec.rest_read:
+            argv.append("--rest-read")
+    return argv
+
+
+def _image_ids(records: dict) -> dict:
+    images = {}
+    for name, row in records.items():
+        if isinstance(row, dict) and row.get("image_id"):
+            images[name] = row["image_id"]
+    return images
+
+
+IMAGE_SERVICES = ("control-api", "stream-gateway", "dispatcher", "device-sim")
+DEVICE_SIDE = "go"
+
+
+class ImagesRejected(Exception):
+    pass
+
+
+def parse_images(path: Path) -> tuple[bytes, list]:
+    """Read images.json. The bytes are the SHA-256 input."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise ImagesRejected(f"images.json is unreadable: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ImagesRejected(f"images.json is unreadable: {exc}") from exc
+    if not isinstance(data, list):
+        raise ImagesRejected("images.json is incomplete: expected a list")
+    for rec in data:
+        if not isinstance(rec, dict):
+            raise ImagesRejected("images.json is incomplete: record is not an object")
+        for key in ("service", "side", "tag", "image_id"):
+            value = rec.get(key)
+            if not isinstance(value, str) or value == "":
+                raise ImagesRejected(f"images.json is incomplete: record is missing {key}")
+    return raw, data
+
+
+def images_gap(records: list, side: str) -> str | None:
+    have = {(rec["service"], rec["side"]) for rec in records}
+    for service in IMAGE_SERVICES:
+        if (service, side) not in have:
+            return f"images.json is incomplete: no {service} {side} record"
+    if ("device-sim", DEVICE_SIDE) not in have:
+        return f"images.json is incomplete: no device-sim {DEVICE_SIDE} record"
+    return None
+
+
+def reject_images(images, side: str) -> str | None:
+    if images is None or (isinstance(images, str) and images.strip() == ""):
+        return "images.json is required"
+    try:
+        _raw, records = parse_images(Path(images).expanduser())
+    except ImagesRejected as exc:
+        return str(exc)
+    return images_gap(records, side)
+
+
+def images_argument(images) -> str:
+    """The path as given, resolved to an absolute path."""
+    return str(Path(images).expanduser().resolve())
+
+
+def perfkit_images(images, label: str, root: Path) -> tuple[str | None, str | None]:
+    """(the images path perfkit is handed, or None; why the runner refuses it, or None). P4-17 item 3.
+
+    p4-3-/p4-16- labels keep the frozen absolute path. Every other label hands perfkit the path relative to the
+    repository root when the file lies inside the repository: perfkit compares a run's images with prereg.json and
+    records it verbatim, so neither carries the account's home directory (perfkit opens it from the root, in_root).
+    A counted label that needs a prereg refuses a file outside the repository; other labels keep the absolute path.
+    """
+    absolute = images_argument(images)
+    if str(label).startswith(ABSOLUTE_IMAGES_PREFIXES):
+        return absolute, None
+    try:
+        relative = Path(absolute).relative_to(Path(root).resolve())
+    except ValueError:
+        if prereg_required(label):
+            return None, (f"label {label} is counted and images.json {absolute} lies outside the repository; "
+                          "prereg.json names it by its repository-relative path")
+        return absolute, None
+    return relative.as_posix(), None
+
+
+@contextlib.contextmanager
+def in_root(root: Path, handed):
+    """perfkit opens a relative images path as given: while it runs, the working directory is the repository root."""
+    if all(Path(path).is_absolute() for path in handed):
+        yield
+        return
+    before = os.getcwd()
+    os.chdir(Path(root))
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
+def images_ids_for(records: list, side: str) -> dict:
+    """``{tag: image_id}`` for the records this attempt hands to the stack.
+
+    Application services come from the attempt's side. The device simulators are the
+    Go images on either side.
+    """
+    found = {}
+    for rec in records:
+        service = rec["service"]
+        rec_side = rec["side"]
+        if service != "device-sim" and rec_side == side:
+            found[rec["tag"]] = rec["image_id"]
+        elif service == "device-sim" and rec_side == DEVICE_SIDE:
+            found[rec["tag"]] = rec["image_id"]
+    return found
+
+
+def _remember(attempt, cause: str) -> None:
+    attempt.record["cause"] = cause
+    fail = getattr(attempt, "fail_step", None)
+    if fail is not None:
+        try:
+            fail("loadgen", cause, exit_code=1)
+        except Exception:
+            pass
+
+
+def run_measure(spec: AttemptSpec, attempt, records: dict, root: Path, images_path: Path) -> int:
+    root = Path(root)
+    run_dir = Path(attempt.out) / spec.output_dir()
+    run_dir.mkdir(parents=True, exist_ok=True)
+    cause = ""
+    code = 1
+    try:
+        with attempt.stage(spec.output_dir()):
+            code = _measure_body(spec, attempt, records, root, run_dir, images_path)
+    except Exception as exc:
+        cause = str(exc)
+        attempt.record["cause"] = cause
+        _remember(attempt, cause)
+        code = 1
+    try:
+        attempt.save()
+    except Exception:
+        pass
+    return code
+
+
+def scrape_endpoints(records: dict) -> list[dict]:
+    """dispatcher, gateway-a and gateway-b /metrics and /readyz at their container addresses."""
+    endpoints = []
+    for service, port in SCRAPE_SERVICES:
+        address = _host_address(records, service)
+        for path in SCRAPE_PATHS:
+            endpoints.append({"name": f"{service}{path}", "url": f"http://{address}:{port}{path}"})
+    return endpoints
+
+
+def spawn_scrape(argv, *, cwd, env, stdout, preexec_fn):
+    return spawn_loadgen(argv, cwd=cwd, env=env, stdout=stdout, preexec_fn=preexec_fn)
+
+
+def hold_for(seconds: float, clock=time.monotonic_ns, sleep=time.sleep) -> tuple[int, int]:
+    """Hold ``seconds`` on CLOCK_MONOTONIC. Returns (from_ns, until_ns)."""
+    start = clock()
+    end = start + int(round(float(seconds) * 1e9))
+    while True:
+        now = clock()
+        if now >= end:
+            return start, now
+        sleep(min((end - now) / 1e9, 0.5))
+
+
+def _service_events_problem(attempt, checker) -> str:
+    """Why the service records show an event (P4-16 item 7: a hold passes only without one), or ''."""
+    observed = attempt.record.get("services_observed")
+    if not isinstance(observed, dict):
+        return ""
+    if observed.get("events") or observed.get("restart_count") or observed.get("oom_killed"):
+        return "service event during the hold: " + checker.service_note(observed)
+    return ""
+
+
+def _measure_body(spec: AttemptSpec, attempt, records: dict, root: Path, run_dir: Path, images_path: Path) -> int:
+    if spec.prereg:
+        # perfkit wrote the preregistered parameters it compared; the runner's own record goes beside them.
+        attempt.record["loadgen_parameters"] = spec.parameters()
+    else:
+        attempt.record["parameters"] = spec.parameters()
+    plan_bytes = plan_file().read_bytes()
+    checker_bytes = checker_file().read_bytes()
+    attempt.record["plan_sha256"] = sha256_bytes(plan_bytes)
+    attempt.record["checker_sha256"] = sha256_bytes(checker_bytes)
+    attempt.record["pin"] = {"sched_setaffinity": list(PIN_CPUS), "rlimit_nofile": "soft=hard"}
+    images_raw = Path(images_path).read_bytes()
+    images_published = publishable_images(images_raw, root)
+    attempt.record["images_sha256"] = sha256_bytes(images_published)
+    # The attempt keeps the images.json it used, so it can be checked on its own once published.
+    (Path(attempt.out) / "images.json").write_bytes(images_published)
+    attempt.record["images_ids"] = images_ids_for(json.loads(images_raw), spec.side)
+    attempt.record["device_side"] = DEVICE_SIDE
+    if spec.starts_loadgen():
+        jar_record = load_jar_record(root)
+        attempt.record["jar"] = jar_record
+        jar_path = resolve_jar(root, jar_record)
+        actual = sha256_file(jar_path)
+        if actual != jar_record.get("jar_sha256"):
+            cause = f"jar sha256 {actual} does not match jar.json {jar_record.get('jar_sha256')}"
+            _remember(attempt, cause)
+            attempt.save()
+            return 1
+    else:
+        jar_record = None
+    compose = (root / "tests" / "docker" / "compose.yml").read_text(encoding="utf-8")
+    addresses = build_addresses(records, parse_compose(compose))
+    attempt.record["addresses"] = {
+        "gateways": addresses["gateways"],
+        "control_api": addresses["control_api"],
+        "database_url": addresses["database_url"],
+        "gateway-a": addresses["gateway-a"],
+        "gateway-b": addresses["gateway-b"],
+        "control-api": addresses["control-api"],
+        "postgres": addresses["postgres"],
+    }
+    if spec.prereg:
+        # perfkit's image_ids (tag to id, compared with prereg.json) stay; the started containers' ids go beside.
+        attempt.record["service_image_ids"] = _image_ids(records)
+    else:
+        attempt.record["image_ids"] = _image_ids(records)
+    scrape_argv = None
+    if spec.starts_loadgen():
+        argv = build_argv(spec, run_dir, root, jar_record, addresses)
+        attempt.record["loadgen_argv"] = argv
+    else:
+        argv = None
+        attempt.record["loadgen_argv"] = None
+    if spec.mode == "scrape":
+        endpoints = scrape_endpoints(records)
+        order = _load_scrape().order_for_pair(spec.scrape_order, spec.pair)
+        scrape_spec = {
+            "out": rel(root, run_dir),
+            "endpoints": endpoints,
+            "rate_per_endpoint": spec.scrape_rate_per_endpoint,
+            "window_seconds": spec.window_seconds,
+            "settle_seconds": spec.settle_seconds,
+            "order": order,
+        }
+        (run_dir / "spec.json").write_text(json.dumps(scrape_spec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        scrape_argv = [sys.executable, "-I", rel(root, HERE / "scrape.py"), rel(root, run_dir / "spec.json")]
+        attempt.record["scrape"] = {"argv": scrape_argv, "order": order, "endpoints": endpoints}
+    attempt.save()
+
+    destinations = [
+        (addresses["gateway-a"], f"{addresses['gateway-a']}:{addresses['grpc_port']}"),
+        (addresses["gateway-b"], f"{addresses['gateway-b']}:{addresses['grpc_port']}"),
+    ]
+    stop = threading.Event()
+    started = threading.Event()
+    thread = threading.Thread(
+        target=connection_sampler,
+        name="frj-conn-sampler",
+        args=(stop, started, run_dir, destinations),
+    )
+    thread.start()
+    log_handle = (run_dir / ("scrape.log" if spec.mode == "scrape" else "loadgen.log")).open("w", encoding="utf-8")
+    proc = None
+    timed_out = False
+    limit = wall_limit(spec)
+    exit_code = None
+    held = None
+    project = str(attempt.record.get("project") or "")
+    watch = watch_services(project, records, Path(attempt.out) / "services")
+    watching = False
+    try:
+        if not project:
+            raise RuntimeError("the attempt has no compose project to watch")
+        if not started.wait(5):
+            raise RuntimeError("connection sampler did not start")
+        watch.start()
+        watching = True
+        # wall_limit counts the pre-load idle hold, so the limit runs from here, not from the spawn.
+        limit_from = time.monotonic()
+        if spec.pre_idle_seconds:
+            # P4-16 item 8: service records and the connection sampler run; nothing loads the stack yet.
+            from_ns, until_ns = hold_for(spec.pre_idle_seconds)
+            attempt.record["pre_idle"] = {"seconds": spec.pre_idle_seconds, "from_ns": from_ns, "until_ns": until_ns}
+            attempt.save()
+        if spec.hold():
+            from_ns, until_ns = hold_for(spec.duration_seconds)
+            held = {"mode": "idle", "sessions": 0, "duration_seconds": spec.duration_seconds,
+                    "hold_from_ns": from_ns, "hold_until_ns": until_ns}
+            (run_dir / "hold.json").write_text(json.dumps(held, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            attempt.record["hold"] = held
+            exit_code = 0
+        else:
+            proc = (spawn_scrape if scrape_argv else spawn_loadgen)(
+                scrape_argv or argv,
+                cwd=str(root),
+                env=os.environ.copy(),
+                stdout=log_handle,
+                preexec_fn=pin_loadgen,
+            )
+        try:
+            exit_code = exit_code if proc is None else proc.wait(
+                timeout=max(0.0, limit - (time.monotonic() - limit_from)))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _signal_group(proc.pid, signal.SIGTERM)
+            try:
+                exit_code = proc.wait(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                _signal_group(proc.pid, signal.SIGKILL)
+                exit_code = proc.wait(timeout=5)
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        if thread.is_alive():
+            stop.set()
+            thread.join(timeout=5)
+        log_handle.close()
+        if watching:
+            watch.stop()
+    if thread.is_alive():
+        _remember(attempt, "connection sampler did not stop")
+        attempt.save()
+        return 1
+
+    if spec.starts_loadgen():
+        attempt.record["loadgen_exit_code"] = exit_code
+    checker = load_checker()
+    service_problem = watch.error
+    try:
+        events, state = checker.read_service_files(Path(attempt.out) / "services")
+        attempt.record["services_observed"] = checker.service_summary(events, state)
+    except ValueError as exc:
+        service_problem = service_problem or str(exc)
+    if not spec.starts_loadgen():
+        return _finish_without_loadgen(spec, attempt, run_dir, checker, exit_code, timed_out, limit,
+                                       service_problem, held)
+    result = checker.check_result(run_dir)
+    conn_problems = []
+    summary_path = run_dir / "summary.json"
+    if summary_path.is_file():
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        conn_problems = checker.check_connection_file(run_dir, summary)
+        if summary.get("void") is True:
+            attempt.record["void"] = True
+            void_reason = summary.get("void_reason") or "void"
+            attempt.record["cause"] = str(void_reason)
+    else:
+        summary = {}
+    check_doc = {
+        "problems": list(result.problems),
+        "beyond_instrument": list(result.beyond_instrument),
+        "connections": conn_problems,
+    }
+    (run_dir / "check.json").write_text(json.dumps(check_doc, indent=2) + "\n", encoding="utf-8")
+    beyond = bool(result.beyond_instrument)
+    # A run that ended before its measured window has nothing the instrument checks could apply to: its missing
+    # histograms are not a saturated loadgen, so it is neither within nor beyond the instrument. Without a usable
+    # summary.json that is only asserted when nothing says otherwise: a loadgen killed or crashed inside its window
+    # is beyond the instrument, and one that left no trace of either is unknown.
+    state, state_note = checker.measured_window_state(run_dir)
+    reached = state == "reached"
+    attempt.record["instrument_verdict"] = checker.instrument_verdict(state, beyond)
+
+    causes = []
+    if timed_out:
+        causes.append(f"wall-clock limit exceeded ({_number(limit)}s)")
+    elif exit_code not in (0, None):
+        causes.append(f"loadgen exit {exit_code}")
+    if summary.get("failure"):
+        causes.append(f"loadgen failure: {summary['failure']}")
+    if service_problem:
+        causes.append(f"service watch: {service_problem}")
+    if state == "not_reached":
+        # The checker's other findings (missing histograms, clock checks) follow from this and stay in check.json.
+        causes.append("the run ended before its measured window")
+    elif not reached:
+        causes.append(state_note)
+    elif result.problems:
+        causes.extend(result.problems)
+    if summary.get("void") is True and not causes:
+        causes.append(str(attempt.record.get("cause") or "void"))
+    if causes:
+        cause = "; ".join(causes)
+        _remember(attempt, cause)
+        attempt.save()
+        return 1
+    attempt.save()
+    return 0
+
+
+def scrape_lag_limit_ns(checker) -> int:
+    """The scrape sender's lag limit: P4-3's load generator limit (checker.LAG_LIMIT_US), in ns."""
+    return checker.LAG_LIMIT_US * 1000
+
+
+def _finish_without_loadgen(spec, attempt, run_dir, checker, exit_code, timed_out, limit, service_problem, held):
+    """The verdict of a hold (idle 0) or a scrape attempt: no load generator ran, so the P4-3 checks do not apply."""
+    causes = []
+    if spec.hold():
+        complete = isinstance(held, dict) and (
+            held["hold_until_ns"] - held["hold_from_ns"] >= int(round(float(spec.duration_seconds) * 1e9)))
+        attempt.record["instrument_verdict"] = "within" if complete else "unknown"
+        if not complete:
+            causes.append("the hold did not complete")
+        events_problem = _service_events_problem(attempt, checker)
+        if events_problem:
+            causes.append(events_problem)
+    else:
+        attempt.record["scrape_exit_code"] = exit_code
+        scrape = _load_scrape()
+        summary = scrape.summarize(
+            run_dir,
+            endpoints=[row["name"] for row in attempt.record["scrape"]["endpoints"]],
+            rate=spec.scrape_rate_per_endpoint,
+            window_s=spec.window_seconds,
+            lag_limit_ns=scrape_lag_limit_ns(checker),
+            cpus=PIN_CPUS,
+        )
+        (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        attempt.record["scrape_summary"] = {
+            key: summary.get(key)
+            for key in ("order", "cpu_affinity", "requests_per_endpoint", "errors_per_endpoint", "lag_ns")}
+        lag_p99 = (summary.get("lag_ns") or {}).get("p99")
+        if lag_p99 is None:
+            attempt.record["instrument_verdict"] = "unknown"
+        elif lag_p99 > scrape_lag_limit_ns(checker):
+            attempt.record["instrument_verdict"] = "beyond"
+        else:
+            attempt.record["instrument_verdict"] = "within"
+        if timed_out:
+            causes.append(f"wall-clock limit exceeded ({_number(limit)}s)")
+        elif exit_code not in (0, None):
+            causes.append(f"scrape exit {exit_code}")
+        causes.extend(summary.get("problems") or [])
+    if service_problem:
+        causes.append(f"service watch: {service_problem}")
+    if causes:
+        _remember(attempt, "; ".join(causes))
+        attempt.save()
+        return 1
+    attempt.save()
+    return 0
+
+
+def read_prereg(path) -> tuple[dict, str]:
+    """prereg.json and the SHA-256 of its bytes, read once before the schedule."""
+    raw = Path(path).read_bytes()
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("prereg.json is not an object")
+    return data, sha256_bytes(raw)
+
+
+def prereg_cell_problem(prereg: dict, cell) -> str | None:
+    """perfkit.cell_view's rule, checked before anything starts."""
+    cells = prereg.get("cells")
+    if cell is None:
+        return "prereg.json has cells; name one with --cell" if cells is not None else None
+    if not isinstance(cells, dict) or not isinstance(cells.get(cell), dict):
+        return f"prereg.json has no cell {cell}"
+    return None
+
+
+def execute_attempt(spec: AttemptSpec, *, measurement=None, root: Path | None = None, images=None,
+                    planned=None) -> int:
+    """One attempt. With --prereg the digest is read here, once, unless the caller already read prereg.json before
+    its schedule and passes ``planned`` = (document, digest): a multi-cell schedule (``plan``) reads it once, so a file
+    changed after the schedule began is refused by perfkit before compose for every later cell."""
+    refused = label_problem(spec.label, spec.prereg) or spec.problem()
+    if refused is None and spec.prereg_cell is not None and not spec.prereg:
+        refused = "--cell needs --prereg"
+    if refused is None and planned is not None and not spec.prereg:
+        refused = "a planned digest needs --prereg"
+    if refused:
+        print(refused, file=sys.stderr)
+        return 2
+    if spec.prereg:
+        if planned is None:
+            try:
+                planned = read_prereg(spec.prereg)
+            except (OSError, ValueError) as exc:
+                print(f"prereg.json is unreadable: {exc}", file=sys.stderr)
+                return 2
+        prereg_doc, planned = planned
+        refused = prereg_cell_problem(prereg_doc, spec.prereg_cell)
+        if refused:
+            print(refused, file=sys.stderr)
+            return 2
+    root = Path(root) if root is not None else repo_root()
+    rejected = reject_images(images, spec.side)
+    if rejected:
+        print(rejected, file=sys.stderr)
+        return 2
+    images_path = images_argument(images)
+    handed, rejected = perfkit_images(images, spec.label, root)
+    if rejected:
+        print(rejected, file=sys.stderr)
+        return 2
+    if measurement is None:
+        kit = load_perfkit()
+        if kit is None:
+            print("perfkit.py is not available", file=sys.stderr)
+            return 2
+        measurement = kit.run_measurement
+    override = None
+    if spec.gateway_mem_limit_mib is not None:
+        override = {"gateway_mem_limit_mib": spec.gateway_mem_limit_mib}
+    if spec.control_api_mem_limit_mib is not None:
+        override = dict(override or {}, control_api_mem_limit_mib=spec.control_api_mem_limit_mib)
+
+    def measure(attempt, records):
+        return run_measure(spec, attempt, records, root, Path(images_path))
+
+    extra = {}
+    if spec.prereg:
+        # The digest read above is the planned one: perfkit refuses the run before compose when the file changed.
+        extra = {"prereg_path": str(Path(spec.prereg).expanduser().resolve()), "planned_digest": planned}
+        if spec.prereg_cell is not None:
+            extra["prereg_cell"] = spec.prereg_cell
+    with in_root(root, [handed]):
+        code = measurement(
+            spec.label,
+            side=spec.side,
+            kind="go-vs-java",
+            device_side=DEVICE_SIDE,
+            override_kwargs=override,
+            parameters=spec.prereg_parameters() if spec.prereg else spec.parameters(),
+            images=handed,
+            root=root,
+            measure=measure,
+            **extra,
+        )
+    return 0 if code is None else int(code)
+
+
+def spec_from_prereg_cell(parameters: dict, cell: str | None, overrides: dict | None) -> AttemptSpec:
+    """The spec a ``pairs`` run measures, from the cell's preregistered parameters.
+
+    Every key must be one the runner knows, and the spec's prereg_parameters() must give the cell's parameters back
+    (pairs and first aside), so no preregistered value is silently ignored. Label and side are filled per run.
+    """
+    if not isinstance(parameters, dict):
+        raise ValueError("the cell has no parameters")
+    unknown = sorted(set(parameters) - set(CELL_PARAMETER_KEYS) - set(SCHEDULE_KEYS))
+    if unknown:
+        raise ValueError(f"cell parameter {unknown[0]} is not a loadgen runner parameter")
+    values = {key: parameters[key] for key in CELL_PARAMETER_KEYS if key in parameters}
+    if "mode" not in values:
+        raise ValueError("the cell names no mode")
+    values["rest_read"] = bool(values.get("rest_read", False))
+    overrides = overrides or {}
+    for key in OVERRIDE_FIELDS:
+        if overrides.get(key) is not None:
+            values[key] = overrides[key]
+    spec = AttemptSpec(label="", side="go", cell=cell, prereg="prereg", prereg_cell=cell, **values)
+    expected = {key: value for key, value in parameters.items() if key not in SCHEDULE_KEYS}
+    if spec.prereg_parameters() != expected:
+        raise ValueError("the cell's parameters do not round-trip through the runner")
+    problem = spec.problem()
+    if problem:
+        raise ValueError(problem)
+    return spec
+
+
+def _guarded(call):
+    """A pair half that raises is a failed run (exit 2); the schedule goes on."""
+    def run(label, **kwargs):
+        try:
+            code = call(label, **kwargs)
+        except Exception as exc:
+            print(f"{label}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 2
+        return 0 if code is None else int(code)
+    return run
+
+
+def cmd_pairs(prereg, cell, prefix: str, *, images=None, only_pairs=None, measurement=None, kit=None,
+              root: Path | None = None, images_a=None, images_b=None, image_set_a: str = "go",
+              image_set_b: str = "java") -> int:
+    """The AB/BA schedule of one prereg.json cell. By default A is the Go image set and B the Java one of one
+    images.json, devices Go.
+
+    perfkit.run_pairs reads prereg.json once, checks every planned run against the cell (identical parameters,
+    overrides and limits on both halves) before the first one, and runs pair k in pairs(n, first) order.
+    ``only_pairs`` repeats single pairs with their real index and order. A failed half does not stop the schedule.
+
+    P4-17: ``images_a``/``images_b`` (each defaulting to ``images``) and ``image_set_a``/``image_set_b`` give each
+    variant its own images.json and image set. Each file is checked against its own variant's image set, and each
+    half runs on, and records, its own variant's file. The runner declares no kind: perfkit derives it from the two
+    variants (go-vs-java; java-only for two Java files; aa for one file twice) and refuses a prereg.json that
+    disagrees.
+    """
+    refused = label_problem(prefix, prereg)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 2
+    root = Path(root) if root is not None else repo_root()
+    chosen = {"A": (images if images_a is None else images_a, image_set_a),
+              "B": (images if images_b is None else images_b, image_set_b)}
+    variants = {}
+    own_images = {}
+    for letter, (path, image_set) in chosen.items():
+        if image_set not in IMAGE_SETS:
+            print(f"variant {letter} image set must be go or java, got {image_set!r}", file=sys.stderr)
+            return 2
+        rejected = reject_images(path, image_set)
+        if rejected:
+            print(f"variant {letter}: {rejected}", file=sys.stderr)
+            return 2
+        handed, rejected = perfkit_images(path, prefix, root)
+        if rejected:
+            print(f"variant {letter}: {rejected}", file=sys.stderr)
+            return 2
+        variants[letter] = {"image_set": image_set, "images": handed}
+        own_images[letter] = images_argument(path)
+    try:
+        prereg_doc, digest = read_prereg(prereg)
+    except (OSError, ValueError) as exc:
+        print(f"prereg.json is unreadable: {exc}", file=sys.stderr)
+        return 2
+    refused = prereg_cell_problem(prereg_doc, cell)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 2
+    entry = prereg_doc["cells"][cell] if cell is not None else prereg_doc
+    parameters = entry.get("parameters", prereg_doc.get("parameters"))
+    overrides = entry.get("overrides", prereg_doc.get("overrides"))
+    try:
+        template = spec_from_prereg_cell(parameters, cell, overrides)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    template.prereg = str(Path(prereg).expanduser().resolve())
+    n, first = parameters.get("pairs"), parameters.get("first")
+    if kit is None:
+        kit = load_perfkit()
+        if kit is None:
+            print("perfkit.py is not available", file=sys.stderr)
+            return 2
+    inner = _guarded(measurement if measurement is not None else kit._run_pair_measurement)
+
+    def runner_call(label, **kwargs):
+        # The measured spec comes from this runner's read of prereg.json; run_pairs read it again for the digest
+        # every half carries. A file changed between the two reads refuses every half.
+        if kwargs.get("planned_digest") != digest:
+            print(f"{label}: prereg.json changed after the runner read it", file=sys.stderr)
+            return 2
+        return inner(label, **kwargs)
+
+    def measure(attempt, records):
+        spec = template.copy(label=attempt.label, side=attempt.record["side"], pair=attempt.record.get("pair"))
+        return run_measure(spec, attempt, records, root, Path(variant_images(attempt)))
+
+    def variant_images(attempt):
+        # The half measures with the images.json of the variant perfkit recorded for it.
+        letter = attempt.record.get("variant")
+        if letter in own_images:
+            return own_images[letter]
+        if own_images["A"] == own_images["B"]:
+            return own_images["A"]
+        raise RuntimeError(f"{attempt.label}: the attempt records no variant, so its images.json is unknown")
+
+    try:
+        with in_root(root, [variant["images"] for variant in variants.values()]):
+            codes = kit.run_pairs(
+                template.prereg, variants, n, first, label_prefix=prefix, run_measurement=runner_call, root=root,
+                measure=measure, cell=cell, only_pairs=only_pairs,
+            )
+    except (kit.SetupError, kit.CheckFailed) as exc:
+        print(f"pairs refused: {exc}", file=sys.stderr)
+        return 2
+    labels = [f"{prefix}p{k}-{letter.lower()}" for k, letter in kit.pairs(n, first)
+              if only_pairs is None or k in only_pairs]
+    print(f"{'label':<44} {'exit':>6}  verdict")
+    for label, code in zip(labels, codes):
+        print(f"{label:<44} {code:6d}  {'passed' if code == 0 else 'failed'}")
+    return 0 if all(code == 0 for code in codes) else 1
+
+
+def load_plan() -> tuple[dict, str]:
+    raw = plan_file().read_bytes()
+    return json.loads(raw), sha256_bytes(raw)
+
+
+def plan_prereg_cell(cell: dict) -> str:
+    """The prereg.json cell of a plan cell under ``plan --prereg``: its name without the side, shared by both sides."""
+    return str(cell["name"]).replace("{side}-", "").replace("{side}", "")
+
+
+def spec_from_cell(cell: dict, side: str, prefix: str, prereg=None) -> AttemptSpec:
+    name = str(cell["name"]).replace("{side}", side)
+    mode = cell["mode"]
+    extra = {}
+    if prereg:
+        extra = {"prereg": prereg, "prereg_cell": plan_prereg_cell(cell)}
+    return AttemptSpec(
+        label=prefix + name,
+        side=side,
+        mode=mode,
+        cell=name,
+        sessions=cell.get("sessions"),
+        rate=cell.get("rate"),
+        warmup_seconds=cell.get("warmup_seconds"),
+        steady_seconds=cell.get("steady_seconds"),
+        duration_seconds=cell.get("duration_seconds"),
+        timeout_ms=cell.get("timeout_ms"),
+        clients=cell.get("clients"),
+        rest_read=bool(cell.get("rest_read")),
+        gateway_mem_limit_mib=cell.get("gateway_mem_limit_mib"),
+        **extra,
+    )
+
+
+def cmd_plan(side: str, prefix: str, *, measurement=None, root: Path | None = None, images=None, cells=None,
+             prereg=None) -> int:
+    """One attempt per plan cell for ``side``. ``cells`` (names with ``{side}`` replaced) limits the run to those
+    cells, for example to repeat one cell; an earlier attempt of that cell stays published and listed.
+    With ``prereg`` each plan cell is compared with the prereg.json cell named by plan_prereg_cell."""
+    refused = label_problem(prefix, prereg)
+    if refused:
+        print(f"label prefix {prefix}: {refused}", file=sys.stderr)
+        return 2
+    rejected = reject_images(images, side)
+    if rejected:
+        print(rejected, file=sys.stderr)
+        return 2
+    if measurement is None:
+        kit = load_perfkit()
+        if kit is None:
+            print("perfkit.py is not available", file=sys.stderr)
+            return 2
+        measurement = kit.run_measurement
+    plan, _digest = load_plan()
+    names = [str(cell["name"]).replace("{side}", side) for cell in plan["cells"]]
+    if cells:
+        unknown = sorted(set(cells) - set(names))
+        if unknown:
+            print(f"unknown cell {unknown[0]}", file=sys.stderr)
+            return 2
+    specs = [spec_from_cell(cell, side, prefix, prereg) for cell in plan["cells"]]
+    specs = [spec for spec in specs if not cells or spec.cell in cells]
+    planned = None
+    if prereg:
+        # P4-16 item 2: the digest is read once, before the first run of the schedule, and every cell is checked
+        # against this read before anything starts; perfkit refuses a later cell whose file no longer matches it.
+        try:
+            planned = read_prereg(prereg)
+        except (OSError, ValueError) as exc:
+            print(f"prereg.json is unreadable: {exc}", file=sys.stderr)
+            return 2
+        for spec in specs:
+            refused = prereg_cell_problem(planned[0], spec.prereg_cell)
+            if refused:
+                print(f"{spec.label}: {refused}", file=sys.stderr)
+                return 2
+    rows = []
+    failed = False
+    for spec in specs:
+        try:
+            code = execute_attempt(spec, measurement=measurement, root=root, images=images, planned=planned)
+        except Exception as exc:
+            print(f"{spec.label}: {exc}", file=sys.stderr)
+            code = 1
+        verdict = "passed" if code == 0 else "failed"
+        rows.append((spec.cell, spec.label, code, verdict))
+        if code != 0:
+            failed = True
+    print(f"{'cell':<20} {'label':<44} {'exit':>6}  verdict")
+    for cell, label, code, verdict in rows:
+        print(f"{cell:<20} {label:<44} {code:6d}  {verdict}")
+    return 1 if failed else 0
+
+
+def write_jar_record(root: Path) -> dict:
+    root = Path(root)
+    jar = root / "java" / "loadgen" / "target" / "loadgen.jar"
+    if not jar.is_file():
+        raise RuntimeError(f"missing {rel(root, jar)}")
+    dep_dir = jar.parent / "dependency"
+    dependencies = []
+    if dep_dir.is_dir():
+        for path in sorted(dep_dir.glob("*.jar")):
+            dependencies.append({"jar": rel(root, path), "sha256": sha256_file(path)})
+    version = subprocess.run(["java", "-version"], capture_output=True, text=True)
+    version_text = version.stderr or version.stdout
+    version_line = version_text.splitlines()[0] if version_text.splitlines() else ""
+    fingerprint = load_labkit(root).fingerprint(root)
+    record = {
+        "jar": rel(root, jar),
+        "jar_sha256": sha256_file(jar),
+        "dependencies": dependencies,
+        "jdk": version_line,
+        "fingerprint": fingerprint,
+    }
+    path = jar_json_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return record
+
+
+def cmd_build(root: Path | None = None) -> int:
+    root = Path(root) if root is not None else repo_root()
+    mvn = root / "java" / "scripts" / "mvn"
+    proc = subprocess.run(
+        [str(mvn), "-B", "-q", "-pl", "loadgen", "-am", "package", "-DskipTests"],
+        cwd=str(root),
+    )
+    if proc.returncode != 0:
+        return proc.returncode
+    write_jar_record(root)
+    return 0
+
+
+def _ledger_dirs(prefix: str, root: Path, ledger_path: Path | None) -> list[tuple[str, Path]]:
+    found: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    perf = Path(root) / "build" / "perf"
+    if perf.is_dir():
+        for child in sorted(perf.iterdir()):
+            if child.is_dir() and child.name.startswith(prefix) and (child / "run.json").is_file():
+                found.append((child.name, child))
+                seen.add(child.name)
+    if ledger_path is not None and Path(ledger_path).is_file():
+        for line in Path(ledger_path).read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            label = rec.get("label") or ""
+            if not label.startswith(prefix) or label in seen:
+                continue
+            out = rec.get("out")
+            if not out:
+                continue
+            path = Path(out)
+            if not path.is_absolute():
+                path = Path(root) / path
+            if path.is_dir() and (path / "run.json").is_file():
+                found.append((label, path))
+                seen.add(label)
+    return found
+
+
+def recorded_fingerprint(source: Path):
+    """The code fingerprint an attempt directory's run.json (or result.json) records, or None."""
+    for name in ("run.json", "result.json"):
+        path = Path(source) / name
+        if path.is_file():
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return None
+            value = record.get("fingerprint") if isinstance(record, dict) else None
+            return value if isinstance(value, str) and value else None
+    return None
+
+
+def publish_target(dest: Path, label: str, fingerprint, current: str) -> Path:
+    """``runs/<label>`` for an attempt on the current code, ``superseded/<label>`` otherwise."""
+    if fingerprint is not None and fingerprint == current:
+        return Path(dest) / "runs" / label
+    return Path(dest) / "superseded" / label
+
+
+def publish_prefix(
+    prefix: str,
+    dest,
+    root,
+    *,
+    ledger_path: Path | None = None,
+    run=None,
+    images=None,
+    current_fingerprint: str | None = None,
+) -> int:
+    """Publish every attempt with this prefix, then copy the check files and write README.md.
+
+    ``current_fingerprint`` defaults to the worktree's code fingerprint. Attempts that record
+    another fingerprint (or none) are published under ``superseded/``; a stale copy of the same
+    label under ``runs/`` is removed after its superseded copy is written.
+    """
+    root = Path(root)
+    dest = Path(dest)
+    if images is None or (isinstance(images, str) and images.strip() == ""):
+        print("images.json is required", file=sys.stderr)
+        return 2
+    images_path = Path(images).expanduser()
+    try:
+        images_raw = images_path.read_bytes()
+    except OSError as exc:
+        print(f"images.json is unreadable: {exc}", file=sys.stderr)
+        return 2
+    published = publishable_images(images_raw, root)
+    try:
+        images_doc = json.loads(published)
+    except json.JSONDecodeError as exc:
+        print(f"images.json is unreadable: {exc}", file=sys.stderr)
+        return 2
+    import evidence_check
+
+    if evidence_check.absolute_path_value(images_doc):
+        print("images.json contains an absolute path", file=sys.stderr)
+        return 2
+    if run is None:
+        run = subprocess.run
+    if current_fingerprint is None:
+        current_fingerprint = load_labkit(root).fingerprint(root)
+    failed = 0
+    for label, source in _ledger_dirs(prefix, root, ledger_path):
+        target = publish_target(dest, label, recorded_fingerprint(source), current_fingerprint)
+        proc = run(
+            [
+                sys.executable,
+                str(root / "java" / "scripts" / "lab-run"),
+                "publish",
+                "--from",
+                str(source),
+                "--to",
+                str(target),
+            ]
+        )
+        code = proc.returncode if hasattr(proc, "returncode") else int(proc)
+        if code != 0:
+            failed += 1
+            continue
+        stale = dest / "runs" / label
+        if target.parent.name == "superseded" and stale.is_dir() and not stale.is_symlink():
+            shutil.rmtree(stale)
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(checker_file(), dest / "checker.py")
+    shutil.copyfile(plan_file(), dest / "plan.json")
+    shutil.copyfile(HERE / "evidence_check.py", dest / "check.py")
+    (dest / "images.json").write_bytes(published)
+    jar = jar_json_path(root)
+    if jar.is_file():
+        shutil.copyfile(jar, dest / "jar.json")
+
+    _problems, model = evidence_check.inspect(dest)
+    (dest / "README.md").write_bytes(evidence_check.tables.render(model).encode("utf-8"))
+    return 1 if failed else 0
+
+
+def _add_common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--side", required=True, choices=("go", "java"))
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--gateway-mem-limit-mib", type=int, default=None)
+    _add_new(parser)
+
+
+def _add_prereg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--prereg", default=None, metavar="PATH",
+                        help="prereg.json: digest read before the run, compared by perfkit before compose")
+    parser.add_argument("--cell", dest="prereg_cell", default=None, help="the prereg.json cell of this run")
+
+
+def _add_new(parser: argparse.ArgumentParser, *, memory=True) -> None:
+    """P4-16 options. Each defaults to the P4-3 behaviour."""
+    if memory:
+        parser.add_argument("--control-api-mem-limit-mib", type=int, default=None)
+    parser.add_argument("--pre-idle-seconds", type=float, default=None,
+                        help="hold this long after the service records and the connection sampler start")
+    _add_prereg(parser)
+
+
+def _new_values(args) -> dict:
+    values = {"pre_idle_seconds": args.pre_idle_seconds, "prereg": args.prereg, "prereg_cell": args.prereg_cell}
+    if hasattr(args, "control_api_mem_limit_mib"):
+        values["control_api_mem_limit_mib"] = args.control_api_mem_limit_mib
+    return values
+
+
+def _add_images(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--images", required=True, metavar="PATH", help="images.json from the stack image builder")
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(prog="run", description="Loadgen self-test runner")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("build", help="package the loadgen and write build/loadgen-selftest/jar.json")
+
+    open_p = sub.add_parser("open", help="one open-loop attempt")
+    _add_common(open_p)
+    open_p.add_argument("--sessions", type=int, required=True)
+    open_p.add_argument("--rate", type=float, required=True)
+    open_p.add_argument("--warmup", type=float, required=True)
+    open_p.add_argument("--steady", type=float, required=True)
+    open_p.add_argument("--timeout-ms", type=int, default=None)
+    _add_images(open_p)
+
+    idle_p = sub.add_parser("idle", help="one idle attempt")
+    _add_common(idle_p)
+    idle_p.add_argument("--sessions", type=int, required=True)
+    idle_p.add_argument("--duration", type=float, required=True)
+    _add_images(idle_p)
+
+    rest_p = sub.add_parser("rest", help="one REST throughput attempt")
+    rest_p.add_argument("--side", required=True, choices=("go", "java"))
+    rest_p.add_argument("--label", required=True)
+    rest_p.add_argument("--clients", type=int, required=True)
+    rest_p.add_argument("--duration", type=float, required=True)
+    rest_p.add_argument("--rest-read", action="store_true")
+    _add_new(rest_p, memory=False)
+    _add_images(rest_p)
+
+    scrape_p = sub.add_parser("scrape", help="one scrape-load attempt (control window and scrape window)")
+    _add_common(scrape_p)
+    scrape_p.add_argument("--rate-per-endpoint", type=float, required=True)
+    scrape_p.add_argument("--window", type=float, required=True, help="seconds of each window")
+    scrape_p.add_argument("--settle", type=float, required=True, help="seconds between the two windows")
+    scrape_p.add_argument("--order", required=True, choices=("control-first", "scrape-first"))
+    _add_images(scrape_p)
+
+    pairs_p = sub.add_parser("pairs", help="the AB/BA pair schedule of one prereg.json cell (default: A Go, B Java)")
+    pairs_p.add_argument("--prereg", required=True, metavar="PATH")
+    pairs_p.add_argument("--cell", required=True)
+    pairs_p.add_argument("--label-prefix", required=True)
+    pairs_p.add_argument("--only-pair", type=int, action="append", default=None,
+                         help="run only this pair index, in its own order (repeatable)")
+    pairs_p.add_argument("--images", default=None, metavar="PATH",
+                         help="images.json of both variants unless --images-a/--images-b name their own")
+    pairs_p.add_argument("--images-a", default=None, metavar="PATH", help="variant A's images.json (default --images)")
+    pairs_p.add_argument("--images-b", default=None, metavar="PATH", help="variant B's images.json (default --images)")
+    pairs_p.add_argument("--image-set-a", default="go", choices=IMAGE_SETS, help="variant A's image set (default go)")
+    pairs_p.add_argument("--image-set-b", default="java", choices=IMAGE_SETS,
+                         help="variant B's image set (default java)")
+
+    plan_p = sub.add_parser("plan", help="every self-test cell for one side")
+    plan_p.add_argument("--side", required=True, choices=("go", "java"))
+    plan_p.add_argument("--label-prefix", required=True)
+    plan_p.add_argument("--cell", action="append", default=None, help="run only this cell (repeatable)")
+    plan_p.add_argument("--prereg", default=None, metavar="PATH",
+                        help="prereg.json whose cells are the plan cells without the side")
+    _add_images(plan_p)
+
+    publish_p = sub.add_parser("publish", help="publish attempts and write the evidence README")
+    publish_p.add_argument("--prefix", required=True)
+    publish_p.add_argument("--to", required=True)
+    _add_images(publish_p)
+
+    args = parser.parse_args(argv)
+    if args.cmd == "build":
+        return cmd_build(repo_root())
+    if args.cmd == "plan":
+        if args.prereg is not None:
+            return cmd_plan(args.side, args.label_prefix, images=args.images, cells=args.cell, prereg=args.prereg)
+        return cmd_plan(args.side, args.label_prefix, images=args.images, cells=args.cell)
+    if args.cmd == "pairs":
+        if args.images is None and (args.images_a is None or args.images_b is None):
+            parser.error("pairs needs --images, or both --images-a and --images-b")
+        return cmd_pairs(args.prereg, args.cell, args.label_prefix, images=args.images, only_pairs=args.only_pair,
+                         images_a=args.images_a, images_b=args.images_b, image_set_a=args.image_set_a,
+                         image_set_b=args.image_set_b)
+    if args.cmd == "publish":
+        return publish_main(["--prefix", args.prefix, "--to", args.to, "--images", args.images])
+    if args.cmd == "open":
+        spec = AttemptSpec(
+            label=args.label,
+            side=args.side,
+            mode="open",
+            cell=None,
+            sessions=args.sessions,
+            rate=args.rate,
+            warmup_seconds=args.warmup,
+            steady_seconds=args.steady,
+            timeout_ms=args.timeout_ms,
+            gateway_mem_limit_mib=args.gateway_mem_limit_mib,
+            **_new_values(args),
+        )
+    elif args.cmd == "idle":
+        spec = AttemptSpec(
+            label=args.label,
+            side=args.side,
+            mode="idle",
+            cell=None,
+            sessions=args.sessions,
+            duration_seconds=args.duration,
+            gateway_mem_limit_mib=args.gateway_mem_limit_mib,
+            **_new_values(args),
+        )
+    elif args.cmd == "scrape":
+        spec = AttemptSpec(
+            label=args.label,
+            side=args.side,
+            mode="scrape",
+            cell=None,
+            scrape_rate_per_endpoint=args.rate_per_endpoint,
+            window_seconds=args.window,
+            settle_seconds=args.settle,
+            scrape_order=args.order,
+            gateway_mem_limit_mib=args.gateway_mem_limit_mib,
+            **_new_values(args),
+        )
+    else:
+        spec = AttemptSpec(
+            label=args.label,
+            side=args.side,
+            mode="rest",
+            cell=None,
+            clients=args.clients,
+            sessions=args.clients,
+            duration_seconds=args.duration,
+            rest_read=args.rest_read,
+            **_new_values(args),
+        )
+    return execute_attempt(spec, images=args.images)
+
+
+def publish_main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(prog="publish")
+    parser.add_argument("--prefix", required=True)
+    parser.add_argument("--to", required=True)
+    parser.add_argument("--root", default=None)
+    _add_images(parser)
+    args = parser.parse_args(argv)
+    root = Path(args.root) if args.root else repo_root()
+    ledger = None
+    try:
+        ledger = load_labkit(root).default_ledger()
+    except Exception:
+        ledger = None
+    return publish_prefix(args.prefix, args.to, root, ledger_path=ledger, images=args.images)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

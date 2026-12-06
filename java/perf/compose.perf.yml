@@ -1,0 +1,40 @@
+# Override: docker compose -f tests/docker/compose.yml -f java/perf/compose.perf.yml
+# Adds a cpuset to every service the lab plan starts. Nothing else on those services changes.
+# Prometheus and Grafana take profile perf-unused, so a plain `up` does not start them.
+# device-crash already has profile fault and is left untouched.
+# perfkit passes the long-running services to `up -d --wait`. migrate is started as their dependency.
+# The control-api-2cpu plan is not in this file: a generated override writes control-api
+# cpuset "0-1,14-15" together with cpus: 2.
+#
+# CPU reservations:
+# 14-15 unused in lab (control-api-2cpu uses them for control-api).
+# 20-27 are kept for load generators.
+# 28-31 are kept for the runner, samplers and the quiet-window monitor.
+
+services:
+  control-api:
+    cpuset: "0-1"
+  dispatcher:
+    cpuset: "2-3"
+  gateway-a:
+    cpuset: "4-5"
+  gateway-b:
+    cpuset: "6-7"
+  postgres:
+    cpuset: "8-11"
+  migrate:
+    cpuset: "8-11"
+  redis:
+    cpuset: "12-13"
+  device-1:
+    cpuset: "16"
+  device-2:
+    cpuset: "17"
+  device-3:
+    cpuset: "18"
+  device-4:
+    cpuset: "19"
+  prometheus:
+    profiles: [perf-unused]
+  grafana:
+    profiles: [perf-unused]
