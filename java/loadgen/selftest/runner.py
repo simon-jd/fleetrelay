@@ -24,6 +24,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -44,9 +45,14 @@ WALL_GRACE_S = 120
 WALL_PER_SESSION_S = 0.1
 KILL_WAIT_S = 10
 SAMPLE_INTERVAL_S = 1.0
-LABEL_PREFIXES = ("p4-3-", "p4-5-", "p4-16-")
+LABEL_PREFIXES = ("p4-3-", "p4-5-", "p4-16-", "p4-7-", "p4-17-")
 PREREG_REQUIRED_PREFIX = "p4-5-"
 PREREG_EXEMPT_PREFIX = "p4-5-cal-"
+# (counted prefix, calibration prefix): a counted label needs --prereg, its calibration labels do not (P4-17).
+PREREG_RULES = ((PREREG_REQUIRED_PREFIX, PREREG_EXEMPT_PREFIX), ("p4-7-", "p4-7-cal-"))
+# Labels whose images path perfkit gets as the frozen P4-3/P4-16 runner gives it: resolved to an absolute path.
+ABSOLUTE_IMAGES_PREFIXES = ("p4-3-", "p4-16-")
+IMAGE_SETS = ("go", "java")
 MODES = ("open", "idle", "rest", "scrape")
 # Parameters a prereg.json cell may hold for the loadgen runner. pairs and first are the pair schedule
 # (perfkit.run_pairs); the memory limits are overrides and live in the cell's overrides.
@@ -67,9 +73,17 @@ def label_problem(label: str, prereg) -> str | None:
     label = str(label)
     if not label.startswith(LABEL_PREFIXES):
         return f"label {label} must start with " + ", ".join(LABEL_PREFIXES)
-    if label.startswith(PREREG_REQUIRED_PREFIX) and not label.startswith(PREREG_EXEMPT_PREFIX) and not prereg:
-        return f"label {label} is a counted P4-5 label and needs --prereg"
+    if prereg_required(label) and not prereg:
+        counted = "P4-5" if label.startswith(PREREG_REQUIRED_PREFIX) else "P4-7"
+        return f"label {label} is a counted {counted} label and needs --prereg"
     return None
+
+
+def prereg_required(label: str) -> bool:
+    """True for a counted label (p4-5-, p4-7-) that is not one of its calibration labels (p4-5-cal-, p4-7-cal-)."""
+    label = str(label)
+    return any(label.startswith(counted) and not label.startswith(calibration)
+               for counted, calibration in PREREG_RULES)
 
 
 def repo_root() -> Path:
@@ -779,6 +793,41 @@ def images_argument(images) -> str:
     return str(Path(images).expanduser().resolve())
 
 
+def perfkit_images(images, label: str, root: Path) -> tuple[str | None, str | None]:
+    """(the images path perfkit is handed, or None; why the runner refuses it, or None). P4-17 item 3.
+
+    p4-3-/p4-16- labels keep the frozen absolute path. Every other label hands perfkit the path relative to the
+    repository root when the file lies inside the repository: perfkit compares a run's images with prereg.json and
+    records it verbatim, so neither carries the account's home directory (perfkit opens it from the root, in_root).
+    A counted label that needs a prereg refuses a file outside the repository; other labels keep the absolute path.
+    """
+    absolute = images_argument(images)
+    if str(label).startswith(ABSOLUTE_IMAGES_PREFIXES):
+        return absolute, None
+    try:
+        relative = Path(absolute).relative_to(Path(root).resolve())
+    except ValueError:
+        if prereg_required(label):
+            return None, (f"label {label} is counted and images.json {absolute} lies outside the repository; "
+                          "prereg.json names it by its repository-relative path")
+        return absolute, None
+    return relative.as_posix(), None
+
+
+@contextlib.contextmanager
+def in_root(root: Path, handed):
+    """perfkit opens a relative images path as given: while it runs, the working directory is the repository root."""
+    if all(Path(path).is_absolute() for path in handed):
+        yield
+        return
+    before = os.getcwd()
+    os.chdir(Path(root))
+    try:
+        yield
+    finally:
+        os.chdir(before)
+
+
 def images_ids_for(records: list, side: str) -> dict:
     """``{tag: image_id}`` for the records this attempt hands to the stack.
 
@@ -1176,6 +1225,10 @@ def execute_attempt(spec: AttemptSpec, *, measurement=None, root: Path | None = 
         print(rejected, file=sys.stderr)
         return 2
     images_path = images_argument(images)
+    handed, rejected = perfkit_images(images, spec.label, root)
+    if rejected:
+        print(rejected, file=sys.stderr)
+        return 2
     if measurement is None:
         kit = load_perfkit()
         if kit is None:
@@ -1197,18 +1250,19 @@ def execute_attempt(spec: AttemptSpec, *, measurement=None, root: Path | None = 
         extra = {"prereg_path": str(Path(spec.prereg).expanduser().resolve()), "planned_digest": planned}
         if spec.prereg_cell is not None:
             extra["prereg_cell"] = spec.prereg_cell
-    code = measurement(
-        spec.label,
-        side=spec.side,
-        kind="go-vs-java",
-        device_side=DEVICE_SIDE,
-        override_kwargs=override,
-        parameters=spec.prereg_parameters() if spec.prereg else spec.parameters(),
-        images=images_path,
-        root=root,
-        measure=measure,
-        **extra,
-    )
+    with in_root(root, [handed]):
+        code = measurement(
+            spec.label,
+            side=spec.side,
+            kind="go-vs-java",
+            device_side=DEVICE_SIDE,
+            override_kwargs=override,
+            parameters=spec.prereg_parameters() if spec.prereg else spec.parameters(),
+            images=handed,
+            root=root,
+            measure=measure,
+            **extra,
+        )
     return 0 if code is None else int(code)
 
 
@@ -1254,23 +1308,44 @@ def _guarded(call):
 
 
 def cmd_pairs(prereg, cell, prefix: str, *, images=None, only_pairs=None, measurement=None, kit=None,
-              root: Path | None = None) -> int:
-    """The AB/BA schedule of one prereg.json cell: A is the Go image set, B the Java one, devices Go.
+              root: Path | None = None, images_a=None, images_b=None, image_set_a: str = "go",
+              image_set_b: str = "java") -> int:
+    """The AB/BA schedule of one prereg.json cell. By default A is the Go image set and B the Java one of one
+    images.json, devices Go.
 
     perfkit.run_pairs reads prereg.json once, checks every planned run against the cell (identical parameters,
     overrides and limits on both halves) before the first one, and runs pair k in pairs(n, first) order.
     ``only_pairs`` repeats single pairs with their real index and order. A failed half does not stop the schedule.
+
+    P4-17: ``images_a``/``images_b`` (each defaulting to ``images``) and ``image_set_a``/``image_set_b`` give each
+    variant its own images.json and image set. Each file is checked against its own variant's image set, and each
+    half runs on, and records, its own variant's file. The runner declares no kind: perfkit derives it from the two
+    variants (go-vs-java; java-only for two Java files; aa for one file twice) and refuses a prereg.json that
+    disagrees.
     """
     refused = label_problem(prefix, prereg)
     if refused:
         print(refused, file=sys.stderr)
         return 2
-    for side in ("go", "java"):
-        rejected = reject_images(images, side)
-        if rejected:
-            print(rejected, file=sys.stderr)
+    root = Path(root) if root is not None else repo_root()
+    chosen = {"A": (images if images_a is None else images_a, image_set_a),
+              "B": (images if images_b is None else images_b, image_set_b)}
+    variants = {}
+    own_images = {}
+    for letter, (path, image_set) in chosen.items():
+        if image_set not in IMAGE_SETS:
+            print(f"variant {letter} image set must be go or java, got {image_set!r}", file=sys.stderr)
             return 2
-    images_path = images_argument(images)
+        rejected = reject_images(path, image_set)
+        if rejected:
+            print(f"variant {letter}: {rejected}", file=sys.stderr)
+            return 2
+        handed, rejected = perfkit_images(path, prefix, root)
+        if rejected:
+            print(f"variant {letter}: {rejected}", file=sys.stderr)
+            return 2
+        variants[letter] = {"image_set": image_set, "images": handed}
+        own_images[letter] = images_argument(path)
     try:
         prereg_doc, digest = read_prereg(prereg)
     except (OSError, ValueError) as exc:
@@ -1290,7 +1365,6 @@ def cmd_pairs(prereg, cell, prefix: str, *, images=None, only_pairs=None, measur
         return 2
     template.prereg = str(Path(prereg).expanduser().resolve())
     n, first = parameters.get("pairs"), parameters.get("first")
-    root = Path(root) if root is not None else repo_root()
     if kit is None:
         kit = load_perfkit()
         if kit is None:
@@ -1308,17 +1382,23 @@ def cmd_pairs(prereg, cell, prefix: str, *, images=None, only_pairs=None, measur
 
     def measure(attempt, records):
         spec = template.copy(label=attempt.label, side=attempt.record["side"], pair=attempt.record.get("pair"))
-        return run_measure(spec, attempt, records, root, Path(images_path))
+        return run_measure(spec, attempt, records, root, Path(variant_images(attempt)))
 
-    variants = {
-        "A": {"image_set": "go", "images": images_path},
-        "B": {"image_set": "java", "images": images_path},
-    }
+    def variant_images(attempt):
+        # The half measures with the images.json of the variant perfkit recorded for it.
+        letter = attempt.record.get("variant")
+        if letter in own_images:
+            return own_images[letter]
+        if own_images["A"] == own_images["B"]:
+            return own_images["A"]
+        raise RuntimeError(f"{attempt.label}: the attempt records no variant, so its images.json is unknown")
+
     try:
-        codes = kit.run_pairs(
-            template.prereg, variants, n, first, label_prefix=prefix, run_measurement=runner_call, root=root,
-            measure=measure, cell=cell, only_pairs=only_pairs,
-        )
+        with in_root(root, [variant["images"] for variant in variants.values()]):
+            codes = kit.run_pairs(
+                template.prereg, variants, n, first, label_prefix=prefix, run_measurement=runner_call, root=root,
+                measure=measure, cell=cell, only_pairs=only_pairs,
+            )
     except (kit.SetupError, kit.CheckFailed) as exc:
         print(f"pairs refused: {exc}", file=sys.stderr)
         return 2
@@ -1665,13 +1745,19 @@ def main(argv: list[str] | None = None) -> int:
     scrape_p.add_argument("--order", required=True, choices=("control-first", "scrape-first"))
     _add_images(scrape_p)
 
-    pairs_p = sub.add_parser("pairs", help="the AB/BA pair schedule of one prereg.json cell (A Go, B Java)")
+    pairs_p = sub.add_parser("pairs", help="the AB/BA pair schedule of one prereg.json cell (default: A Go, B Java)")
     pairs_p.add_argument("--prereg", required=True, metavar="PATH")
     pairs_p.add_argument("--cell", required=True)
     pairs_p.add_argument("--label-prefix", required=True)
     pairs_p.add_argument("--only-pair", type=int, action="append", default=None,
                          help="run only this pair index, in its own order (repeatable)")
-    _add_images(pairs_p)
+    pairs_p.add_argument("--images", default=None, metavar="PATH",
+                         help="images.json of both variants unless --images-a/--images-b name their own")
+    pairs_p.add_argument("--images-a", default=None, metavar="PATH", help="variant A's images.json (default --images)")
+    pairs_p.add_argument("--images-b", default=None, metavar="PATH", help="variant B's images.json (default --images)")
+    pairs_p.add_argument("--image-set-a", default="go", choices=IMAGE_SETS, help="variant A's image set (default go)")
+    pairs_p.add_argument("--image-set-b", default="java", choices=IMAGE_SETS,
+                         help="variant B's image set (default java)")
 
     plan_p = sub.add_parser("plan", help="every self-test cell for one side")
     plan_p.add_argument("--side", required=True, choices=("go", "java"))
@@ -1694,7 +1780,11 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_plan(args.side, args.label_prefix, images=args.images, cells=args.cell, prereg=args.prereg)
         return cmd_plan(args.side, args.label_prefix, images=args.images, cells=args.cell)
     if args.cmd == "pairs":
-        return cmd_pairs(args.prereg, args.cell, args.label_prefix, images=args.images, only_pairs=args.only_pair)
+        if args.images is None and (args.images_a is None or args.images_b is None):
+            parser.error("pairs needs --images, or both --images-a and --images-b")
+        return cmd_pairs(args.prereg, args.cell, args.label_prefix, images=args.images, only_pairs=args.only_pair,
+                         images_a=args.images_a, images_b=args.images_b, image_set_a=args.image_set_a,
+                         image_set_b=args.image_set_b)
     if args.cmd == "publish":
         return publish_main(["--prefix", args.prefix, "--to", args.to, "--images", args.images])
     if args.cmd == "open":
