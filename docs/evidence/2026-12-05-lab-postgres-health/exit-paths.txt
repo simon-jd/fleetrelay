@@ -1,0 +1,45 @@
+# P4-14: probe.py exit paths (2026-12-05, about 21:10-21:15Z, final tree, host lab lock held)
+#
+# Each case starts probe.py in the background, waits for its frj-p414-* container, records the container's
+# anonymous volume, and then either sends a signal about 3 s after the container appeared (during the 6 s hold)
+# or lets --timeout 3 expire. Afterwards it counts frj-p414-* containers and checks that the recorded volume is gone.
+#
+# The first SIGINT case had no effect: bash starts background jobs with SIGINT ignored, Python keeps an ignored
+# SIGINT, and the probe ran to the end (a third passing positive run). It was repeated (sigint2) with SIGINT reset
+# to its default before exec, as an interactive Ctrl-C would deliver it.
+#
+# Results (rc = probe exit code):
+  sigint how=INT container=frj-p414-87e70570 volumes=1 rc=0 verdict=pass None None containers_left=0 volumes_left=0
+  sigterm how=TERM container=frj-p414-c5dafc70 volumes=1 rc=130 verdict=error 'interrupted (Interrupted SIGTERM)' None containers_left=0 volumes_left=0
+  timeout how=timeout container=frj-p414-35c3d741 volumes=1 rc=2 verdict=error 'no successful compose and tcp sample within 3 s' None containers_left=0 volumes_left=0
+  sigint2 how=INT container=frj-p414-91f6f619 volumes=1 rc=130 verdict=error 'interrupted (KeyboardInterrupt )' None containers_left=0 volumes_left=0
+
+# Harness (repository root; paths relative). This is the final version; the sigint, sigterm and timeout cases ran
+# before the SIG_DFL wrapper was added, with `python3 -B $P --out $O/$name > $O/$name.out 2>&1 &` in the else branch.
+#!/usr/bin/env bash
+# exit-path checks for probe.py: SIGINT and SIGTERM at ~3 s (during the hold), and the --timeout path
+O=<output directory under build/>
+P=docs/evidence/2026-12-05-lab-postgres-health/probe.py
+one() { # name signal-or-timeout
+  name=$1; how=$2
+  if [ "$how" = timeout ]; then
+    python3 -B $P --out $O/$name --timeout 3 > $O/$name.out 2>&1 &
+  else
+    python3 -c "import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])" python3 -B $P --out $O/$name > $O/$name.out 2>&1 &
+  fi
+  pid=$!
+  c=; for i in $(seq 1 100); do c=$(docker ps -a --format '{{.Names}}' | grep '^frj-p414-' | head -1); [ -n "$c" ] && break; sleep 0.1; done
+  sleep 1; vol=$(docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' "$c" 2>/dev/null)
+  sleep 2
+  [ "$how" != timeout ] && kill -s $how $pid
+  wait $pid; rc=$?
+  left=$(docker ps -a --format '{{.Names}}' | grep -c '^frj-p414-')
+  vleft=0; for v in $vol; do docker volume inspect "$v" >/dev/null 2>&1 && vleft=$((vleft+1)); done
+  echo "$name how=$how container=$c volumes=$(echo $vol | wc -w) rc=$rc verdict=$(python3 -c "import json;r=json.load(open('$O/$name/result.json'));print(r['verdict'],repr(r.get('error')),r.get('cleanup_problems'))") containers_left=$left volumes_left=$vleft"
+}
+one sigint INT     # first run; repeated as sigint2 with the SIG_DFL wrapper below
+one sigterm TERM
+one timeout timeout
+one sigint2 INT    # run on its own afterwards, with the wrapper
+
+

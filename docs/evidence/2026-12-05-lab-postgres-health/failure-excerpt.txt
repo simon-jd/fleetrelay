@@ -1,0 +1,84 @@
+# P4-14: the failure signature, redacted excerpts
+#
+# Source: two local runs of P8-1's nightly `lab-matrix` job on tree 1de4797 (2026-12-05), job ids m07 and m17,
+# one failed cell each. The lines are selected, the same way for both cells:
+# - from the attempt's `docker compose logs`: every `migrate-1` line, and every non-blank `postgres-1` line from the
+#   first one containing "waiting for server to start" (the temporary server) through the first "database system is
+#   ready to accept connections" after "listening on IPv4 address" (the real server). initdb's output before that
+#   range, blank lines and other services' lines are left out. Order is as compose printed it (compose interleaves
+#   services, so migrate's line comes first).
+# - from the lab runner's log: the lines naming the migrate container from its "Started" line on, the
+#   `service "migrate" ...` line and the `subprocess.CalledProcessError` line (the rest of the traceback is left out).
+# Redactions: IPv4 addresses other than 0.0.0.0 become <lab network address>; the absolute worktree path in front of
+#   tests/docker/compose.yml is removed. Lines are cut at 200 characters and trailing spaces removed. No selected line
+#   is otherwise changed.
+
+## m07, cell cp-go-sim-java (Go control plane, Java simulators), compose project frj-ci-cp-go-sim-java-m07-1
+migrate-1   | psql: error: connection to server at "postgres" (<lab network address>), port 5432 failed: FATAL:  the database system is starting up
+postgres-1    | waiting for server to start....2026-12-05 08:26:34.104 UTC [47] LOG:  starting PostgreSQL 17.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit
+postgres-1    | 2026-12-05 08:26:34.109 UTC [47] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+postgres-1    | 2026-12-05 08:26:34.131 UTC [50] LOG:  database system was shut down at 2026-12-05 08:26:32 UTC
+postgres-1    | 2026-12-05 08:26:34.140 UTC [47] LOG:  database system is ready to accept connections
+postgres-1    |  done
+postgres-1    | server started
+postgres-1    | 2026-12-05 08:26:34.203 UTC [65] FATAL:  database "fleetrelay" does not exist
+postgres-1    | CREATE DATABASE
+postgres-1    | /usr/local/bin/docker-entrypoint.sh: ignoring /docker-entrypoint-initdb.d/*
+postgres-1    | waiting for server to shut down....2026-12-05 08:26:34.247 UTC [47] LOG:  received fast shutdown request
+postgres-1    | 2026-12-05 08:26:34.251 UTC [47] LOG:  aborting any active transactions
+postgres-1    | 2026-12-05 08:26:34.253 UTC [47] LOG:  background worker "logical replication launcher" (PID 53) exited with exit code 1
+postgres-1    | 2026-12-05 08:26:34.253 UTC [48] LOG:  shutting down
+postgres-1    | 2026-12-05 08:26:34.259 UTC [48] LOG:  checkpoint starting: shutdown immediate
+postgres-1    | 2026-12-05 08:26:34.706 UTC [48] LOG:  checkpoint complete: wrote 925 buffers (5.6%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.023 s, sync=0.397 s, total=0.454 s; sync files
+postgres-1    | 2026-12-05 08:26:34.711 UTC [47] LOG:  database system is shut down
+postgres-1    |  done
+postgres-1    | server stopped
+postgres-1    | PostgreSQL init process complete; ready for start up.
+postgres-1    | 2026-12-05 08:26:34.777 UTC [1] LOG:  starting PostgreSQL 17.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit
+postgres-1    | 2026-12-05 08:26:34.777 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+postgres-1    | 2026-12-05 08:26:34.777 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+postgres-1    | 2026-12-05 08:26:34.793 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+postgres-1    | 2026-12-05 08:26:34.809 UTC [70] LOG:  database system was shut down at 2026-12-05 08:26:34 UTC
+postgres-1    | 2026-12-05 08:26:34.810 UTC [71] FATAL:  the database system is starting up
+postgres-1    | 2026-12-05 08:26:34.818 UTC [1] LOG:  database system is ready to accept connections
+--- lab runner log
+ Container frj-ci-cp-go-sim-java-m07-1-migrate-1 Started
+ Container frj-ci-cp-go-sim-java-m07-1-migrate-1 Waiting
+ Container frj-ci-cp-go-sim-java-m07-1-migrate-1 Error service "migrate" didn't complete successfully: exit 2
+service "migrate" didn't complete successfully: exit 2
+subprocess.CalledProcessError: Command '['docker', 'compose', '-p', 'frj-ci-cp-go-sim-java-m07-1', '-f', 'tests/docker/compose.yml', 'up', '-d', '--wait']' returned non-zero exit status 1.
+
+## m17, cell cp-java-sim-go (Java control plane, Go simulators), compose project frj-ci-cp-java-sim-go-m17-1
+migrate-1  | psql: error: connection to server at "postgres" (<lab network address>), port 5432 failed: FATAL:  the database system is starting up
+postgres-1    | waiting for server to start....2026-12-05 09:41:46.581 UTC [47] LOG:  starting PostgreSQL 17.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit
+postgres-1    | 2026-12-05 09:41:46.585 UTC [47] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+postgres-1    | 2026-12-05 09:41:46.601 UTC [50] LOG:  database system was shut down at 2026-12-05 09:41:45 UTC
+postgres-1    | 2026-12-05 09:41:46.610 UTC [47] LOG:  database system is ready to accept connections
+postgres-1    |  done
+postgres-1    | server started
+postgres-1    | 2026-12-05 09:41:46.674 UTC [63] FATAL:  database "fleetrelay" does not exist
+postgres-1    | CREATE DATABASE
+postgres-1    | /usr/local/bin/docker-entrypoint.sh: ignoring /docker-entrypoint-initdb.d/*
+postgres-1    | waiting for server to shut down....2026-12-05 09:41:46.728 UTC [47] LOG:  received fast shutdown request
+postgres-1    | 2026-12-05 09:41:46.733 UTC [47] LOG:  aborting any active transactions
+postgres-1    | 2026-12-05 09:41:46.734 UTC [47] LOG:  background worker "logical replication launcher" (PID 53) exited with exit code 1
+postgres-1    | 2026-12-05 09:41:46.734 UTC [48] LOG:  shutting down
+postgres-1    | 2026-12-05 09:41:46.740 UTC [48] LOG:  checkpoint starting: shutdown immediate
+postgres-1    | 2026-12-05 09:41:47.187 UTC [48] LOG:  checkpoint complete: wrote 925 buffers (5.6%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.020 s, sync=0.391 s, total=0.453 s; sync files
+postgres-1    | 2026-12-05 09:41:47.191 UTC [47] LOG:  database system is shut down
+postgres-1    |  done
+postgres-1    | server stopped
+postgres-1    | PostgreSQL init process complete; ready for start up.
+postgres-1    | 2026-12-05 09:41:47.258 UTC [1] LOG:  starting PostgreSQL 17.6 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit
+postgres-1    | 2026-12-05 09:41:47.258 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+postgres-1    | 2026-12-05 09:41:47.258 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+postgres-1    | 2026-12-05 09:41:47.271 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+postgres-1    | 2026-12-05 09:41:47.287 UTC [70] LOG:  database system was shut down at 2026-12-05 09:41:47 UTC
+postgres-1    | 2026-12-05 09:41:47.287 UTC [71] FATAL:  the database system is starting up
+postgres-1    | 2026-12-05 09:41:47.295 UTC [1] LOG:  database system is ready to accept connections
+--- lab runner log
+ Container frj-ci-cp-java-sim-go-m17-1-migrate-1 Started
+ Container frj-ci-cp-java-sim-go-m17-1-migrate-1 Waiting
+ Container frj-ci-cp-java-sim-go-m17-1-migrate-1 Error service "migrate" didn't complete successfully: exit 2
+service "migrate" didn't complete successfully: exit 2
+subprocess.CalledProcessError: Command '['docker', 'compose', '-p', 'frj-ci-cp-java-sim-go-m17-1', '-f', 'tests/docker/compose.yml', 'up', '-d', '--wait']' returned non-zero exit status 1.

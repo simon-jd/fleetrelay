@@ -1,0 +1,105 @@
+{
+  "commands": {
+    "compose": "pg_isready -U fleetrelay -d fleetrelay",
+    "old": "pg_isready -U fleetrelay -d fleetrelay",
+    "tcp": "psql -h 127.0.0.1 -U fleetrelay -d fleetrelay -c 'select 1'"
+  },
+  "compose_file": "build/p414-neg/compose.yml",
+  "compose_healthcheck_test": [
+    "CMD-SHELL",
+    "pg_isready -U fleetrelay -d fleetrelay"
+  ],
+  "compose_sha256": "038ec31a67209f29cccbba9928d756294220de6b1443946cbf7f785a2d94273c",
+  "container": "frj-p414-a97c19cd",
+  "container_started_ms": 105.2,
+  "data_mount": [
+    "/var/lib/postgresql/data"
+  ],
+  "docker_server": "29.10.1",
+  "duration_s": 8.594,
+  "exit_code": 1,
+  "git": {
+    "head": "a41e03e4f30ed9004d98062c5790afa9df09ee16",
+    "tracked_changes": [
+      "tests/docker/compose.yml"
+    ]
+  },
+  "hold_s": 6.0,
+  "image": "postgres:17.6-alpine",
+  "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+  "interval_ms": 100,
+  "limits": [
+    "--cpus",
+    "2",
+    "--memory",
+    "512m"
+  ],
+  "postgres_version": "postgres (PostgreSQL) 17.6",
+  "python": "3.14.4",
+  "schema": "p414-probe/1",
+  "started_utc": "2026-12-05T20:53:05.895388Z",
+  "summary": {
+    "checks": {
+      "compose_never_ready_before_tcp": false,
+      "compose_succeeded": true,
+      "hold_ran": true,
+      "old_lead_covers_hold": true,
+      "race_reproduced": true,
+      "tcp_succeeded": true
+    },
+    "compose_violation_witness": {
+      "compose_success": {
+        "end_ms": 1055.2,
+        "exit": 0,
+        "output": "/var/run/postgresql:5432 - accepting connections",
+        "role": "compose",
+        "start_ms": 1000.2
+      },
+      "later_tcp_failure": {
+        "end_ms": 7251.6,
+        "exit": 2,
+        "output": "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: Connection refused | Is the server running on that host and accepting TCP/IP connections?",
+        "role": "tcp",
+        "start_ms": 7200.1
+      }
+    },
+    "old_lead_ms": 6292.4,
+    "old_successes_before_first_tcp_success": 61,
+    "passed": false,
+    "race_witness": {
+      "later_tcp_failure": {
+        "end_ms": 7251.6,
+        "exit": 2,
+        "output": "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: Connection refused | Is the server running on that host and accepting TCP/IP connections?",
+        "role": "tcp",
+        "start_ms": 7200.1
+      },
+      "old_success": {
+        "end_ms": 1061.8,
+        "exit": 0,
+        "output": "/var/run/postgresql:5432 - accepting connections",
+        "role": "old",
+        "start_ms": 1000.1
+      }
+    },
+    "roles": {
+      "compose": {
+        "first_success_end_ms": 1055.2,
+        "samples": 84,
+        "successes": 72
+      },
+      "old": {
+        "first_success_end_ms": 1061.8,
+        "samples": 84,
+        "successes": 72
+      },
+      "tcp": {
+        "first_success_end_ms": 7354.2,
+        "samples": 84,
+        "successes": 11
+      }
+    }
+  },
+  "timeout_s": 180.0,
+  "verdict": "fail"
+}

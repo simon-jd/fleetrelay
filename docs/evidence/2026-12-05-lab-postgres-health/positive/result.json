@@ -1,0 +1,90 @@
+{
+  "commands": {
+    "compose": "pg_isready -h 127.0.0.1 -p 5432 -U fleetrelay -d fleetrelay",
+    "old": "pg_isready -U fleetrelay -d fleetrelay",
+    "tcp": "psql -h 127.0.0.1 -U fleetrelay -d fleetrelay -c 'select 1'"
+  },
+  "compose_file": "tests/docker/compose.yml",
+  "compose_healthcheck_test": [
+    "CMD-SHELL",
+    "pg_isready -h 127.0.0.1 -p 5432 -U fleetrelay -d fleetrelay"
+  ],
+  "compose_sha256": "ce18d66e29f1c4337ed2f1ff644970ebf9bbe79cacc5c7056e3c0cf3b92062b0",
+  "container": "frj-p414-fdfa782f",
+  "container_started_ms": 105.8,
+  "data_mount": [
+    "/var/lib/postgresql/data"
+  ],
+  "docker_server": "29.10.1",
+  "duration_s": 8.598,
+  "exit_code": 0,
+  "git": {
+    "head": "a41e03e4f30ed9004d98062c5790afa9df09ee16",
+    "tracked_changes": [
+      "tests/docker/compose.yml"
+    ]
+  },
+  "hold_s": 6.0,
+  "image": "postgres:17.6-alpine",
+  "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+  "interval_ms": 100,
+  "limits": [
+    "--cpus",
+    "2",
+    "--memory",
+    "512m"
+  ],
+  "postgres_version": "postgres (PostgreSQL) 17.6",
+  "python": "3.14.4",
+  "schema": "p414-probe/1",
+  "started_utc": "2026-12-05T20:52:57.119718Z",
+  "summary": {
+    "checks": {
+      "compose_never_ready_before_tcp": true,
+      "compose_succeeded": true,
+      "hold_ran": true,
+      "old_lead_covers_hold": true,
+      "race_reproduced": true,
+      "tcp_succeeded": true
+    },
+    "compose_violation_witness": null,
+    "old_lead_ms": 6410.1,
+    "old_successes_before_first_tcp_success": 62,
+    "passed": true,
+    "race_witness": {
+      "later_tcp_failure": {
+        "end_ms": 7262.5,
+        "exit": 2,
+        "output": "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: Connection refused | Is the server running on that host and accepting TCP/IP connections?",
+        "role": "tcp",
+        "start_ms": 7200.1
+      },
+      "old_success": {
+        "end_ms": 949.9,
+        "exit": 0,
+        "output": "/var/run/postgresql:5432 - accepting connections",
+        "role": "old",
+        "start_ms": 900.1
+      }
+    },
+    "roles": {
+      "compose": {
+        "first_success_end_ms": 7353.7,
+        "samples": 84,
+        "successes": 11
+      },
+      "old": {
+        "first_success_end_ms": 949.9,
+        "samples": 84,
+        "successes": 73
+      },
+      "tcp": {
+        "first_success_end_ms": 7360.0,
+        "samples": 84,
+        "successes": 11
+      }
+    }
+  },
+  "timeout_s": 180.0,
+  "verdict": "pass"
+}
