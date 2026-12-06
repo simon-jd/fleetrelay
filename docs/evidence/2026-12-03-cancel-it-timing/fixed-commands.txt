@@ -1,0 +1,30 @@
+Commands for fixed-loaded-readyz.tsv, fixed-loaded-readyz-runs.tsv and fixed-loaded-open.tsv.
+Tree: c24d736622ba4f5df04126b96491c4bace1cd26f (the CloseWatch scan fix, P4-10) plus this package's uncommitted test and document changes.
+Integration flag on every run: FLEETRELAY_REQUIRE_INTEGRATION=1. Paths are relative to the repository root.
+The three loops ran back to back under one load generator, 2026-12-04 12:58-13:17 UTC.
+
+Private copy for the timing table (rsync of the tree without .git, build, target, node_modules), then:
+  patch -p1 < docs/evidence/2026-12-04-closewatch-scan/loaded-it-timing.diff
+That diff only prints readyz-elapsed-ms and waits up to 5 s before the unchanged 1500 ms assertion.
+
+Warm-up, no load, online, once in the copy and once in the tree:
+  java/scripts/mvn -B -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+  java/scripts/mvn -B -pl stream-gateway,fleetrelay-store -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT,OpenCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+Load: the P49Load class from the diagnosis (source: docs/evidence/2026-12-03-cancel-it-timing/P49Load.java; the same code as docs/evidence/2026-12-04-closewatch-scan/P410Load.java apart from the class and thread names), 16 busy platform threads (xorshift loops), started as java -Dp49-load=1 -cp <classes> P49Load 16, so the java command line contains p49-load=1.
+Started before the first loaded run, waited until it printed "p49-load threads=16" plus 5 s, stopped (kill, then wait) after the last run.
+
+fixed-loaded-readyz.tsv, 50 runs, in the copy, failsafe report deleted before each run:
+  java/scripts/mvn -B -o -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+  elapsed_ms is the readyz-elapsed-ms line; result is pass when the Maven exit code is 0 and the report has 0 failures and 0 errors.
+
+fixed-loaded-readyz-runs.tsv, 20 runs, in the tree, unchanged test, report deleted before each run:
+  java/scripts/mvn -B -o -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+  java/scripts/require-tests stream-gateway GatewayReadyzRedisCancelIT
+
+fixed-loaded-open.tsv, 20 runs, in the tree, report deleted before each run:
+  java/scripts/mvn -B -o -pl fleetrelay-store -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=OpenCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+  java/scripts/require-tests fleetrelay-store OpenCancelIT
+  inline_workers_at_dump counts "fleetrelay-pg-worker" lines in target/open-cancel/child-false-inline.threads; join and hold come from child-false-inline.log.
+
+tcp_lines and tcp6_lines are data rows (lines minus the header) of /proc/net/tcp and /proc/net/tcp6 read right after each run.

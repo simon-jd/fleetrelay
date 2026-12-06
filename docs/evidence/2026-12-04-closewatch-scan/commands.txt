@@ -1,0 +1,57 @@
+Repository root. Integration flag: FLEETRELAY_REQUIRE_INTEGRATION=1 where an IT is named.
+JDK and Maven: see versions.txt. Base: see sha.txt.
+
+Unit test, exit 0. Tests run 15, failures 0, errors 0, skipped 0, 14.91 s. The same command later exited 0 again: 15 tests, 0 failures, 24.92 s. After the live-table sampling change it exited 0: 15 tests, 0 failures, errors 0, skipped 0, 33.06 s. The same command later exited 0 again: 15 tests, 0 failures, errors 0, skipped 0, 23.65 s.
+
+java/scripts/mvn -B -pl fleetrelay-runtime -am verify -Dtest=CloseWatchScanTest -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=NONE -Dfailsafe.failIfNoSpecifiedTests=false
+
+Later re-runs of that command, both exit 0. Tests run 15, failures 0, errors 0, skipped 0: 34.09 s, then 36.85 s. Same command.
+
+Negative controls N-1, N-2, N-3. Same command, each in a private copy whose only mutation is CloseWatch.java. Each exited 1. Assertions: negative-controls.txt. N-2 was run again after the live-table sampling change, in a fresh private copy. Exit 1. Same assertion as the first N-2 run (`localTokenOnlyAsReverseRemote:87` → `agree:256`). N-1 and N-3 were not run again; the lines quoted for them did not move. N-2 was run once more in a fresh private copy. Exit 1. Same assertion, same lines. N-1 and N-3 were not run again.
+
+java/scripts/mvn -B -pl fleetrelay-runtime -am verify -Dtest=CloseWatchScanTest -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=NONE -Dfailsafe.failIfNoSpecifiedTests=false
+
+Negative controls N-3b and N-4, same command, each in a fresh private copy whose only mutation is CloseWatch.java (N-4 also has the 16-test class copied in for its second run). N-3b exit 1. N-4 exit 0 on the 15-test class, exit 1 after prefixOfAddressColumns was added. Assertions: negative-controls.txt.
+
+After prefixOfAddressColumns was added: the unit-test command above, exit 0, tests run 16, failures 0, errors 0, skipped 0, 20.61 s.
+
+Loaded runs. Thirty times, offline, while 16 platform threads were busy. The java command line contained p410-load. The process was stopped afterwards. The IT copy printed readyz-elapsed-ms and kept the 1500 ms pass/fail limit. Table: loaded-readyz.tsv. Summary: 30 pass, 0 fail, min 2, median 10, p99 27, max 27 ms.
+
+env FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -o -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+Scan timings under those same 16 threads, before the thirty runs: scan-timings.txt.
+
+Unchanged worktree ITs, once each, exit 0.
+
+env FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -pl dispatcher -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=DispatcherHttpDefaultsDiffIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+DispatcherHttpDefaultsDiffIT: tests 2, failures 0, errors 0, skipped 0.
+
+env FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -pl stream-gateway -am verify -Dtest=NONE -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=GatewayReadyzRedisCancelIT,GatewayReadyzCancelIT -Dfailsafe.failIfNoSpecifiedTests=false
+
+GatewayReadyzCancelIT: tests 1, failures 0. GatewayReadyzRedisCancelIT: tests 2, failures 0.
+
+Review round 1. The test class with the 50 ms bound and the narrower live-table difference guard: the unit-test command above, exit 0, tests run 16, failures 0, errors 0, skipped 0, 20.36 s (another build was running on the host). Output: the block of scan-timings.txt headed "Re-run after review round 1".
+
+N-1 again on that class, fresh private copy, only CloseWatch.java mutated, the unit-test command above: exit 1. Assertions: negative-controls.txt.
+
+Scan timing tool. From the repository root. The first command compiles the runtime module; the second writes the module's compile classpath to a file outside the repository (any path); the third runs the tool with that classpath. ScanBench.java calls the committed CloseWatch.findState by reflection, so the runtime classes must be current.
+
+java/scripts/mvn -B -q -o -pl fleetrelay-runtime compile
+java/scripts/mvn -B -q -pl fleetrelay-runtime dependency:build-classpath -Dmdep.includeScope=compile -Dmdep.outputFile=<file>
+java -cp "java/fleetrelay-runtime/target/classes:$(cat <file>)" docs/evidence/2026-12-04-closewatch-scan/ScanBench.java 13917 20000
+
+No load generator: exit 0, output scan-bench-unloaded.txt (the start and end lines with /proc/loadavg were added by the wrapper that ran it).
+
+Load generator, then the same ScanBench command, then the load generator stopped:
+
+java docs/evidence/2026-12-04-closewatch-scan/P410Load.java 16 p410-load &
+(wait for the line "p410-load threads=16", then 5 s)
+java -cp "java/fleetrelay-runtime/target/classes:$(cat <file>)" docs/evidence/2026-12-04-closewatch-scan/ScanBench.java 13917 20000
+kill <pid of the load generator>
+
+Exit 0, output scan-bench-loaded.txt. Both runs were made while holding the lock that serialises heavy builds on the host.
+
+Earlier tools, recorded for the loaded runs above. The thirty loaded IT runs and the loaded block of scan-timings.txt used P410Load.java compiled to a class directory and started as java -cp <that directory> P410Load 16 p410-load (same source as the committed file). The loaded block of scan-timings.txt was printed by ScanBench-v1.java compiled the same way and run as java -cp <that directory> ScanBench (no arguments). The private IT copy for the thirty runs is the repository tree with loaded-it-timing.diff applied (git apply at its root).
+
+Acceptance 1 (wpcheck accept, eight commands of the package, strict clean verify with FLEETRELAY_REQUIRE_INTEGRATION=1): all exit 0, 1244 tests, 0 failures, 0 errors, 0 skipped. Its CloseWatchScanTest lines are the last block of scan-timings.txt.

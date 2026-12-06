@@ -134,55 +134,101 @@ public final class CloseWatch {
         }
     }
 
-    private static String findState(String table, String local, String remote) {
-        int start = 0;
+    /**
+     * Linear, column-exact scan of one kernel TCP table. One pass over {@code table}: column 1 must equal
+     * {@code local} and column 2 must equal {@code remote} as whole fields, and the result is column 3.
+     */
+    static String findState(CharSequence table, String local, String remote) {
         int length = table.length();
-        while (start < length) {
-            int end = table.indexOf('\n', start);
-            if (end < 0) {
-                end = length;
+        int index = 0;
+        while (index < length) {
+            int field = 0;
+            boolean localOk = false;
+            boolean remoteOk = false;
+            int stateFrom = -1;
+            int stateTo = 0;
+            while (index < length) {
+                char current = table.charAt(index);
+                if (current == '\n') {
+                    index++;
+                    break;
+                }
+                if (current <= ' ') {
+                    index++;
+                    continue;
+                }
+                int from = index;
+                index++;
+                while (index < length) {
+                    char next = table.charAt(index);
+                    if (next <= ' ') {
+                        break;
+                    }
+                    index++;
+                }
+                if (field == 1) {
+                    localOk = fieldEquals(table, from, index, local);
+                    if (!localOk) {
+                        index = skipPastLine(table, index, length);
+                        break;
+                    }
+                } else if (field == 2) {
+                    remoteOk = fieldEquals(table, from, index, remote);
+                    if (!remoteOk) {
+                        index = skipPastLine(table, index, length);
+                        break;
+                    }
+                } else if (field == 3) {
+                    stateFrom = from;
+                    stateTo = index;
+                    index = skipPastLine(table, index, length);
+                    break;
+                }
+                field++;
             }
-            String state = stateOf(table, start, end, local, remote);
-            if (state != null) {
-                return state;
+            if (localOk && remoteOk && stateFrom >= 0) {
+                return copyField(table, stateFrom, stateTo);
             }
-            start = end + 1;
         }
         return null;
     }
 
-    private static String stateOf(String table, int start, int end, String local, String remote) {
-        int localAt = indexOfToken(table, start, end, local);
-        if (localAt < 0) {
-            return null;
+    /** Whole field, the same rule as {@code regionMatches} with equal length. */
+    private static boolean fieldEquals(CharSequence table, int from, int to, String token) {
+        int need = token.length();
+        if (to - from != need) {
+            return false;
         }
-        int remoteAt = indexOfToken(table, localAt + local.length(), end, remote);
-        if (remoteAt < 0) {
-            return null;
+        if (table instanceof String text) {
+            return text.regionMatches(from, token, 0, need);
         }
-        int stateAt = skipSpace(table, remoteAt + remote.length(), end);
-        int stateEnd = stateAt;
-        while (stateEnd < end && table.charAt(stateEnd) > ' ') {
-            stateEnd++;
+        for (int i = 0; i < need; i++) {
+            if (table.charAt(from + i) != token.charAt(i)) {
+                return false;
+            }
         }
-        if (stateEnd == stateAt) {
-            return null;
-        }
-        return table.substring(stateAt, stateEnd);
+        return true;
     }
 
-    private static int indexOfToken(String table, int start, int end, String token) {
-        int at = table.indexOf(token, start);
-        if (at < 0 || at + token.length() > end) {
-            return -1;
+    private static int skipPastLine(CharSequence table, int index, int length) {
+        while (index < length) {
+            char current = table.charAt(index);
+            index++;
+            if (current == '\n') {
+                return index;
+            }
         }
-        return at;
+        return index;
     }
 
-    private static int skipSpace(String table, int at, int end) {
-        while (at < end && table.charAt(at) <= ' ') {
-            at++;
+    private static String copyField(CharSequence table, int from, int to) {
+        if (table instanceof String text) {
+            return text.substring(from, to);
         }
-        return at;
+        char[] copy = new char[to - from];
+        for (int i = 0; i < copy.length; i++) {
+            copy[i] = table.charAt(from + i);
+        }
+        return new String(copy);
     }
 }

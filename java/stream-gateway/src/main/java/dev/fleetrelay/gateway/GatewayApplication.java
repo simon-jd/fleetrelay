@@ -1,6 +1,7 @@
 package dev.fleetrelay.gateway;
 
 import dev.fleetrelay.runtime.Ctx;
+import dev.fleetrelay.runtime.GoDns;
 import dev.fleetrelay.runtime.GoSignal;
 import java.net.BindException;
 import java.time.Duration;
@@ -17,6 +18,8 @@ import org.springframework.core.env.ConfigurableEnvironment;
 public class GatewayApplication {
 
     public static void main(String[] args) {
+        // Go resolves a name on every dial; drop the JDK's 10 s negative lookup cache before any lookup.
+        GoDns.noNegativeCache();
         GoSignal.Handle handle = GoSignal.notifyContext(Ctx.background());
         GatewaySignals.publish(handle.ctx());
         SpringApplication application = new SpringApplication(GatewayApplication.class);

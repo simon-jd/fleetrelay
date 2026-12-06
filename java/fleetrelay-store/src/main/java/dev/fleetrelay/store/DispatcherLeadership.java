@@ -84,9 +84,7 @@ public final class DispatcherLeadership implements AutoCloseable {
         Properties props = bounds.leaderProperties(url);
         Connection conn = null;
         try {
-            Properties effective = PgLogin.effective(url.jdbcUrl(), props);
-            String connectUrl = PgLogin.url(url.jdbcUrl(), props, effective);
-            conn = DriverManager.getConnection(connectUrl, props);
+            conn = PgLogin.connectDedicated(url.jdbcUrl(), props);
             if (afterConnected != null) {
                 afterConnected.run();
             }

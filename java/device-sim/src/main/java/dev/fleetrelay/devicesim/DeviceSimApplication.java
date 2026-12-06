@@ -2,6 +2,7 @@ package dev.fleetrelay.devicesim;
 
 import dev.fleetrelay.config.GoConfig;
 import dev.fleetrelay.runtime.Ctx;
+import dev.fleetrelay.runtime.GoDns;
 import dev.fleetrelay.runtime.GoSignal;
 import org.springframework.boot.Banner;
 import org.springframework.boot.SpringApplication;
@@ -21,6 +22,8 @@ import sun.misc.SignalHandler;
 public class DeviceSimApplication {
 
     public static void main(String[] args) {
+        // Go resolves a name on every dial; drop the JDK's 10 s negative lookup cache before any lookup.
+        GoDns.noNegativeCache();
         // signal.NotifyContext is the first thing Go's main does; a SIGTERM during the Spring start still exits 0.
         GoSignal.Handle signals = GoSignal.notifyContext(Ctx.background());
         restoreDefaultHangup();

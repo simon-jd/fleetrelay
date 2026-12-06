@@ -387,47 +387,8 @@ public final class Loadgen {
         private void restClient(int index, Instant origin, Instant deadline, AtomicLong successes) {
             int device = Math.floorMod(index, config.devices);
             while (Instant.now().isBefore(deadline)) {
-                Instant started = Instant.now();
-                ControlClient.Submitted result = control.submit(config.deviceId(device), leases[device]);
-                if (config.restRead && result.ok()) {
-                    control.commandStatus(result.commandId());
-                }
-                long micros = Duration.between(started, Instant.now()).toNanos() / 1_000L;
-                if (!result.ok()) {
-                    noteRestHttp(result, started);
-                    continue;
-                }
-                if (micros > LatencyRecorder.MAX_MICROS) {
-                    if (recorder != null) {
-                        recorder.noteError("above_histogram_max", started);
-                    }
-                    continue;
-                }
-                successes.incrementAndGet();
-                long second = Math.max(0, Duration.between(origin, started).getSeconds());
-                long sample = Math.max(1L, micros);
-                restBySecond.compute(second, (key, existing) -> {
-                    Histogram histogram = existing;
-                    if (histogram == null) {
-                        histogram = new Histogram(LatencyRecorder.MAX_MICROS, LatencyRecorder.SIGNIFICANT_DIGITS);
-                    }
-                    histogram.recordValue(sample);
-                    return histogram;
-                });
-            }
-        }
-
-        /** REST throughput mode: a failed request is an error by kind in the window of its start time. */
-        private void noteRestHttp(ControlClient.Submitted result, Instant started) {
-            if (recorder == null) {
-                return;
-            }
-            if (result.status() < 0) {
-                recorder.noteError("http_io", started);
-            } else if (result.status() >= 200 && result.status() < 300) {
-                recorder.noteError("http_bad_body", started);
-            } else {
-                recorder.noteError("http_" + result.status(), started);
+                restCycle(control, config.restRead, config.deviceId(device), leases[device], origin, recorder,
+                        successes, restBySecond);
             }
         }
 
@@ -683,6 +644,68 @@ public final class Loadgen {
     /** Seconds quantized the way the histogram log prints them ({@code %.3f}). */
     static double quantizeSeconds(double seconds) {
         return Double.parseDouble(String.format(Locale.US, "%.3f", seconds));
+    }
+
+    /**
+     * One REST throughput cycle: submit a command and, with {@code --rest-read}, read it back. The cycle is a success
+     * only when the submit and the read both succeed; then its latency (submit start to the end of the read) goes into
+     * the 1 s bucket of its start. A failed submit or read is an error by kind ({@link #restErrorKind}) in the window
+     * of the cycle's start, is not a success and has no latency sample.
+     */
+    static void restCycle(ControlClient control, boolean read, String deviceId, String leaseId, Instant origin,
+            LatencyRecorder recorder, AtomicLong successes, ConcurrentMap<Long, Histogram> bySecond) {
+        Instant started = Instant.now();
+        ControlClient.Submitted result = control.submit(deviceId, leaseId);
+        if (!result.ok()) {
+            noteRestError(recorder, restErrorKind(false, result.status()), started);
+            return;
+        }
+        if (read) {
+            ControlClient.Read back = control.readCommand(result.commandId());
+            if (!back.ok()) {
+                noteRestError(recorder, restErrorKind(true, back.status()), started);
+                return;
+            }
+        }
+        long micros = Duration.between(started, Instant.now()).toNanos() / 1_000L;
+        if (micros > LatencyRecorder.MAX_MICROS) {
+            noteRestError(recorder, "above_histogram_max", started);
+            return;
+        }
+        successes.incrementAndGet();
+        long second = Math.max(0, Duration.between(origin, started).getSeconds());
+        long sample = Math.max(1L, micros);
+        bySecond.compute(second, (key, existing) -> {
+            Histogram histogram = existing;
+            if (histogram == null) {
+                histogram = new Histogram(LatencyRecorder.MAX_MICROS, LatencyRecorder.SIGNIFICANT_DIGITS);
+            }
+            histogram.recordValue(sample);
+            return histogram;
+        });
+    }
+
+    /**
+     * Error kind of a failed REST throughput request. Submit ({@code POST /v1/commands}): {@code http_io} (I/O
+     * failure), {@code http_bad_body} (2xx without a command id), {@code http_<status>}. Read-back ({@code GET
+     * /v1/commands/{id}}): {@code read_http_io}, {@code read_bad_body} (2xx without a status), {@code
+     * read_http_<status>}.
+     */
+    static String restErrorKind(boolean read, int status) {
+        String prefix = read ? "read_" : "";
+        if (status < 0) {
+            return prefix + "http_io";
+        }
+        if (status >= 200 && status < 300) {
+            return read ? "read_bad_body" : "http_bad_body";
+        }
+        return prefix + "http_" + status;
+    }
+
+    private static void noteRestError(LatencyRecorder recorder, String kind, Instant started) {
+        if (recorder != null) {
+            recorder.noteError(kind, started);
+        }
     }
 
     /**

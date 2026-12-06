@@ -4,15 +4,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.fleetrelay.core.json.GoTime;
+import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.postgresql.Driver;
+import org.postgresql.PGEnvironment;
+import org.postgresql.jdbc.SslMode;
 
 /**
  * Java-only unit tests for the URL conversion and the Go-SQL placeholder translation (no Go counterpart). The URL
@@ -44,6 +54,140 @@ class PgUrlAndSqlTest {
         assertThat(p.getProperty("options")).isEqualTo("-c statement_timeout=5000");
         assertThat(u.maxPoolSize()).isEqualTo(7);
         assertThat(u.minPoolSize()).isZero();
+    }
+
+    /** The resolved driver settings at a physical pool login, including classpath defaults on the second parse. */
+    static Properties driverAtLogin(PgUrl url) throws SQLException {
+        Properties call = PgBounds.DEFAULT.poolProperties(url);
+        Properties resolved = PgLogin.effective(url.jdbcUrl(), call);
+        Properties seen = PgLogin.effective(PgLogin.url(url.jdbcUrl(), call, resolved), call);
+        new PgTransportFactory(seen);
+        return seen;
+    }
+
+    @Test
+    void onlyVerifyFullInstallsTheHostnameVerifier() throws Exception {
+        byte[] ca = ("-----BEGIN CERTIFICATE-----\n" + CA_BODY + "-----END CERTIFICATE-----\n")
+                .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        var files = Map.of("/ca.pem", ca);
+        for (String mode : List.of("disable", "allow", "prefer", "require", "verify-ca", "verify-full")) {
+            PgUrl url = PgUrl.build("postgres://db/fleet?sslrootcert=/ca.pem&sslhostnameverifier=custom&sslmode=" + mode,
+                    NO_MACHINE.withFiles(files)).url;
+            assertThat(driverAtLogin(url).getProperty("sslhostnameverifier")).as(mode)
+                    .isEqualTo(mode.equals("verify-full") ? GoHostnameVerifier.class.getName() : null);
+        }
+        PgUrl url = PgUrl.build("host=db dbname=fleet sslrootcert=/ca.pem",
+                PgUrl.Sources.test(Map.of("PGSSLMODE", "verify-full"), List.of()).withFiles(files)).url;
+        assertThat(driverAtLogin(url).getProperty("sslhostnameverifier")).isEqualTo(GoHostnameVerifier.class.getName());
+    }
+
+    @Test
+    void ordinaryDsnLeavesTheDriversDefaultModeImplicit() throws Exception {
+        var seen = driverAtLogin(parse("postgres://localhost/fleet"));
+        assertThat(SslMode.of(seen)).isEqualTo(SslMode.PREFER);
+        assertThat(seen.getProperty("sslmode")).as("raw driver property").isNull();
+    }
+
+    @Test
+    void jdbcUsesTheVerifierForTheDriversEffectiveVerifyFullMode() throws Exception {
+        String base = "jdbc:postgresql://localhost/fleet?";
+        for (String options : List.of("sslmode=verify-full", "ssl", "ssl=true", "sslmode=VERIFY-FULL",
+                "sslmode=require&sslmode=verify-full&sslhostnameverifier=custom")) {
+            PgUrl url = parse(base + options);
+            Properties seen = driverAtLogin(url);
+            assertThat(seen.getProperty("sslhostnameverifier")).as(options).isEqualTo(GoHostnameVerifier.class.getName());
+        }
+        for (String mode : List.of("disable", "allow", "prefer", "require", "verify-ca")) {
+            String jdbc = base + "ssl=true&sslhostnameverifier=custom&sslmode=" + mode;
+            PgUrl url = parse(jdbc);
+            assertThat(url.jdbcUrl()).isEqualTo(jdbc);
+            assertThat(driverAtLogin(url).getProperty("sslhostnameverifier"))
+                    .as(mode).isEqualTo("custom");
+        }
+    }
+
+    @Test
+    void namedServiceUsesOneTlsPolicyPerLogin(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("pg_service.conf");
+        String key = PGEnvironment.ORG_POSTGRESQL_PGSERVICEFILE.getName();
+        String old = System.setProperty(key, file.toString());
+        try {
+            for (String initial : List.of("verify-ca", "verify-full")) {
+                writeService(file, initial);
+                PgUrl url = parse("jdbc:postgresql:///?service=fleet&user=fromUrl");
+                for (Properties call : List.of(PgBounds.DEFAULT.poolProperties(url), PgBounds.DEFAULT.leaderProperties(url))) {
+                    for (String current : List.of("verify-ca", "verify-full", "verify-ca")) {
+                        writeService(file, current);
+                        Properties login = (Properties) call.clone();
+                        Properties effective = PgLogin.effective(url.jdbcUrl(), login);
+                        assertThat(SslMode.of(effective).value).isEqualTo(current);
+                        String connectUrl = PgLogin.url(url.jdbcUrl(), login, effective);
+                        // The administrator replaces the service after option resolution and before Driver.connect.
+                        writeService(file, current.equals("verify-ca") ? "verify-full" : "verify-ca");
+                        Properties seen = Driver.parseURL(connectUrl, login);
+                        new PgTransportFactory(seen);
+                        assertThat(SslMode.of(seen)).as("mode selected at physical login")
+                                .isEqualTo(SslMode.of(effective));
+                        assertThat(seen.getProperty("sslhostnameverifier")).as(current)
+                                .isEqualTo(current.equals("verify-full") ? GoHostnameVerifier.class.getName() : "custom");
+                        assertThat(seen.getProperty("PGHOST")).isEqualTo("db-" + current);
+                        assertThat(seen.getProperty("PGPORT")).isEqualTo("5437");
+                        assertThat(seen.getProperty("PGDBNAME")).isEqualTo("fleet");
+                        assertThat(seen.getProperty("user")).isEqualTo("fromUrl");
+                        assertThat(seen.getProperty("loginTimeout")).isEqualTo("0.5");
+                        assertThat(seen.getProperty("connectExecutor")).isEqualTo(PgConnectExecutor.class.getName());
+                    }
+                }
+            }
+        } finally {
+            if (old == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, old);
+            }
+        }
+    }
+
+    private static void writeService(Path file, String mode) throws IOException {
+        String verifier = mode.equals("verify-ca") ? "custom" : "other";
+        Files.writeString(file, "[fleet]\nsslmode=" + mode + "\nsslhostnameverifier=" + verifier
+                + "\nhost=db-" + mode + "\nport=5437\ndbname=fleet\nuser=fromService\nloginTimeout=0.5\n");
+    }
+
+    @Test
+    void ordinaryDsnHonorsClasspathSslMode(@TempDir Path dir) throws Exception {
+        Path config = dir.resolve("org/postgresql/driverconfig.properties");
+        Files.createDirectories(config.getParent());
+        Files.writeString(config, "sslmode=verify-full\nsslhostnameverifier=custom\n");
+        Path log = dir.resolve("check.log");
+        String classpath = dir + File.pathSeparator + System.getProperty("java.class.path");
+        Process child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", classpath, ClasspathModeCheck.class.getName())
+                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertThat(child.waitFor(30, TimeUnit.SECONDS)).as("driver defaults check finished").isTrue();
+            assertThat(child.exitValue()).as(Files.readString(log)).isZero();
+        } finally {
+            child.destroyForcibly();
+            child.waitFor();
+        }
+    }
+
+    /** Runs with the temporary driver configuration visible only in this JVM. */
+    public static class ClasspathModeCheck {
+        public static void main(String[] args) throws Exception {
+            String dsn = "postgres://localhost/fleet";
+            PgUrl inherited = parse(dsn);
+            Properties effective = driverAtLogin(inherited);
+            assertThat(SslMode.of(effective)).isEqualTo(SslMode.VERIFY_FULL);
+            assertThat(effective.getProperty("sslhostnameverifier")).isEqualTo(GoHostnameVerifier.class.getName());
+            for (String mode : List.of("disable", "allow", "prefer", "require")) {
+                PgUrl explicit = parse(dsn + "?sslmode=" + mode);
+                effective = driverAtLogin(explicit);
+                assertThat(effective.getProperty("sslmode")).isEqualTo(mode);
+                assertThat(effective.getProperty("sslhostnameverifier")).isEqualTo("custom");
+            }
+        }
     }
 
     @Test

@@ -34,7 +34,7 @@ import java.util.TreeMap;
  *
  * <p>The string is a URL when it starts with {@code postgres://} or {@code postgresql://}, and a keyword/value
  * string otherwise (pgconn {@code ParseConfigWithOptions}). An empty string is the environment and the pgconn
- * defaults. A {@code jdbc:postgresql:} URL is accepted as is, with {@code stringtype=unspecified} added, and is
+ * defaults. A {@code jdbc:postgresql:} URL uses driver settings with {@code stringtype=unspecified} and is
  * not merged with the environment; Go rejects that form.
  *
  * <p>The URL form follows Go's {@code net/url} {@code Parse}: the fragment is cut off first, control characters are
@@ -62,7 +62,9 @@ import java.util.TreeMap;
  *
  * <ul>
  *   <li>a non-empty {@code sslrootcert} is read while parsing, before the mode is checked, and must hold a PEM
- *       certificate, as in pgconn {@code configTLS}; {@code require} with a root certificate is {@code verify-ca};
+ *       certificate, as in pgconn {@code configTLS}; {@code require} with a root certificate is {@code verify-ca}.
+ *       {@link PgTransportFactory} selects {@link GoHostnameVerifier} for each physical verify-full login. A pgx key
+ *       named {@code sslhostnameverifier} stays a server runtime parameter;
  *   <li>{@code target_session_attrs} {@code read-write} and {@code read-only} become {@code targetServerType}
  *       {@code primary} and {@code secondary}, which test {@code transaction_read_only} as pgx does;
  *   <li>{@code search_path} becomes {@code currentSchema}, {@code application_name} {@code ApplicationName} (empty
@@ -402,6 +404,10 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
         String jdbc = "jdbc:postgresql://" + hostPart + ":" + port + "/" + URLEncoder.encode(database,
                 StandardCharsets.UTF_8);
         requireDriverSees(jdbc, hostPart, port, database);
+        if (host.indexOf(':') >= 0) {
+            // The JDBC authority outranks this property. The verifier needs the original spelling for scoped names.
+            props.setProperty("PGHOST", host);
+        }
 
         long lifeMs = lifetimeNs >= MIN_LIFETIME_NS ? lifetimeNs / 1_000_000L : 0L;
         long idleMs = idleNs >= MIN_IDLE_NS ? idleNs / 1_000_000L : 0L;
@@ -755,7 +761,7 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
     }
 
     /** Go {@code url.parseHost} for a scheme that is not http or https. Returns the unescaped host. */
-    private static String parseHost(String host) {
+    static String parseHost(String host) {
         int open = host.lastIndexOf('[');
         if (open > 0) {
             throw new ParseFailure("url", "invalid IP-literal");
@@ -804,7 +810,7 @@ public record PgUrl(String jdbcUrl, Properties properties, int maxPoolSize, int 
     }
 
     /** Go {@code validUserinfo}: ASCII letters, digits and {@code -._:~!$&'()*+,;=%@} only. */
-    private static boolean validUserinfo(String s) {
+    static boolean validUserinfo(String s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {

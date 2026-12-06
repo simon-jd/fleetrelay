@@ -78,6 +78,31 @@ final class ControlClient {
         return text(result.body(), "status");
     }
 
+    /**
+     * Outcome of {@code GET /v1/commands/{id}}. {@code ok} only for a 2xx whose body carries a non-empty
+     * {@code status}; {@code status} is the HTTP status, or -1 for an I/O failure; {@code commandStatus} is the
+     * status text when {@code ok}.
+     */
+    record Read(boolean ok, int status, String commandStatus) {}
+
+    /** GET {@code /v1/commands/{id}}, reporting the HTTP status (REST throughput's read-back). Never throws. */
+    Read readCommand(String commandId) {
+        HttpResult result = get("/v1/commands/" + commandId);
+        if (!result.ok()) {
+            return new Read(false, result.status(), null);
+        }
+        String value;
+        try {
+            value = text(result.body(), "status");
+        } catch (RuntimeException e) {
+            value = null;
+        }
+        if (value == null) {
+            return new Read(false, result.status(), null);
+        }
+        return new Read(true, result.status(), value);
+    }
+
     /** A setup request that did not succeed. {@code status} is the HTTP status, or -1 for an I/O failure. */
     static final class RequestFailed extends IllegalStateException {
         final int status;
