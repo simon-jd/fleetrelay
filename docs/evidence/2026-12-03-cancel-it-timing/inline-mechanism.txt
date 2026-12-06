@@ -1,0 +1,69 @@
+Inline-close mechanism for OpenCancelIT.inlineCloseLeavesHikariWorkers.
+Base SHA 955426ebb9d6e34901311929f29822a82ec8ed9b.
+HikariCP 7.0.2. Pool threads are virtual and named fleetrelay-pg-worker
+(PgPhysicalDataSource.poolThread). The child uses pool_min_conns=3 and pool_max_conns=3.
+The child logger is a no-op, so Hikari's "Interrupted during closing" line is never printed.
+
+PostgresStore.PoolShutdown.close with fleetrelay.store.inline-close=true runs release on the
+interrupted ctx-call thread: stopLogins, then the test hook, then pool.close.
+HikariPool.shutdown (bytecode) sets the pool state, cancels the housekeeper task (that does
+not stop the housekeeper thread), calls shutdown on the connection-adder executor (offset 85),
+then the first awaitTermination with the login timeout (offset 99). destroyHouseKeepingExecutorService
+is offset 116 and runs only if that wait returns. The exception table sends any throwable from
+offsets 41 to 300 to offset 331, which logs, unregisters, and rethrows, so an interrupt from
+the first wait does not stop the housekeeper executor or the closer executor.
+
+ThreadPoolExecutor.awaitTermination on this JDK locks mainLock (offset 15, not interruptible),
+then runStateLessThan against 1610612736, the TERMINATED run-state (offsets 18-30). If the
+executor is already terminated the method returns true at offset 67 without reading the
+interrupt flag. Only when it is not terminated does offset 51 call Condition.awaitNanos.
+That call throws InterruptedException before parking when the interrupt flag is already set.
+
+A probe of that wait: a platform thread and a virtual thread parked in it were TIMED_WAITING,
+with AbstractQueuedSynchronizer$ConditionObject.awaitNanos above
+ThreadPoolExecutor.awaitTermination. An interrupted caller threw InterruptedException and
+did not park. getStackTrace on the parked virtual thread returned the virtual thread's frames.
+
+Release rule used by the fixed harness. onRelease records Thread.currentThread() before the
+hold is queued. After the adder reports isShutdown, the hold samples that thread about every
+1 ms and returns for one reason:
+  left: the closer has terminated, or a non-empty stack no longer contains
+    com.zaxxer.hikari.pool.HikariPool.shutdown. An empty sample is ignored.
+  waiting: state is WAITING or TIMED_WAITING, and the stack has both
+    ThreadPoolExecutor.awaitTermination and ConditionObject await, awaitNanos, or awaitUntil.
+    A closer that is only at the entry, including one parked on mainLock, does not match,
+    because awaitNanos is reached only after the terminated check.
+  cap: 20 s from the start of the hold. The inline assertion requires released=left, so a
+    cap cannot pass.
+The line is "inline-hold accepted=true released=<reason>". No fixed sleep decides the reason.
+The previous design held a fixed 300 ms after isShutdown. That hold is not in this harness.
+
+Earlier instrumentation (natural inline close, no hold), one run:
+  before pool.close, thread ctx-call, interrupted=true
+  adder Running, pool size 1, active 1, queued 2
+  closer Running and idle; housekeeper not shut down
+  worker-count=3 (creator in PoolEntryCreator, closer in LinkedBlockingQueue.poll,
+    housekeeper in DelayedWorkQueue.take)
+  after pool.close: adder Shutting down, not Terminated; closer still Running;
+    housekeeper still not shut down
+  joined in 36 ms, connector tasks=0, holder tokens=0, JVM-LIVE-ACK
+  text dump after the 1800 ms sleep: 2 fleetrelay-pg-worker lines (closer and housekeeper)
+  The unfixed test passed: 1 test, 0 failures.
+
+Earlier instrumentation, adder terminated with shutdownNow before pool.close:
+  adder goes to Terminated, pool size 0
+  after pool.close: closer Terminated, housekeeper shutdown=true terminated=true
+  joined in 23 ms, connector tasks=0, holder tokens=0, JVM-LIVE-ACK
+  text dump: no fleetrelay-pg-worker line
+  Unfixed test: OpenCancelIT.inlineCloseLeavesHikariWorkers:44
+  Expecting code to raise a throwable. 1 test, 1 failure. Time elapsed 5.581 s.
+
+This round re-ran that terminated-adder interleaving. Numbers are in inline-negative.txt
+(N-3 unfixed: joined in 67 ms, 0 workers, same assertion at line 44). Before pool.close the
+trace still showed the housekeeper in DelayedWorkQueue.take and the closer in
+LinkedBlockingQueue.poll (worker-count=2). After pool.close both executors were Terminated
+and worker-count=0.
+
+The 50 loaded runs of the unfixed test (loaded-open.tsv) all kept 2 workers at the dump.
+The usual path leaves the housekeeper and the closer. The 0-worker result is the adder
+already TERMINATED when the first awaitTermination runs.

@@ -1,0 +1,334 @@
+// Generator for the verify-full host-name golden. check-go-goldens copies this file to
+// build/_hostnamegen/main.go and runs: go run . <out-dir>
+//
+// Each row is one certificate and one host. The result is crypto/x509 Certificate.VerifyHostname
+// (Go 1.26.8): accept, or refuse. A certificate x509.ParseCertificate rejects is refuse and
+// parse:error, because a TLS client cannot get past that either. Output is deterministic: Ed25519
+// keys from fixed seeds, fixed serials, fixed NotBefore and NotAfter, no clock and no randomness.
+// The first line is the SHA-256 of this source (main.go in the working directory).
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/url"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Stderr.WriteString("usage: hostnamegen <out-dir>\n")
+		os.Exit(2)
+	}
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		die("read main.go: " + err.Error())
+	}
+	sum := sha256.Sum256(src)
+	table := cases()
+	var b strings.Builder
+	fmt.Fprintf(&b, "generator_sha256:%s\n", hex.EncodeToString(sum[:]))
+	fmt.Fprintf(&b, "go:%s\n", runtime.Version())
+	fmt.Fprintf(&b, "count:%d\n", len(table))
+	seen := map[string]bool{}
+	for i, row := range table {
+		if row.id == "" || seen[row.id] {
+			die("duplicate or empty id at " + strconv.Itoa(i))
+		}
+		seen[row.id] = true
+		writeRow(&b, i+1, row)
+	}
+	out := os.Args[1] + "/hostname.txt"
+	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
+		die(err.Error())
+	}
+}
+
+type row struct {
+	id       string
+	host     string
+	cn       string
+	dns      []string
+	emails   []string
+	ips      []string
+	uris     []string
+	raw      []byte
+	critical bool
+}
+
+func writeRow(b *strings.Builder, serial int, row row) {
+	der := makeCert(serial, row)
+	parsed, err := x509.ParseCertificate(der)
+	goResult := "refuse"
+	parseError := false
+	if err != nil {
+		parseError = true
+	} else if err := parsed.VerifyHostname(row.host); err == nil {
+		goResult = "accept"
+	}
+	b.WriteString("ROW\n")
+	b.WriteString("id:" + row.id + "\n")
+	if printable(row.host) {
+		b.WriteString("host:" + row.host + "\n")
+	} else {
+		b.WriteString("host_hex:" + hex.EncodeToString([]byte(row.host)) + "\n")
+	}
+	if parseError {
+		b.WriteString("parse:error\n")
+	}
+	b.Write(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	b.WriteString("go:" + goResult + "\n")
+	b.WriteString("END\n")
+}
+
+func printable(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func makeCert(serial int, row row) []byte {
+	pub, priv := key(serial)
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(int64(serial)),
+		Subject:      pkix.Name{CommonName: row.cn},
+		NotBefore:    time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:     time.Date(2034, 6, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if row.raw != nil {
+		tpl.ExtraExtensions = []pkix.Extension{{
+			Id:       []int{2, 5, 29, 17},
+			Critical: row.critical,
+			Value:    row.raw,
+		}}
+	} else {
+		tpl.DNSNames = row.dns
+		tpl.EmailAddresses = row.emails
+		for _, s := range row.ips {
+			ip := net.ParseIP(s)
+			if ip == nil {
+				die(row.id + ": ip " + s)
+			}
+			tpl.IPAddresses = append(tpl.IPAddresses, ip)
+		}
+		for _, s := range row.uris {
+			u, err := url.Parse(s)
+			if err != nil {
+				die(row.id + ": uri " + err.Error())
+			}
+			tpl.URIs = append(tpl.URIs, u)
+		}
+	}
+	der, err := x509.CreateCertificate(noRand{}, tpl, tpl, pub, priv)
+	if err != nil {
+		die(row.id + ": " + err.Error())
+	}
+	return der
+}
+
+func key(n int) (ed25519.PublicKey, ed25519.PrivateKey) {
+	var seed [ed25519.SeedSize]byte
+	seed[0] = byte(n)
+	seed[1] = byte(n >> 8)
+	for i := 2; i < len(seed); i++ {
+		seed[i] = 0x5A
+	}
+	priv := ed25519.NewKeyFromSeed(seed[:])
+	return priv.Public().(ed25519.PublicKey), priv
+}
+
+type noRand struct{}
+
+func (noRand) Read([]byte) (int, error) {
+	return 0, errors.New("rand used")
+}
+
+func die(msg string) {
+	os.Stderr.WriteString(msg + "\n")
+	os.Exit(1)
+}
+
+func dnsWithURI(id, uri string) row {
+	return row{id: id, host: "example.com", cn: "unrelated", raw: sanSeq(
+		tlv(0x82, []byte("example.com")), tlv(0x86, []byte(uri)),
+	)}
+}
+
+func cases() []row {
+	otherName := sanSeq(tlv(0xA0, []byte{
+		0x30, 0x0A,
+		0x06, 0x03, 0x55, 0x04, 0x03,
+		0xA0, 0x03, 0x16, 0x01, 0x78,
+	}))
+	badIP := sanSeq(tlv(0x87, []byte{1, 2, 3, 4, 5}))
+	dnsThenBadIP := sanSeq(
+		tlv(0x82, []byte("example.com")),
+		tlv(0x87, []byte{1, 2, 3, 4, 5}),
+	)
+	nonASCII := sanSeq(tlv(0x82, []byte("exämple.com")))
+	emptyDNS := sanSeq(tlv(0x82, nil))
+	emptyThenMatch := sanSeq(tlv(0x82, nil), tlv(0x82, []byte("example.com")))
+	mapped16 := sanSeq(tlv(0x87, []byte{
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1,
+	}))
+	badURI := sanSeq(
+		tlv(0x82, []byte("example.com")),
+		tlv(0x86, []byte("https://example.com./x")),
+	)
+	badScheme := sanSeq(
+		tlv(0x82, []byte("example.com")),
+		tlv(0x86, []byte(":foo")),
+	)
+	return []row{
+		{id: "cn-name-match", host: "localhost", cn: "localhost"},
+		{id: "cn-name-other", host: "other.example", cn: "localhost"},
+		{id: "cn-ip-match", host: "127.0.0.1", cn: "127.0.0.1"},
+		{id: "cn-ip-brackets", host: "[127.0.0.1]", cn: "127.0.0.1"},
+		{id: "cn-wild-name", host: "a.example.com", cn: "*.example.com"},
+		{id: "cn-wild-exact", host: "*.example.com", cn: "*.example.com"},
+		{id: "nosan-empty", host: "example.com", cn: ""},
+
+		{id: "email-only", host: "example.com", cn: "example.com", emails: []string{"user@example.com"}},
+		{id: "email-and-dns", host: "example.com", cn: "unrelated", dns: []string{"example.com"}, emails: []string{"user@example.com"}},
+		{id: "uri-only", host: "example.com", cn: "example.com", uris: []string{"https://example.com/a"}},
+		{id: "uri-mailto", host: "example.com", cn: "example.com", uris: []string{"mailto:user@example.com"}},
+		{id: "uri-and-dns", host: "example.com", cn: "unrelated", dns: []string{"example.com"}, uris: []string{"https://example.com/a"}},
+		{id: "other-cn", host: "example.com", cn: "example.com", raw: otherName},
+
+		{id: "dns-exact-match", host: "example.com", cn: "unrelated", dns: []string{"example.com"}},
+		{id: "dns-exact-miss", host: "other.example", cn: "example.com", dns: []string{"example.com"}},
+		{id: "dns-case-san", host: "example.com", cn: "unrelated", dns: []string{"EXAMPLE.COM"}},
+		{id: "dns-case-host", host: "EXAMPLE.COM", cn: "unrelated", dns: []string{"example.com"}},
+		{id: "dns-case-both", host: "ExAmPle.COM", cn: "unrelated", dns: []string{"eXaMpLE.com"}},
+
+		{id: "dns-dot-host", host: "example.com.", cn: "unrelated", dns: []string{"example.com"}},
+		{id: "dns-dot-san", host: "example.com", cn: "unrelated", dns: []string{"example.com."}},
+		{id: "dns-dot-both", host: "example.com.", cn: "unrelated", dns: []string{"example.com."}},
+		{id: "dns-dot-double-host", host: "example.com..", cn: "unrelated", dns: []string{"example.com"}},
+		{id: "dns-dot-double-both", host: "example.com..", cn: "unrelated", dns: []string{"example.com.."}},
+		{id: "dns-dot-double-san", host: "example.com.", cn: "unrelated", dns: []string{"example.com.."}},
+		{id: "host-dot", host: ".", cn: "unrelated", dns: []string{"example.com"}},
+		{id: "empty-host", host: "", cn: "unrelated", dns: []string{"example.com"}},
+
+		{id: "wild-one", host: "a.example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+		{id: "wild-two", host: "a.b.example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+		{id: "wild-apex", host: "example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+		{id: "wild-as-host", host: "*.example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+		{id: "wild-not-left", host: "a.b.example.com", cn: "unrelated", dns: []string{"a.*.example.com"}},
+		{id: "wild-not-left-exact", host: "a.*.example.com", cn: "unrelated", dns: []string{"a.*.example.com"}},
+		{id: "wild-partial", host: "foo.example.com", cn: "unrelated", dns: []string{"f*.example.com"}},
+		{id: "wild-partial-exact", host: "f*.example.com", cn: "unrelated", dns: []string{"f*.example.com"}},
+		{id: "wild-star", host: "*", cn: "unrelated", dns: []string{"*"}},
+		{id: "wild-star-name", host: "example.com", cn: "unrelated", dns: []string{"*"}},
+		{id: "wild-com", host: "a.com", cn: "unrelated", dns: []string{"*.com"}},
+		{id: "wild-com-two", host: "a.b.com", cn: "unrelated", dns: []string{"*.com"}},
+		{id: "wild-com-apex", host: "com", cn: "unrelated", dns: []string{"*.com"}},
+		{id: "wild-ip-looking", host: "1.2.3.4", cn: "unrelated", dns: []string{"*.2.3.4"}},
+		{id: "wild-ip-name", host: "a.2.3.4", cn: "unrelated", dns: []string{"*.2.3.4"}},
+
+		{id: "dns-ip-text", host: "127.0.0.1", cn: "127.0.0.1", dns: []string{"127.0.0.1"}},
+		{id: "dns-ip-dot", host: "127.0.0.1.", cn: "unrelated", dns: []string{"127.0.0.1"}},
+		{id: "dns-ip-name", host: "localhost", cn: "127.0.0.1", dns: []string{"127.0.0.1"}},
+
+		{id: "ip4-v4", host: "127.0.0.1", cn: "localhost", ips: []string{"127.0.0.1"}},
+		{id: "ip4-brackets", host: "[127.0.0.1]", cn: "localhost", ips: []string{"127.0.0.1"}},
+		{id: "ip4-name", host: "localhost", cn: "127.0.0.1", ips: []string{"127.0.0.1"}},
+		{id: "ip4-other", host: "10.0.0.1", cn: "unrelated", ips: []string{"127.0.0.1"}},
+		{id: "ip4-dns-ignored", host: "127.0.0.1", cn: "localhost", dns: []string{"localhost"}},
+
+		{id: "ip6-compact", host: "::1", cn: "unrelated", ips: []string{"::1"}},
+		{id: "ip6-brackets", host: "[::1]", cn: "unrelated", ips: []string{"::1"}},
+		{id: "ip6-full", host: "0:0:0:0:0:0:0:1", cn: "unrelated", ips: []string{"::1"}},
+		{id: "ip6-upper", host: "2001:DB8::1", cn: "unrelated", ips: []string{"2001:db8::1"}},
+		{id: "ip6-upper-brackets", host: "[2001:DB8::1]", cn: "unrelated", ips: []string{"2001:db8::1"}},
+		{id: "ip6-name", host: "localhost", cn: "unrelated", ips: []string{"::1"}},
+		{id: "ip6-v4", host: "127.0.0.1", cn: "unrelated", ips: []string{"::1"}},
+
+		{id: "mapped-san4-host6", host: "::ffff:127.0.0.1", cn: "unrelated", ips: []string{"127.0.0.1"}},
+		{id: "mapped-san4-brackets", host: "[::ffff:127.0.0.1]", cn: "unrelated", ips: []string{"127.0.0.1"}},
+		{id: "mapped-san16-host4", host: "127.0.0.1", cn: "unrelated", raw: mapped16},
+		{id: "mapped-san16-host6", host: "::ffff:127.0.0.1", cn: "unrelated", raw: mapped16},
+		{id: "mapped-san16-brackets", host: "[::ffff:127.0.0.1]", cn: "unrelated", raw: mapped16},
+		{id: "mapped-san16-miss", host: "127.0.0.2", cn: "unrelated", raw: mapped16},
+
+		{id: "zone-vs-ip", host: "fe80::1%eth0", cn: "unrelated", ips: []string{"fe80::1"}},
+		{id: "zone-vs-dns", host: "fe80::1%eth0", cn: "unrelated", dns: []string{"fe80::1%eth0"}},
+		{id: "zone-brackets-dns", host: "[fe80::1%eth0]", cn: "unrelated", dns: []string{"fe80::1%eth0"}},
+		{id: "zone-brackets-ip", host: "[fe80::1%eth0]", cn: "unrelated", ips: []string{"fe80::1"}},
+
+		{id: "leadzero-ip", host: "127.000.000.001", cn: "unrelated", ips: []string{"127.0.0.1"}},
+		{id: "leadzero-dns", host: "127.000.000.001", cn: "unrelated", dns: []string{"127.000.000.001"}},
+		{id: "leadzero-canon", host: "127.000.000.001", cn: "unrelated", dns: []string{"127.0.0.1"}},
+
+		{id: "underscore-exact", host: "foo_bar.example.com", cn: "unrelated", dns: []string{"foo_bar.example.com"}},
+		{id: "underscore-wild", host: "foo_bar.example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+		{id: "underscore-san-case", host: "FOO_BAR.example.com", cn: "unrelated", dns: []string{"foo_bar.example.com"}},
+
+		{id: "space-exact", host: "foo bar.example.com", cn: "unrelated", dns: []string{"foo bar.example.com"}},
+		{id: "space-wild", host: "foo bar.example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+		{id: "bang-exact", host: "foo!.example.com", cn: "unrelated", dns: []string{"foo!.example.com"}},
+		{id: "bang-wild", host: "foo!.example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+
+		{id: "nonascii-san", host: "exämple.com", cn: "unrelated", raw: nonASCII},
+		{id: "nonascii-host", host: "exämple.com", cn: "unrelated", dns: []string{"example.com"}},
+		{id: "nonascii-wild", host: "café.example.com", cn: "unrelated", dns: []string{"*.example.com"}},
+
+		{id: "empty-dns", host: "example.com", cn: "example.com", raw: emptyDNS},
+		{id: "empty-dns-then-match", host: "example.com", cn: "unrelated", raw: emptyThenMatch},
+
+		{id: "bad-ip-len", host: "127.0.0.1", cn: "127.0.0.1", raw: badIP},
+		{id: "bad-ip-after-dns", host: "example.com", cn: "example.com", raw: dnsThenBadIP},
+		{id: "bad-uri-dot", host: "example.com", cn: "example.com", raw: badURI},
+		{id: "bad-uri-scheme", host: "example.com", cn: "example.com", raw: badScheme},
+
+		{id: "multi-dns-last", host: "c.example.com", cn: "unrelated", dns: []string{"a.example.com", "b.example.com", "c.example.com"}},
+		{id: "multi-dns-none", host: "d.example.com", cn: "unrelated", dns: []string{"a.example.com", "b.example.com", "c.example.com"}},
+		{id: "multi-ip-last", host: "127.0.0.1", cn: "unrelated", ips: []string{"10.0.0.1", "10.0.0.2", "127.0.0.1"}},
+		{id: "multi-ip-and-dns", host: "127.0.0.1", cn: "127.0.0.1", dns: []string{"127.0.0.1"}, ips: []string{"10.0.0.1", "127.0.0.1"}},
+
+		{id: "tab-exact", host: "a\tb.example.com", cn: "unrelated", dns: []string{"a\tb.example.com"}},
+		dnsWithURI("uri-path-escape", "https://example.com/per%20cent"),
+		dnsWithURI("uri-path-refused", "https://example.com/%"),
+		dnsWithURI("uri-fragment-refused", "#%"),
+		dnsWithURI("uri-opaque", "opaque:hello%"),
+		dnsWithURI("uri-user-refused", "https://user%@example.com/"),
+		dnsWithURI("uri-port-refused", "https://example.com:abc/"),
+		dnsWithURI("uri-literal", "https://[::1]/"),
+		dnsWithURI("uri-relative", "a/b:c"),
+		dnsWithURI("uri-bad-relative", "1:a/b"),
+		dnsWithURI("uri-multiple-colons", "https://a:1:2/"),
+	}
+}
+
+func sanSeq(names ...[]byte) []byte {
+	var body []byte
+	for _, n := range names {
+		body = append(body, n...)
+	}
+	return tlv(0x30, body)
+}
+
+func tlv(tag byte, content []byte) []byte {
+	out := []byte{tag}
+	if len(content) < 128 {
+		out = append(out, byte(len(content)))
+	} else {
+		die("tlv too long")
+	}
+	return append(out, content...)
+}
