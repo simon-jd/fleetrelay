@@ -29,7 +29,22 @@ container starts it is read again (a changed file is refused) and the attempt's 
 limits, overrides (none: startup takes no override) and parameters (mode, service, reps, order) are compared with
 prereg.json, or with its cell C, through perfkit's prereg comparison. A mismatch names the field and starts
 nothing. run.json records prereg_sha256 and prereg_cell; startup.json is then written after every repetition, so
-a failed attempt keeps the repetitions it finished. A p4-5- label other than p4-5-cal- requires --prereg.
+a failed attempt keeps the repetitions it finished. A p4-5- label other than p4-5-cal- requires --prereg, and so
+does every p5-, p6- and p7- label that requires the quiet window's manifest (labkit.manifest_required: all but
+p<n>-<k>-cal- and p<n>-<k>-st-).
+
+P5-1 adds two service modes (each repetition alternates go/java like service mode, checks image ids, HostConfig and
+cgroups the same way, and uses container addresses only):
+- sigterm: the service is started and timed to /readyz as in service mode, then `docker stop -t <stop grace>` sends
+  SIGTERM; stop_to_die_ms runs from the wall clock just before the stop call to the timeNano of the container's die
+  event (docker events), with the exit code from that event and from docker inspect, docker stop's own return time,
+  and killed_after_grace when the exit code is 137 (SIGKILL after the grace period).
+- silent-pg: the dependencies come up, the PostgreSQL container is paused (docker pause: it keeps its connections
+  open and answers nothing), then the service is started; start_to_exit_ms runs from the wall clock just before
+  docker start to the die event, with StartedAt to FinishedAt from docker inspect and the exit code. A service still
+  running after --exit-timeout seconds is recorded with exited false and its /readyz status (a result, not a
+  failure). PostgreSQL is unpaused before the repetition's stack is removed, on every path.
+Their parameters add stop_grace_s or exit_timeout_s to the ones compared with prereg.json.
 """
 import argparse
 import json
@@ -758,6 +773,242 @@ def run_first_command_repetition(side, project, rep_label, root, env, attempt, o
     }, polled["log"]
 
 
+DIE_EVENT_FORMAT = "{{json .}}"
+STOP_GRACE_S = 10
+EXIT_TIMEOUT_S = 300
+STATUS_POLL_S = 0.05
+
+
+def die_event(cid, since_ns, run=None, wall_ns=None):
+    """The container's first die event at or after since_ns, from `docker events` over [since - 1 s, now + 1 s]:
+    {"time_ns", "exit_code"}. SetupError when docker events fails or holds no such event."""
+    run = run or (lambda argv: labkit.capture(argv, timeout=60))
+    wall_ns = wall_ns or time.time_ns
+    argv = ["docker", "events", "--since", str(since_ns // 1_000_000_000 - 1),
+            "--until", f"{wall_ns() / 1e9 + 1:.3f}", "--filter", f"container={cid}", "--filter", "event=die",
+            "--format", DIE_EVENT_FORMAT]
+    code, out, err = run(argv)
+    if code != 0:
+        raise SetupError(f"docker events exited {code}: {str(err).strip()}")
+    for line in str(out).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        stamp = event.get("timeNano")
+        if not isinstance(stamp, int) or stamp < since_ns:
+            continue
+        attrs = (event.get("Actor") or {}).get("Attributes") or {}
+        exit_code = attrs.get("exitCode")
+        return {"time_ns": stamp, "exit_code": int(exit_code) if str(exit_code).lstrip("-").isdigit() else None}
+    raise SetupError(f"no die event for container {cid}")
+
+
+def stop_timing(cid, *, grace_s, run=None, inspect=None, wall_ns=None, clock=None, events=None):
+    """SIGTERM-to-exit of a running container: docker stop -t grace_s, then the die event and docker inspect."""
+    run = run or (lambda argv: labkit.capture(argv, timeout=grace_s + 120))
+    inspect = inspect or perfkit.docker_inspect_container
+    wall_ns = wall_ns or time.time_ns
+    clock = clock or time.monotonic
+    before_ns = wall_ns()
+    before = clock()
+    code, _out, err = run(["docker", "stop", "-t", str(grace_s), cid])
+    returned = clock()
+    if code != 0:
+        raise SetupError(f"docker stop exited {code}: {str(err).strip()}")
+    event = (events or die_event)(cid, before_ns, wall_ns=wall_ns)
+    info = inspect(cid)
+    state = (info or {}).get("State") or {}
+    exit_code = event["exit_code"] if event["exit_code"] is not None else state.get("ExitCode")
+    return {
+        "stop_grace_s": grace_s,
+        "stop_to_die_ms": (event["time_ns"] - before_ns) / 1e6,
+        "stop_call_return_ms": (returned - before) * 1000.0,
+        "exit_code": exit_code,
+        "inspect_exit_code": state.get("ExitCode"),
+        "oom_killed": state.get("OOMKilled"),
+        "finished_at": state.get("FinishedAt"),
+        "killed_after_grace": exit_code == 137,
+    }
+
+
+def silent_start_timing(cid, postgres_cid, project, port, *, timeout_s, paused, run=None, inspect=None,
+                        wall_ns=None, clock=None, sleep=None, events=None, get=None):
+    """Pause PostgreSQL, start the service, and wait for it to exit (at most timeout_s).
+
+    `paused` is the caller's list of paused container ids: postgres_cid is added before docker pause and removed
+    after a successful docker unpause, so the caller's cleanup can unpause it on any failure path.
+
+    The lab's services run with `restart: unless-stopped` (tests/docker/compose.yml), so Docker restarts a service
+    that exits at once: the exit is seen as a Status of exited, dead or restarting, or as a RestartCount above zero
+    (the container is created for this repetition). The time and exit code are the first die event's; after a
+    restart docker inspect's StartedAt is the new start, so started_at_to_finished_at_ms is then None and
+    `restarted` is true.
+    """
+    run = run or (lambda argv: labkit.capture(argv, timeout=120))
+    inspect = inspect or perfkit.docker_inspect_container
+    wall_ns = wall_ns or time.time_ns
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    paused.append(postgres_cid)
+    code, _out, err = run(["docker", "pause", postgres_cid])
+    if code != 0:
+        raise SetupError(f"docker pause exited {code}: {str(err).strip()}")
+    try:
+        before_ns = wall_ns()
+        before = clock()
+        code, _out, err = run(["docker", "start", cid])
+        if code != 0:
+            raise SetupError(f"docker start exited {code}: {str(err).strip()}")
+        state = {}
+        info = None
+        exited = False
+        while True:
+            info = inspect(cid)
+            state = (info or {}).get("State") or {}
+            restarts = (info or {}).get("RestartCount") or 0
+            if state.get("Status") in ("exited", "dead", "restarting") or restarts > 0:
+                exited = True
+                break
+            if clock() - before >= timeout_s:
+                break
+            sleep(STATUS_POLL_S)
+        waited = clock() - before
+        restarted = bool(exited and ((info or {}).get("RestartCount") or state.get("Status") == "restarting"
+                                     or state.get("Status") == "running"))
+        result = {"exit_timeout_s": timeout_s, "exited": exited, "waited_ms": waited * 1000.0}
+        if result["exited"]:
+            event = (events or die_event)(cid, before_ns, wall_ns=wall_ns)
+            started = _started_at_of(info)
+            finished = None
+            try:
+                finished = parse_docker_time(state.get("FinishedAt"))
+            except (TypeError, ValueError):
+                pass
+            result.update({
+                "start_to_exit_ms": (event["time_ns"] - before_ns) / 1e6,
+                "started_at_to_finished_at_ms": (_span_ms(finished, started)
+                                                 if started is not None and finished is not None and not restarted
+                                                 else None),
+                "exit_code": event["exit_code"] if event["exit_code"] is not None else state.get("ExitCode"),
+                "inspect_exit_code": None if restarted else state.get("ExitCode"),
+                "restarted": restarted,
+                "restart_count": (info or {}).get("RestartCount") or 0,
+                "oom_killed": state.get("OOMKilled"),
+            })
+        else:
+            address = _address_of(info, project)
+            status = None
+            if address:
+                try:
+                    status = (get or http_status)(f"http://{http_host(address)}:{port}/readyz")
+                except (OSError, urllib.error.URLError, TimeoutError) as exc:
+                    status = type(exc).__name__
+            result.update({"start_to_exit_ms": None, "exit_code": None, "readyz_at_timeout": status})
+        return result, info
+    finally:
+        code, _out, err = run(["docker", "unpause", postgres_cid])
+        if code == 0:
+            paused.remove(postgres_cid)
+
+
+def unpause_all(paused, run=None):
+    """Unpause every container still in `paused`; return the problems."""
+    run = run or (lambda argv: labkit.capture(argv, timeout=120))
+    problems = []
+    for cid in list(paused):
+        code, _out, err = run(["docker", "unpause", cid])
+        if code == 0 or "is not paused" in str(err) or "no such container" in str(err).lower():
+            paused.remove(cid)
+        else:
+            problems.append(f"docker unpause {cid} exited {code}: {str(err).strip()}")
+    return problems
+
+
+def check_host_config(name, info, expected, record):
+    """HostConfig and image id of a container that has exited (no cgroup left to read)."""
+    host = (info or {}).get("HostConfig") or {}
+    record["HostConfig"] = {key: host.get(key) for key in ("CpusetCpus", "NanoCpus", "Memory", "PidsLimit")}
+    record["image_id"] = (info or {}).get("Image")
+    record["cgroup"] = None
+    if perfkit.cpu_set(host.get("CpusetCpus")) != perfkit.cpu_set(expected.get("cpuset")):
+        raise CheckFailed(f"{name} cpuset differs")
+    if int(host.get("NanoCpus") or 0) != int(expected.get("nano_cpus") or 0):
+        raise CheckFailed(f"{name} nano_cpus differs")
+    if int(host.get("Memory") or 0) != int(expected.get("memory") or 0):
+        raise CheckFailed(f"{name} memory differs")
+    if int(host.get("PidsLimit") or 0) != int(expected.get("pids_limit") or 0):
+        raise CheckFailed(f"{name} pids_limit differs")
+    if "image_id" in expected and (info or {}).get("Image") != expected["image_id"]:
+        raise CheckFailed(f"{name} image id differs")
+    return record
+
+
+def run_sigterm_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images, *,
+                           grace_s=STOP_GRACE_S, stop=None, **hooks):
+    """A service-mode repetition (start to /readyz, every check), then SIGTERM-to-exit of the same container."""
+    result, log = run_service_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images,
+                                         **hooks)
+    rep_env = perfkit.stack_environment(dict(env), side, "go", images) if images is not None else dict(env)
+    cid = container_id(project, root, rep_env, service, attempt)
+    timing = (stop or stop_timing)(cid, grace_s=grace_s)
+    result.update(mode="sigterm", sigterm=timing)
+    return result, log
+
+
+def run_silent_pg_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images, *,
+                             timeout_s=EXIT_TIMEOUT_S, paused, inspect_project=None, read_text=None,
+                             inspect_image=None, silent=None):
+    """Dependencies up and checked, PostgreSQL paused, the service started; time to its exit and the exit code."""
+    if inspect_project is None:
+        inspect_project = perfkit.inspect_project_containers
+    if read_text is None:
+        read_text = perfkit.read_host_text
+    rep_env = perfkit.stack_environment(dict(env), side, "go", images) if images is not None else dict(env)
+    perfkit.claim_empty_project(project, attempt)
+    readiness = bring_up_dependencies(service, project, root, rep_env, attempt, ordinal)
+    code = labkit.run_logged(service_create_argv(project, root, service), attempt.out / f"r{ordinal}-create.log",
+                             root, env=rep_env, timeout=900, attempt=attempt)
+    if code not in (0, None):
+        raise SetupError(f"compose exited {code}")
+    cid = container_id(project, root, rep_env, service, attempt)
+    image_ids = _image_ids(side, images, inspect_image=inspect_image)
+    limits_cfg = perfkit.merged_config(root, None, env=rep_env, include_stack=False)
+    expected = perfkit.expected_stack(limits_cfg, image_ids, cpuset_plan="lab")
+    found = inspect_project(project)
+    seen = {}
+    for name in dependencies_of(service):
+        container = found.get(name) if isinstance(found, dict) else None
+        if not isinstance(container, dict):
+            raise CheckFailed(f"{name} has no container")
+        seen[name] = {}
+        perfkit.verify_container(name, container, expected[name], read_text, record=seen[name])
+    postgres = found["postgres"].get("Id")
+    timing, info = (silent or silent_start_timing)(cid, postgres, project, SERVICE_PORTS[service],
+                                                   timeout_s=timeout_s, paused=paused)
+    seen[service] = {}
+    if timing["exited"]:
+        check_host_config(service, info, expected[service], seen[service])
+    else:
+        perfkit.verify_container(service, info, expected[service], read_text, record=seen[service])
+    return {
+        "mode": "silent-pg",
+        "repetition": ordinal,
+        "side": side,
+        "service": service,
+        "project": project,
+        "silent_pg": timing,
+        "image_id": (info or {}).get("Image") if isinstance(info, dict) else None,
+        "expected_image_id": image_ids.get(service),
+        "verified": sorted(seen),
+        "dependencies": readiness,
+        "verified_stack": seen,
+    }, []
+
+
 def repetition_plan(reps, order):
     first = ORDER_FIRST[order]
     return [(ordinal, pair, side) for ordinal, (pair, side) in enumerate(perfkit.pairs(reps, first))]
@@ -768,17 +1019,25 @@ PREREG_EXEMPT_PREFIX = "p4-5-cal-"
 
 
 def prereg_required(label):
-    """A p4-5- label other than p4-5-cal- is a counted P4-5 run and needs --prereg (P4-16 item 1)."""
+    """A p4-5- label other than p4-5-cal- is a counted P4-5 run and needs --prereg (P4-16 item 1); so is a p5-, p6-
+    or p7- label that labkit.manifest_required names (P5-1 scope 1)."""
     label = str(label)
-    return label.startswith(PREREG_REQUIRED_PREFIX) and not label.startswith(PREREG_EXEMPT_PREFIX)
+    if label.startswith(PREREG_REQUIRED_PREFIX) and not label.startswith(PREREG_EXEMPT_PREFIX):
+        return True
+    return labkit.manifest_required(label)
 
 
-def prereg_parameters(mode, service, reps, order):
-    """The parameters a startup attempt compares with prereg.json."""
-    return {"mode": mode, "service": service, "reps": reps, "order": order}
+def prereg_parameters(mode, service, reps, order, stop_grace_s=None, exit_timeout_s=None):
+    """The parameters a startup attempt compares with prereg.json. The P5-1 modes add their own timeout."""
+    found = {"mode": mode, "service": service, "reps": reps, "order": order}
+    if mode == "sigterm":
+        found["stop_grace_s"] = stop_grace_s
+    if mode == "silent-pg":
+        found["exit_timeout_s"] = exit_timeout_s
+    return found
 
 
-def prereg_view(current, root, env, images, mode, service, reps, order, cell):
+def prereg_view(current, root, env, images, mode, service, reps, order, cell, **timeouts):
     """The attempt's fields in check_prereg's shape. Limits and cpusets are the lab plan's (startup takes no
     override); image ids are every images.json record, as perfkit.run_measurement records them."""
     rows = perfkit.load_images(images)
@@ -792,7 +1051,7 @@ def prereg_view(current, root, env, images, mode, service, reps, order, cell):
         "limits": {name: {key: rows_expected[name][key] for key in ("cpuset", "nano_cpus", "memory", "pids_limit")}
                    for name in perfkit.STACK_SERVICES},
         "overrides": {},
-        "parameters": prereg_parameters(mode, service, reps, order),
+        "parameters": prereg_parameters(mode, service, reps, order, **timeouts),
         "variant": None,
     }
     if cell is not None:
@@ -810,7 +1069,8 @@ def _valid_label(label):
 def execute(mode, service, label, reps, order, root, images=None, manifest=None, lock=None, env=None,
              set_affinity=None, get_affinity=None, save_host_state=None,
              inspect_project=None, read_text=None, inspect_image=None,
-             popen=None, inspect=None, get=None, prereg=None, cell=None, check_view=None):
+             popen=None, inspect=None, get=None, prereg=None, cell=None, check_view=None,
+             stop_grace_s=None, exit_timeout_s=None, stop=None, silent=None):
     """One perf attempt. Each repetition uses compose project frj-<label>-r<k> and is removed on every path.
 
     images.json is required. The process is pinned to perfkit.RUNNER_CPUS before the lock, and the
@@ -823,7 +1083,8 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
     if prereg is None and cell is not None:
         raise SetupError("--cell needs --prereg")
     if prereg is None and prereg_required(label):
-        raise SetupError(f"label {label} is a counted P4-5 label and needs --prereg")
+        raise SetupError(f"label {label} is a counted label (p4-5-, or p5-/p6-/p7- outside -cal- and -st-) "
+                         "and needs --prereg")
     planned_digest = None
     if prereg is not None:
         _prereg_doc, planned_digest = perfkit.read_prereg(prereg)
@@ -831,8 +1092,20 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
             perfkit.cell_view(_prereg_doc, cell)
         except CheckFailed as exc:
             raise SetupError(str(exc)) from exc
-    if mode == "service" and service not in SERVICE_PORTS:
+    if mode in ("service", "sigterm", "silent-pg") and service not in SERVICE_PORTS:
         raise SetupError(f"service must be one of {', '.join(SERVICE_PORTS)}")
+    timeouts = {}
+    if mode == "sigterm":
+        timeouts["stop_grace_s"] = STOP_GRACE_S if stop_grace_s is None else stop_grace_s
+    elif stop_grace_s is not None:
+        raise SetupError("--stop-grace is a sigterm mode parameter")
+    if mode == "silent-pg":
+        timeouts["exit_timeout_s"] = EXIT_TIMEOUT_S if exit_timeout_s is None else exit_timeout_s
+    elif exit_timeout_s is not None:
+        raise SetupError("--exit-timeout is a silent-pg mode parameter")
+    for name, value in timeouts.items():
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 900:
+            raise SetupError(f"{name} must be an int from 1 to 900")
     if reps < 1:
         raise SetupError("reps must be a positive int")
     root = pathlib.Path(root)
@@ -851,9 +1124,10 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
         pin_kwargs["get_affinity"] = get_affinity
     perfkit.pin_runner(attempt, **pin_kwargs)
     started = []
+    paused = []
 
     def cleanup(current):
-        problems = []
+        problems = unpause_all(paused)
         for rep_label in list(started):
             try:
                 problems.extend(perfkit.down(rep_label, root, attempt=current, env=env) or [])
@@ -878,7 +1152,7 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
         current.save()
         if digest != planned_digest:
             raise CheckFailed("prereg changed after scheduling")
-        view = (check_view or prereg_view)(current, root, env, images, mode, service, reps, order, cell)
+        view = (check_view or prereg_view)(current, root, env, images, mode, service, reps, order, cell, **timeouts)
         perfkit._check_prereg_values(doc, view)
         current.record["parameters"] = view["parameters"]
         current.record["cpusets"] = view["cpusets"]
@@ -905,6 +1179,17 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
                     service, side, project, rep_label, root, env, current, ordinal, images,
                     inspect_project=inspect_project, read_text=read_text, inspect_image=inspect_image,
                     popen=popen, inspect=inspect, get=get)
+            elif mode == "sigterm":
+                result, log = run_sigterm_repetition(
+                    service, side, project, rep_label, root, env, current, ordinal, images,
+                    grace_s=timeouts["stop_grace_s"], stop=stop,
+                    inspect_project=inspect_project, read_text=read_text, inspect_image=inspect_image,
+                    popen=popen, inspect=inspect, get=get)
+            elif mode == "silent-pg":
+                result, log = run_silent_pg_repetition(
+                    service, side, project, rep_label, root, env, current, ordinal, images,
+                    timeout_s=timeouts["exit_timeout_s"], paused=paused, inspect_project=inspect_project,
+                    read_text=read_text, inspect_image=inspect_image, silent=silent)
             else:
                 result, log = run_first_command_repetition(
                     side, project, rep_label, root, env, current, ordinal, images)
@@ -914,7 +1199,7 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
                 polls.append({"repetition": ordinal, "side": side, **_public_poll(entry)})
             if prereg is not None:
                 write_results(current, results, polls)
-            problems = perfkit.down(rep_label, root, attempt=current, env=env) or []
+            problems = unpause_all(paused) + (perfkit.down(rep_label, root, attempt=current, env=env) or [])
             if problems:
                 raise SetupError("; ".join(problems))
             started.remove(rep_label)
@@ -944,7 +1229,7 @@ def _public_poll(entry):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("service", "first-command"))
+    parser.add_argument("mode", choices=("service", "first-command", "sigterm", "silent-pg"))
     parser.add_argument("--service", choices=tuple(SERVICE_PORTS))
     parser.add_argument("--label", required=True)
     parser.add_argument("--reps", type=int, default=1)
@@ -955,9 +1240,13 @@ def main(argv=None):
     parser.add_argument("--lock", default=None)
     parser.add_argument("--prereg", default=None, help="prereg.json to compare with before the first start")
     parser.add_argument("--cell", default=None, help="the prereg.json cell this attempt is compared with")
+    parser.add_argument("--stop-grace", type=int, default=None,
+                        help=f"sigterm mode: seconds docker stop waits before SIGKILL (default {STOP_GRACE_S})")
+    parser.add_argument("--exit-timeout", type=int, default=None,
+                        help=f"silent-pg mode: seconds to wait for the service to exit (default {EXIT_TIMEOUT_S})")
     args = parser.parse_args(argv)
-    if args.mode == "service" and not args.service:
-        print("startup: service mode requires --service", file=sys.stderr)
+    if args.mode in ("service", "sigterm", "silent-pg") and not args.service:
+        print(f"startup: {args.mode} mode requires --service", file=sys.stderr)
         return 2
     if args.mode == "first-command" and args.service:
         print("startup: first-command measures the whole stack", file=sys.stderr)
@@ -968,6 +1257,8 @@ def main(argv=None):
             images=args.images, manifest=args.manifest, lock=args.lock,
             **({"prereg": args.prereg, "cell": args.cell}
                if args.prereg is not None or args.cell is not None else {}),
+            **({"stop_grace_s": args.stop_grace} if args.stop_grace is not None else {}),
+            **({"exit_timeout_s": args.exit_timeout} if args.exit_timeout is not None else {}),
         )
     except (SetupError, CheckFailed) as exc:
         print(f"startup: {exc}", file=sys.stderr)

@@ -1,0 +1,1760 @@
+#!/usr/bin/env python3
+"""Run one GitHub Actions job from a workflow file on the local worktree.
+
+Usage:
+  java/ci/run-job WORKFLOW JOB [--matrix KEY=VALUE ...] --run-id ID --out DIR
+  java/ci/run-job --list-jcstress WORKFLOW
+
+The repository root is the parent of java/ (this file lives at java/ci/run-job),
+never the process cwd. Anything the runner cannot execute the way GitHub would
+is rejected with exit 2 before the first step. Exit 0 when every step that ran
+passed, exit 1 when a step failed.
+"""
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import os
+import pathlib
+import platform
+import pwd
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+import yaml
+
+# Official Node.js v22.23.5 linux-x64 tarball.
+# SHA-256 taken from that release's SHASUMS256.txt
+# (https://nodejs.org/dist/v22.23.5/SHASUMS256.txt):
+# c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1  node-v22.23.5-linux-x64.tar.gz
+NODE_VERSION = "22.23.5"
+NODE_DIST = "node-v22.23.5-linux-x64"
+NODE_URL = "https://nodejs.org/dist/v22.23.5/node-v22.23.5-linux-x64.tar.gz"
+NODE_SHA256 = "c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1"
+
+# Tests patch these attributes. They are not read from the environment.
+ALLOW_DOWNLOAD = True
+TOOLS_DIR = None
+JVM_LIB_DIRS = ["/usr/lib/jvm"]
+# None scans java/jcstress-tests/src/main/java under the repository.
+JCSTRESS_SRC = None
+
+STRIPPED_TOOLS = frozenset({
+    "java", "javac", "jar", "jshell", "go", "gofmt", "node", "npm", "npx",
+})
+# GitHub's `shell: bash` command. Kept as one list so a mutation can see it.
+BASH = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+
+RUN_ID_RE = re.compile(r"[0-9a-z-]{1,12}")
+ACTION_RE = re.compile(
+    r"^actions/(checkout|setup-java|setup-go|setup-node|upload-artifact)@v[0-9]+$"
+)
+EXPR_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+JOB_KEYS = frozenset({
+    "name", "runs-on", "timeout-minutes", "permissions", "env", "strategy", "steps",
+})
+STEP_KEYS = frozenset({
+    "name", "id", "uses", "with", "run", "env", "if", "working-directory",
+    "timeout-minutes", "shell",
+})
+IF_FUNCS = frozenset({"always()", "failure()", "success()"})
+
+_FINGERPRINTS = {}
+
+
+class UsageError(Exception):
+    """The workflow or the arguments cannot be executed. Exit 2, no step runs."""
+
+
+def repository_root():
+    """Repository that contains this runner.
+
+    java/ci/run-job is two directories below the repository
+    (parents[0] = java/ci, parents[1] = java, parents[2] = repository), the same
+    depth java/scripts uses. A copy of the file used by a mutation check is not
+    at that path; walk its parents so the root still comes from the file
+    location and not from the cwd.
+    """
+    here = pathlib.Path(__file__).resolve()
+    if here.parent.name == "ci" and here.parent.parent.name == "java":
+        return here.parents[2]
+    for parent in here.parents:
+        if (parent / "go.mod").is_file() and (parent / "java" / "scripts" / "labkit.py").is_file():
+            return parent
+    raise UsageError(f"cannot locate the repository from {here}")
+
+
+def load_labkit(repo):
+    """Load java/scripts/labkit.py and return the module.
+
+    labkit imports harness from the same directory. That directory has to be on
+    sys.path before the module is executed, or fingerprint() never gets defined.
+    """
+    scripts = pathlib.Path(repo) / "java" / "scripts"
+    scripts_text = str(scripts)
+    if scripts_text not in sys.path:
+        sys.path.insert(0, scripts_text)
+    name = "fleetrelay_labkit"
+    cached = sys.modules.get(name)
+    if cached is not None and hasattr(cached, "fingerprint"):
+        return cached
+    path = scripts / "labkit.py"
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module
+    try:
+        loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+def code_fingerprint(repo):
+    """labkit.fingerprint of the repository, memoized for this process."""
+    key = str(pathlib.Path(repo).resolve())
+    if key not in _FINGERPRINTS:
+        try:
+            _FINGERPRINTS[key] = load_labkit(repo).fingerprint(repo)
+        except Exception as exc:
+            raise UsageError(f"fingerprint failed: {exc}") from exc
+    return _FINGERPRINTS[key]
+
+
+def parse_cli(argv):
+    if not argv or argv[0] in {"-h", "--help"}:
+        raise UsageError(
+            "usage: run-job WORKFLOW JOB [--matrix KEY=VALUE ...] --run-id ID --out DIR"
+            " | run-job --list-jcstress WORKFLOW"
+        )
+    if argv[0] == "--list-jcstress" or "--list-jcstress" in argv:
+        if argv[0] != "--list-jcstress" or len(argv) != 2 or argv[1].startswith("-"):
+            raise UsageError("--list-jcstress takes exactly one WORKFLOW and no other arguments")
+        return {"mode": "list", "workflow": argv[1]}
+    if len(argv) < 2 or argv[0].startswith("-") or argv[1].startswith("-"):
+        raise UsageError(
+            "usage: run-job WORKFLOW JOB [--matrix KEY=VALUE ...] --run-id ID --out DIR"
+        )
+    workflow, job = argv[0], argv[1]
+    matrices = []
+    run_id = None
+    out = None
+    index = 2
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--matrix":
+            if index + 1 >= len(argv):
+                raise UsageError("--matrix requires KEY=VALUE")
+            matrices.append(argv[index + 1])
+            index += 2
+            continue
+        if arg.startswith("--matrix="):
+            matrices.append(arg.split("=", 1)[1])
+            index += 1
+            continue
+        if arg == "--run-id":
+            if index + 1 >= len(argv):
+                raise UsageError("--run-id requires a value")
+            run_id = argv[index + 1]
+            index += 2
+            continue
+        if arg.startswith("--run-id="):
+            run_id = arg.split("=", 1)[1]
+            index += 1
+            continue
+        if arg == "--out":
+            if index + 1 >= len(argv):
+                raise UsageError("--out requires a directory")
+            out = argv[index + 1]
+            index += 2
+            continue
+        if arg.startswith("--out="):
+            out = arg.split("=", 1)[1]
+            index += 1
+            continue
+        raise UsageError(f"unknown argument {arg}")
+    if run_id is None or out is None:
+        raise UsageError("--run-id and --out are required")
+    return {
+        "mode": "run",
+        "workflow": workflow,
+        "job": job,
+        "matrices": matrices,
+        "run_id": run_id,
+        "out": out,
+    }
+
+
+def resolve_workflow(repo, arg):
+    repo = pathlib.Path(repo).resolve()
+    raw = pathlib.Path(arg)
+    options = [raw] if raw.is_absolute() else [pathlib.Path.cwd() / raw, repo / raw]
+    saw_outside = False
+    for option in options:
+        try:
+            resolved = option.resolve()
+        except OSError:
+            continue
+        try:
+            relative = resolved.relative_to(repo)
+        except ValueError:
+            saw_outside = True
+            continue
+        if resolved.is_file():
+            return resolved, relative.as_posix()
+    if saw_outside:
+        raise UsageError(f"workflow is outside the repository: {arg}")
+    raise UsageError(f"workflow not found: {arg}")
+
+
+def load_workflow(path):
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise UsageError(f"invalid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise UsageError("workflow must be a mapping")
+    if "defaults" in data:
+        raise UsageError("workflow-level defaults is not supported")
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        raise UsageError("workflow has no jobs")
+    return data
+
+
+def check_run_id(run_id):
+    if not isinstance(run_id, str) or RUN_ID_RE.fullmatch(run_id) is None:
+        raise UsageError(
+            f"--run-id must match {RUN_ID_RE.pattern}, got {run_id!r}"
+        )
+
+
+def parse_matrix_args(items):
+    selected = {}
+    for item in items:
+        if "=" not in item:
+            raise UsageError(f"--matrix value must be KEY=VALUE, got {item!r}")
+        key, value = item.split("=", 1)
+        if not key:
+            raise UsageError(f"--matrix value must be KEY=VALUE, got {item!r}")
+        if key in selected:
+            raise UsageError(f"--matrix key {key} given more than once")
+        selected[key] = value
+    return selected
+
+
+def scalar_token(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+        return str(value)
+    raise UsageError(f"matrix value {value!r} is not a scalar")
+
+
+def matrix_spec(strategy):
+    """Return {key: [scalar tokens]} or None when the job has no matrix."""
+    if strategy is None:
+        return None
+    if not isinstance(strategy, dict):
+        raise UsageError("strategy must be a mapping")
+    extra = set(strategy) - {"fail-fast", "matrix"}
+    if extra:
+        names = ", ".join(sorted(extra))
+        raise UsageError(f"unmodelled strategy key: {names}")
+    if "fail-fast" in strategy and not isinstance(strategy["fail-fast"], bool):
+        raise UsageError("strategy.fail-fast must be a boolean")
+    if "matrix" not in strategy:
+        return None
+    matrix = strategy["matrix"]
+    if not isinstance(matrix, dict):
+        raise UsageError("strategy.matrix must be a mapping")
+    spec = {}
+    for key, value in matrix.items():
+        if not isinstance(key, str):
+            raise UsageError("matrix keys must be strings")
+        if key in {"include", "exclude"}:
+            raise UsageError(f"matrix {key} is not supported")
+        if not isinstance(value, list):
+            raise UsageError(f"matrix.{key} must be a list of scalars")
+        tokens = []
+        for item in value:
+            if isinstance(item, (dict, list)) or item is None:
+                raise UsageError(f"matrix.{key} must be a list of scalars")
+            tokens.append(scalar_token(item))
+        spec[key] = tokens
+    return spec
+
+
+def select_matrix(spec, selected):
+    if spec is None:
+        if selected:
+            raise UsageError("job has no matrix and does not accept --matrix")
+        return {}
+    missing = [key for key in spec if key not in selected]
+    unknown = [key for key in selected if key not in spec]
+    if unknown:
+        raise UsageError("unknown matrix key: " + ", ".join(sorted(unknown)))
+    if missing:
+        raise UsageError("missing matrix key: " + ", ".join(sorted(missing)))
+    chosen = {}
+    for key, value in selected.items():
+        if value not in spec[key]:
+            raise UsageError(
+                f"matrix {key}={value!r} is not in {spec[key]}"
+            )
+        chosen[key] = value
+    return chosen
+
+
+def matrix_text(chosen, has_matrix):
+    if not has_matrix:
+        return "-"
+    return ",".join(f"{key}={chosen[key]}" for key in sorted(chosen))
+
+
+def check_expressions(text, matrix_keys, where):
+    if not isinstance(text, str) or "${{" not in text:
+        return
+    for match in EXPR_RE.finditer(text):
+        inner = match.group(1).strip()
+        if inner in {"github.run_id", "github.run_attempt"}:
+            continue
+        key_match = re.fullmatch(r"matrix\.([A-Za-z_][A-Za-z0-9_-]*)", inner)
+        if key_match and key_match.group(1) in matrix_keys:
+            continue
+        raise UsageError(f"unmodelled expression ${{{{{inner}}}}} in {where}")
+    if "${{" in EXPR_RE.sub("", text):
+        raise UsageError(f"unclosed expression in {where}")
+
+
+def substitute(text, matrix_values, run_id):
+    if not isinstance(text, str) or "${{" not in text:
+        return text
+
+    def replace(match):
+        inner = match.group(1).strip()
+        if inner == "github.run_id":
+            return run_id
+        if inner == "github.run_attempt":
+            return "1"
+        key_match = re.fullmatch(r"matrix\.([A-Za-z_][A-Za-z0-9_-]*)", inner)
+        if not key_match or key_match.group(1) not in matrix_values:
+            raise UsageError(f"unmodelled expression ${{{{{inner}}}}}")
+        return matrix_values[key_match.group(1)]
+
+    return EXPR_RE.sub(replace, text)
+
+
+def normalize_if(value, index):
+    if value is None:
+        return "success"
+    if not isinstance(value, str):
+        raise UsageError(f"step {index}: unmodelled if: {value!r}")
+    text = value.strip()
+    wrapped = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", text, re.DOTALL)
+    if wrapped:
+        text = wrapped.group(1).strip()
+    if text not in IF_FUNCS:
+        raise UsageError(f"step {index}: unmodelled if: {value!r}")
+    return text[:-2]
+
+
+def parse_timeout(value, where):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise UsageError(f"{where} timeout-minutes must be a number")
+    if isinstance(value, str):
+        try:
+            number = float(value) if "." in value else int(value)
+        except ValueError as exc:
+            raise UsageError(f"{where} timeout-minutes must be a number") from exc
+        value = number
+    if not isinstance(value, (int, float)) or value <= 0:
+        raise UsageError(f"{where} timeout-minutes must be a positive number")
+    return float(value) * 60.0
+
+
+def format_minutes(value):
+    """Text of a timeout-minutes value, for the job-cancellation line."""
+    if isinstance(value, str):
+        text = value.strip()
+        number = float(text) if "." in text else int(text)
+    else:
+        number = value
+    if isinstance(number, float):
+        return format(number, ".12g")
+    return str(number)
+
+
+# step_environment sets these itself. GitHub lets a workflow override PATH and
+# CI, and the setup actions export JAVA_HOME/GOROOT/GOPATH through GITHUB_ENV,
+# so an env: key here would behave differently on GitHub. GITHUB_* and RUNNER_*
+# cannot be overridden on GitHub; a workflow that tries is refused as well.
+RESERVED_ENV_KEYS = frozenset({"PATH", "CI", "JAVA_HOME", "GOROOT", "GOPATH"})
+RESERVED_ENV_PREFIXES = ("GITHUB_", "RUNNER_")
+
+
+def env_layer(raw, matrix_keys, where):
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise UsageError(f"{where} env must be a mapping")
+    layer = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            raise UsageError(f"{where} env keys must be strings")
+        if key in RESERVED_ENV_KEYS or key.startswith(RESERVED_ENV_PREFIXES):
+            raise UsageError(f"unmodelled env key {key} in {where} env")
+        if isinstance(value, str):
+            check_expressions(value, matrix_keys, f"{where} env {key}")
+            layer[key] = value
+        elif isinstance(value, bool):
+            layer[key] = "true" if value else "false"
+        elif isinstance(value, int):
+            layer[key] = str(value)
+        elif isinstance(value, float):
+            layer[key] = str(value)
+        elif value is None:
+            layer[key] = ""
+        else:
+            raise UsageError(f"unmodelled env value for {key}")
+    return layer
+
+
+def substitute_layer(layer, matrix_values, run_id):
+    return {
+        key: substitute(value, matrix_values, run_id) if isinstance(value, str) else value
+        for key, value in layer.items()
+    }
+
+
+def require_shell(step, index):
+    if "run" in step:
+        if step.get("shell") != "bash":
+            raise UsageError(f"step {index}: run step requires shell: bash")
+    elif "shell" in step:
+        raise UsageError(f"step {index}: shell is not valid on a uses step")
+
+
+def mapping_or_empty(step, key, index):
+    if key not in step or step[key] is None:
+        return {}
+    value = step[key]
+    if not isinstance(value, dict):
+        raise UsageError(f"step {index}: {key} must be a mapping")
+    return value
+
+
+def reject_unmodelled_with_keys(action, with_map, allowed):
+    for key in with_map:
+        if key not in allowed:
+            raise UsageError(f"unmodelled with: key {key!r} for {action}")
+
+
+def as_text(value, field):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        raise UsageError(f"unmodelled with: value for {field}")
+    if isinstance(value, int):
+        return str(value)
+    raise UsageError(f"unmodelled with: value for {field}")
+
+
+def check_action(uses, with_map, index):
+    if not isinstance(uses, str) or ACTION_RE.fullmatch(uses) is None:
+        raise UsageError(f"step {index}: unknown action {uses!r}")
+    action = uses.split("@", 1)[0]
+    if action == "actions/checkout":
+        reject_unmodelled_with_keys(uses, with_map, set())
+        return {"action": action, "uses": uses}
+    if action == "actions/setup-java":
+        reject_unmodelled_with_keys(uses, with_map, {"distribution", "java-version", "cache"})
+        if "distribution" not in with_map or "java-version" not in with_map:
+            raise UsageError("setup-java requires distribution and java-version")
+        distribution = as_text(with_map["distribution"], "distribution")
+        java_version = as_text(with_map["java-version"], "java-version")
+        if distribution != "temurin":
+            raise UsageError(f"unmodelled with: value distribution={distribution!r}")
+        if java_version != "25":
+            raise UsageError(f"unmodelled with: value java-version={java_version!r}")
+        if "cache" in with_map:
+            cache = as_text(with_map["cache"], "cache")
+            if cache != "maven":
+                raise UsageError(f"unmodelled with: value cache={cache!r}")
+        return {"action": action, "uses": uses, "java-version": 25}
+    if action == "actions/setup-go":
+        reject_unmodelled_with_keys(uses, with_map, {"go-version-file", "cache"})
+        if "go-version-file" not in with_map:
+            raise UsageError("setup-go requires go-version-file")
+        version_file = as_text(with_map["go-version-file"], "go-version-file")
+        if version_file != "go.mod":
+            raise UsageError(f"unmodelled with: value go-version-file={version_file!r}")
+        if "cache" in with_map and not isinstance(with_map["cache"], bool):
+            raise UsageError(f"unmodelled with: value cache={with_map['cache']!r}")
+        return {"action": action, "uses": uses}
+    if action == "actions/setup-node":
+        reject_unmodelled_with_keys(uses, with_map, {"node-version", "cache"})
+        if "node-version" not in with_map:
+            raise UsageError("setup-node requires node-version")
+        node_version = with_map["node-version"]
+        if isinstance(node_version, bool) or (
+            not (isinstance(node_version, int) and node_version == 22)
+            and node_version != "22"
+        ):
+            raise UsageError(f"unmodelled with: value node-version={node_version!r}")
+        if "cache" in with_map and with_map["cache"] != "":
+            raise UsageError(f"unmodelled with: value cache={with_map['cache']!r}")
+        return {"action": action, "uses": uses, "node-version": 22}
+    reject_unmodelled_with_keys(
+        uses, with_map, {"name", "path", "if-no-files-found", "retention-days"}
+    )
+    if "name" not in with_map or "path" not in with_map:
+        raise UsageError("upload-artifact requires name and path")
+    name = as_text(with_map["name"], "name")
+    path = as_text(with_map["path"], "path")
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise UsageError(f"unmodelled with: value name={name!r}")
+    for raw_line in path.splitlines():
+        line = raw_line.strip()
+        if line.startswith("!"):
+            raise UsageError(f"unmodelled with: value path exclusion {line!r}")
+    missing = "warn"
+    if "if-no-files-found" in with_map:
+        missing = as_text(with_map["if-no-files-found"], "if-no-files-found")
+        if missing not in {"warn", "error", "ignore"}:
+            raise UsageError(f"unmodelled with: value if-no-files-found={missing!r}")
+    if "retention-days" in with_map:
+        days = with_map["retention-days"]
+        if isinstance(days, bool) or not isinstance(days, int):
+            raise UsageError(f"unmodelled with: value retention-days={days!r}")
+    return {
+        "action": action,
+        "uses": uses,
+        "name": name,
+        "path": path,
+        "if-no-files-found": missing,
+    }
+
+
+def resolve_workdir(repo, raw):
+    if raw is None:
+        return pathlib.Path(repo).resolve()
+    if not isinstance(raw, str) or not raw.strip():
+        raise UsageError("working-directory must be a path inside the repository")
+    path = pathlib.Path(raw)
+    repo_resolved = pathlib.Path(repo).resolve()
+    resolved = path.resolve() if path.is_absolute() else (repo_resolved / path).resolve()
+    try:
+        resolved.relative_to(repo_resolved)
+    except ValueError as exc:
+        raise UsageError(f"working-directory escapes the repository: {raw}") from exc
+    return resolved
+
+
+def step_label(step, uses):
+    name = step.get("name")
+    if isinstance(name, str) and name:
+        if uses:
+            return f"{name} ({uses})"
+        return name
+    if uses:
+        return uses
+    return "run"
+
+
+def validate_job(data, job_name):
+    jobs = data["jobs"]
+    if job_name not in jobs:
+        raise UsageError(f"job not found: {job_name}")
+    job = jobs[job_name]
+    if not isinstance(job, dict):
+        raise UsageError(f"job {job_name} must be a mapping")
+    extra = set(job) - JOB_KEYS
+    if extra:
+        raise UsageError("unmodelled job key: " + ", ".join(sorted(extra)))
+    if job.get("runs-on") != "ubuntu-latest":
+        raise UsageError("runs-on must be ubuntu-latest")
+    raw_timeout = job.get("timeout-minutes")
+    timeout = parse_timeout(raw_timeout, f"job {job_name}")
+    timeout_label = None if timeout is None else format_minutes(raw_timeout)
+    spec = matrix_spec(job.get("strategy"))
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        raise UsageError("job steps must be a list")
+    return job, spec, steps, timeout, timeout_label
+
+
+def plan_steps(repo, steps, matrix_keys, matrix_values, run_id, workflow_env, job_env):
+    planned = []
+    for number, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            raise UsageError(f"step {number} must be a mapping")
+        extra = set(step) - STEP_KEYS
+        if extra:
+            raise UsageError(
+                f"step {number}: unmodelled step key: " + ", ".join(sorted(extra))
+            )
+        has_uses = "uses" in step
+        has_run = "run" in step
+        if has_uses == has_run:
+            raise UsageError(f"step {number} must have exactly one of uses or run")
+        require_shell(step, number)
+        condition = normalize_if(step.get("if"), number)
+        timeout = parse_timeout(step.get("timeout-minutes"), f"step {number}")
+        step_env_raw = env_layer(step.get("env"), matrix_keys, f"step {number}")
+        with_map = mapping_or_empty(step, "with", number)
+        for key, value in with_map.items():
+            if isinstance(value, str):
+                check_expressions(value, matrix_keys, f"step {number} with {key}")
+        workdir_raw = step.get("working-directory")
+        if isinstance(workdir_raw, str):
+            check_expressions(workdir_raw, matrix_keys, f"step {number} working-directory")
+        elif workdir_raw is not None:
+            raise UsageError(f"step {number}: working-directory must be a string")
+        run_text = step.get("run")
+        if has_run:
+            if not isinstance(run_text, str):
+                raise UsageError(f"step {number}: run must be a string")
+            check_expressions(run_text, matrix_keys, f"step {number} run")
+        uses = step.get("uses") if has_uses else None
+        substituted_with = {}
+        for key, value in with_map.items():
+            if isinstance(value, str):
+                substituted_with[key] = substitute(value, matrix_values, run_id)
+            else:
+                substituted_with[key] = value
+        action = None
+        if has_uses:
+            action = check_action(uses, substituted_with, number)
+        workdir = resolve_workdir(
+            repo,
+            substitute(workdir_raw, matrix_values, run_id) if isinstance(workdir_raw, str) else None,
+        )
+        merged_env = {}
+        merged_env.update(substitute_layer(workflow_env, matrix_values, run_id))
+        merged_env.update(substitute_layer(job_env, matrix_values, run_id))
+        merged_env.update(substitute_layer(step_env_raw, matrix_values, run_id))
+        planned.append({
+            "index": number,
+            "label": step_label(step, uses if isinstance(uses, str) else None),
+            "condition": condition,
+            "timeout": timeout,
+            "env": merged_env,
+            "workdir": workdir,
+            "run": substitute(run_text, matrix_values, run_id) if has_run else None,
+            "action": action,
+        })
+    return planned
+
+
+def java_major(version):
+    version = version.strip().strip('"')
+    if version.startswith("1."):
+        return int(version.split(".")[1])
+    match = re.match(r"(\d+)", version)
+    if not match:
+        raise UsageError(f"cannot parse a Java version from {version!r}")
+    return int(match.group(1))
+
+
+def release_version(home):
+    release = pathlib.Path(home) / "release"
+    if not release.is_file():
+        return None
+    text = release.read_text(encoding="utf-8", errors="replace")
+    match = re.search(r'(?m)^JAVA_VERSION="([^"]+)"', text)
+    if match:
+        return match.group(1)
+    match = re.search(r"(?m)^JAVA_VERSION=(\S+)", text)
+    if match:
+        return match.group(1).strip('"')
+    return None
+
+
+def show_settings(binary, env):
+    try:
+        proc = subprocess.run(
+            [str(binary), "-XshowSettings:properties", "-version"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UsageError(f"cannot run {binary}: {exc}") from exc
+    values = {}
+    for line in (proc.stdout + "\n" + proc.stderr).splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def jdk_version(home, env):
+    version = release_version(home)
+    if version:
+        return java_major(version), version
+    binary = pathlib.Path(home) / "bin" / "java"
+    if not os.access(binary, os.X_OK):
+        return None, None
+    values = show_settings(binary, env)
+    version = values.get("java.specification.version") or values.get("java.version")
+    if not version:
+        return None, None
+    return java_major(version), version
+
+
+def which_all(name, path_env):
+    found = []
+    seen = set()
+    for directory in path_env.split(os.pathsep):
+        if not directory:
+            continue
+        candidate = pathlib.Path(directory) / name
+        try:
+            if not (candidate.is_file() and os.access(candidate, os.X_OK)):
+                continue
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        found.append(candidate)
+    return found
+
+
+def iter_jvm_homes():
+    seen = set()
+    for root in JVM_LIB_DIRS:
+        directory = pathlib.Path(root)
+        if not directory.exists():
+            continue
+        children = [directory]
+        try:
+            children.extend(sorted(path for path in directory.iterdir() if path.is_dir()))
+        except OSError:
+            continue
+        for child in children:
+            try:
+                resolved = child.resolve()
+            except OSError:
+                continue
+            if resolved in seen:
+                continue
+            if (child / "release").is_file() or (child / "bin" / "java").is_file():
+                seen.add(resolved)
+                yield child
+
+
+def consider_jdk(home, major, base_env, seen):
+    try:
+        resolved = pathlib.Path(home).resolve()
+    except OSError:
+        return None
+    if resolved in seen:
+        return None
+    seen.add(resolved)
+    try:
+        found, version = jdk_version(resolved, base_env)
+    except UsageError:
+        return None
+    if found != major:
+        return None
+    java_bin = resolved / "bin" / "java"
+    if not os.access(java_bin, os.X_OK):
+        return None
+    return resolved, version
+
+
+def find_jdk(major, base_env, base_path):
+    """First JDK whose major version matches: JAVA_HOME, then java on PATH, then JVM_LIB_DIRS."""
+    seen = set()
+    java_home = base_env.get("JAVA_HOME")
+    if java_home:
+        match = consider_jdk(java_home, major, base_env, seen)
+        if match:
+            return match
+    for binary in which_all("java", base_path):
+        try:
+            values = show_settings(binary, base_env)
+        except UsageError:
+            continue
+        reported = values.get("java.home")
+        home = pathlib.Path(reported) if reported else binary.resolve().parent.parent
+        match = consider_jdk(home, major, base_env, seen)
+        if match:
+            return match
+    for home in iter_jvm_homes():
+        match = consider_jdk(home, major, base_env, seen)
+        if match:
+            return match
+    raise UsageError(f"no JDK {major} found (setup-java)")
+
+
+def normalize_go_version(version):
+    version = version.strip()
+    if version.startswith("go"):
+        version = version[2:]
+    return version
+
+
+def go_mod_version(repo):
+    """Version a setup-go stand-in must match.
+
+    The go line is the language version. A toolchain line, when present, is the
+    Go release `go version` must report (toolchain wins when both are set).
+    """
+    path = pathlib.Path(repo) / "go.mod"
+    if not path.is_file():
+        raise UsageError("go.mod not found")
+    go_line = None
+    toolchain = None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if line.startswith("go ") and go_line is None:
+            parts = line.split()
+            if len(parts) >= 2:
+                go_line = parts[1]
+        elif line.startswith("toolchain ") and toolchain is None:
+            parts = line.split()
+            if len(parts) >= 2:
+                toolchain = parts[1]
+    if toolchain:
+        return normalize_go_version(toolchain)
+    if go_line:
+        return normalize_go_version(go_line)
+    raise UsageError("go.mod has no go or toolchain version")
+
+
+def go_binary_version(binary, env):
+    try:
+        proc = subprocess.run(
+            [str(binary), "version"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UsageError(f"cannot run {binary}: {exc}") from exc
+    match = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?)\b", proc.stdout + proc.stderr)
+    if proc.returncode != 0 or not match:
+        return None
+    return match.group(1)
+
+
+def find_go(repo, base_env, base_path):
+    required = go_mod_version(repo)
+    for binary in which_all("go", base_path):
+        reported = go_binary_version(binary, base_env)
+        if reported == required:
+            return binary.resolve().parent, reported
+    raise UsageError(f"no go {required} on PATH (setup-go)")
+
+
+def node_major(binary, env):
+    try:
+        proc = subprocess.run(
+            [str(binary), "-v"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    text = (proc.stdout or proc.stderr or "").strip()
+    match = re.match(r"v?(\d+)\.(\d+)\.(\d+)", text)
+    if not match:
+        return None, text
+    return int(match.group(1)), text if text.startswith("v") else "v" + text
+
+
+def tools_directory(repo):
+    if TOOLS_DIR:
+        return pathlib.Path(TOOLS_DIR)
+    return pathlib.Path(repo) / "build" / "ci" / "tools"
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fetch_to(url, dest):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "file":
+        source = pathlib.Path(urllib.request.url2pathname(parsed.path))
+        if not source.is_file():
+            raise UsageError(f"node archive not found: {url}")
+        shutil.copyfile(source, dest)
+        return
+    if parsed.scheme not in {"https", "http"}:
+        raise UsageError(f"unsupported node URL {url}")
+    if not ALLOW_DOWNLOAD:
+        raise UsageError("node download is disabled")
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response, open(dest, "wb") as handle:
+            shutil.copyfileobj(response, handle)
+    except UsageError:
+        raise
+    except Exception as exc:
+        raise UsageError(f"node download failed: {exc}") from exc
+
+
+def safe_members(archive, dest):
+    dest = dest.resolve()
+    accepted = []
+    for member in archive.getmembers():
+        name = member.name
+        parts = pathlib.PurePosixPath(name).parts
+        if (
+            not name
+            or pathlib.PurePosixPath(name).is_absolute()
+            or name.startswith("/")
+            or ".." in parts
+            or "\\" in name
+        ):
+            raise UsageError(f"node archive member is not safe: {name}")
+        target = (dest / name).resolve()
+        if target != dest and dest not in target.parents:
+            raise UsageError(f"node archive member escapes the cache: {name}")
+        if member.issym() or member.islnk():
+            # A symlink target is relative to the member's directory.
+            # A hard-link target is relative to the archive root.
+            # Absolute targets, and targets that lexically leave the cache, are rejected.
+            linkname = member.linkname
+            link = pathlib.PurePosixPath(linkname)
+            if link.is_absolute():
+                raise UsageError(f"node archive link is not safe: {name}")
+            if member.issym():
+                parent = pathlib.PurePosixPath(name).parent
+                lexical = os.path.normpath(dest / parent / linkname)
+            else:
+                lexical = os.path.normpath(dest / linkname)
+            resolved = pathlib.Path(lexical)
+            if resolved != dest and dest not in resolved.parents:
+                raise UsageError(f"node archive link is not safe: {name}")
+        accepted.append(member)
+    return accepted
+
+
+def unpack_node(archive_path, tools):
+    tools.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(archive_path, "r:*") as archive:
+            members = safe_members(archive, tools)
+            if hasattr(tarfile, "data_filter"):
+                archive.extractall(tools, members=members, filter="data")
+            else:
+                archive.extractall(tools, members=members)
+    except UsageError:
+        raise
+    except (tarfile.TarError, OSError) as exc:
+        raise UsageError(f"cannot unpack node archive: {exc}") from exc
+    node = tools / NODE_DIST / "bin" / "node"
+    if not os.access(node, os.X_OK):
+        raise UsageError("node archive did not contain bin/node")
+    marker = tools / (NODE_DIST + ".verified")
+    marker.write_text(NODE_SHA256 + "\n", encoding="utf-8")
+    return node
+
+
+def cached_node(tools):
+    node = tools / NODE_DIST / "bin" / "node"
+    marker = tools / (NODE_DIST + ".verified")
+    archive = tools / (NODE_DIST + ".tar.gz")
+    if not (os.access(node, os.X_OK) and marker.is_file() and archive.is_file()):
+        return None
+    if marker.read_text(encoding="utf-8").strip() != NODE_SHA256:
+        return None
+    if sha256_file(archive) != NODE_SHA256:
+        return None
+    return node
+
+
+def supply_node(tools):
+    if not ALLOW_DOWNLOAD and urllib.parse.urlparse(NODE_URL).scheme != "file":
+        raise UsageError("node 22 is not on PATH and download is disabled")
+    tools.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(
+        prefix=NODE_DIST + ".", suffix=".tar.gz.partial", dir=tools
+    )
+    os.close(fd)
+    temp_path = pathlib.Path(temp_name)
+    try:
+        fetch_to(NODE_URL, temp_path)
+        digest = sha256_file(temp_path)
+        if digest != NODE_SHA256:
+            raise UsageError(
+                f"node archive SHA-256 {digest} does not match {NODE_SHA256}"
+            )
+        archive = tools / (NODE_DIST + ".tar.gz")
+        os.replace(temp_path, archive)
+        temp_path = None
+        return unpack_node(archive, tools)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
+
+
+def find_node(major, repo, base_env, base_path):
+    for binary in which_all("node", base_path):
+        found, version = node_major(binary, base_env)
+        if found == major:
+            return binary.resolve().parent, version
+    if major != 22:
+        raise UsageError(f"node {major} is not on PATH and is not supplied")
+    tools = tools_directory(repo)
+    cached = cached_node(tools)
+    if cached is None:
+        if not ALLOW_DOWNLOAD:
+            raise UsageError("node 22 is not on PATH and download is disabled")
+        cached = supply_node(tools)
+    found, version = node_major(cached, base_env)
+    if found != major:
+        raise UsageError(f"supplied node is {version}, not major {major}")
+    return cached.resolve().parent, version
+
+
+def resolve_tools(repo, planned, base_env, base_path):
+    java = None
+    go = None
+    node = None
+    for step in planned:
+        action = step["action"]
+        if not action:
+            continue
+        kind = action["action"]
+        if kind == "actions/setup-java":
+            if java is None:
+                home, version = find_jdk(action["java-version"], base_env, base_path)
+                java = {"bin": home / "bin", "version": version, "java_home": home}
+            step["tool"] = java
+        elif kind == "actions/setup-go":
+            if go is None:
+                bin_dir, version = find_go(repo, base_env, base_path)
+                go = {"bin": bin_dir, "version": "go" + version, "java_home": None}
+            step["tool"] = go
+        elif kind == "actions/setup-node":
+            if node is None:
+                bin_dir, version = find_node(action["node-version"], repo, base_env, base_path)
+                node = {"bin": bin_dir, "version": version, "java_home": None}
+            step["tool"] = node
+        else:
+            step["tool"] = None
+
+
+def absolute_text(path):
+    """Absolute path text. A relative path is resolved against the invoking cwd."""
+    candidate = pathlib.Path(path)
+    if not candidate.is_absolute():
+        candidate = candidate.resolve()
+    return str(candidate)
+
+
+def step_path(prefixes, private_dir):
+    """PATH for a step: setup prefixes, then the private directory. Not the base PATH.
+
+    Every entry is absolute. A relative entry is resolved only from the process
+    cwd, so a child that changes directory would not find the tool.
+    """
+    entries = [absolute_text(prefix) for prefix in reversed(prefixes)]
+    entries.append(absolute_text(private_dir))
+    return os.pathsep.join(entries)
+
+
+def build_private_path(base_path, dest):
+    dest.mkdir(parents=True, exist_ok=True)
+    seen = set()
+    for directory in base_path.split(os.pathsep):
+        if not directory:
+            continue
+        folder = pathlib.Path(directory)
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if name in seen or name in STRIPPED_TOOLS:
+                continue
+            try:
+                if not (entry.is_file() and os.access(entry, os.X_OK)):
+                    continue
+                target = entry.resolve()
+            except OSError:
+                continue
+            link = dest / name
+            if not link.exists():
+                link.symlink_to(target)
+            seen.add(name)
+    return dest
+
+
+def base_environment(environ):
+    """Inherited environment with toolchain and fleet variables removed."""
+    cleaned = {}
+    for key, value in environ.items():
+        if key in {"JAVA_HOME", "GOROOT", "GOPATH", "PATH"}:
+            continue
+        if key.startswith("FLEETRELAY_") or key.startswith("FRJ_"):
+            continue
+        cleaned[key] = value
+    return cleaned
+
+
+def step_environment(base, layer, prefixes, private_dir, repo, run_id, runner_temp, java_home):
+    env = dict(base)
+    env.update(layer)
+    # Isolation and the runner's own variables win over workflow, job and step env.
+    env["PATH"] = step_path(prefixes, private_dir)
+    env["CI"] = "true"
+    env["GITHUB_ACTIONS"] = "true"
+    env["GITHUB_WORKSPACE"] = str(repo)
+    env["GITHUB_RUN_ID"] = run_id
+    env["GITHUB_RUN_ATTEMPT"] = "1"
+    env["RUNNER_OS"] = "Linux"
+    env["RUNNER_TEMP"] = str(runner_temp)
+    env.pop("GOROOT", None)
+    env.pop("GOPATH", None)
+    if java_home:
+        env["JAVA_HOME"] = str(java_home)
+    else:
+        env.pop("JAVA_HOME", None)
+    return env
+
+
+def display_path(path, repo):
+    path = pathlib.Path(path).resolve()
+    repo = pathlib.Path(repo).resolve()
+    try:
+        return path.relative_to(repo).as_posix()
+    except ValueError:
+        pass
+    home = pathlib.Path.home().resolve()
+    try:
+        relative = path.relative_to(home)
+        return "~" if str(relative) == "." else "~/" + relative.as_posix()
+    except ValueError:
+        pass
+    # No local absolute path in a log: a JDK under a JVM directory is shown
+    # relative to it, anything else by its last two components.
+    for jvm in JVM_LIB_DIRS:
+        try:
+            relative = path.relative_to(pathlib.Path(jvm).resolve())
+        except (ValueError, OSError):
+            continue
+        return "<jvm>" if str(relative) == "." else "<jvm>/" + relative.as_posix()
+    tail = path.parts[1:][-2:]
+    return "<system>/" + "/".join(tail) if tail else "<system>"
+
+
+def kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_bash(script, cwd, env, timeout, timeout_line="run-job: step timed out\n"):
+    try:
+        proc = subprocess.Popen(
+            [*BASH, str(script)],
+            cwd=str(cwd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            text=True,
+            errors="replace",
+        )
+    except FileNotFoundError as exc:
+        return 127, f"{exc}\n", False
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+        return proc.returncode if proc.returncode is not None else 1, output or "", False
+    except subprocess.TimeoutExpired:
+        kill_group(proc.pid)
+        try:
+            # communicate() retries include output collected before the timeout.
+            output, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired as exc:
+            # A detached descendant can still hold the pipe after the shell dies.
+            # TimeoutExpired carries bytes even for a text-mode pipe.
+            kill_group(proc.pid)
+            output = (exc.stdout or b"").decode(proc.stdout.encoding, errors="replace")
+            proc.stdout.close()
+            proc.wait()
+        if not output.endswith("\n"):
+            output += "\n"
+        if not timeout_line.endswith("\n"):
+            timeout_line += "\n"
+        output += timeout_line
+        return 124, output, True
+
+
+def collect_artifact_files(repo, pattern):
+    repo = pathlib.Path(repo).resolve()
+    lines = [line.strip() for line in pattern.splitlines()]
+    found = []
+    seen = set()
+    for line in lines:
+        if not line:
+            continue
+        parts = pathlib.PurePosixPath(line).parts
+        if line.startswith("/") or ".." in parts or "\\" in line:
+            raise UsageError(f"artifact path escapes the repository: {line}")
+        matches = []
+        if any(char in line for char in "*?["):
+            matches = list(repo.glob(line))
+        else:
+            candidate = repo / line
+            if candidate.exists():
+                matches = [candidate]
+        for match in matches:
+            if match.is_dir():
+                files = [path for path in match.rglob("*") if path.is_file()]
+            elif match.is_file():
+                files = [match]
+            else:
+                continue
+            for path in files:
+                resolved = path.resolve()
+                try:
+                    resolved.relative_to(repo)
+                except ValueError as exc:
+                    raise UsageError(f"artifact path escapes the repository: {path}") from exc
+                if resolved not in seen:
+                    seen.add(resolved)
+                    found.append(resolved)
+    return found
+
+
+def outside_tool_cache(repo, files):
+    """Split matched files on the resolved tool cache.
+
+    tools_directory(repo) honours TOOLS_DIR. Both sides are resolved, so a
+    symlinked or relative cache is the directory the setup stand-in writes.
+    """
+    cache = tools_directory(repo).resolve()
+    kept = []
+    left_out = 0
+    for path in files:
+        resolved = pathlib.Path(path).resolve()
+        try:
+            resolved.relative_to(cache)
+        except ValueError:
+            kept.append(resolved)
+        else:
+            left_out += 1
+    return kept, left_out, cache
+
+
+def copy_artifact(repo, spec, out_dir):
+    matched = collect_artifact_files(repo, spec["path"])
+    files, left_out, cache = outside_tool_cache(repo, matched)
+    note = ""
+    if left_out:
+        shown = display_path(cache, repo)
+        note = (
+            f"upload-artifact: left out {left_out} file(s) under {shown} "
+            "(run-job tool cache)\n"
+        )
+    destination = pathlib.Path(out_dir) / "artifacts" / spec["name"]
+    if not files:
+        policy = spec["if-no-files-found"]
+        if policy == "error":
+            return 1, f"error: no files found for artifact {spec['name']}\n" + note
+        if policy == "warn":
+            return 0, f"warning: no files found for artifact {spec['name']}\n" + note
+        return 0, f"upload-artifact: no files for {spec['name']} (ignored)\n" + note
+    repo_resolved = pathlib.Path(repo).resolve()
+    for source in files:
+        relative = source.relative_to(repo_resolved)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    copied = f"upload-artifact: copied {len(files)} file(s) to artifacts/{spec['name']}\n"
+    return 0, copied + note
+
+
+def tool_line(kind, tool, repo):
+    shown = display_path(tool["bin"], repo)
+    if kind == "actions/setup-java":
+        return f"setup-java: added JDK {tool['version']} {shown}\n"
+    if kind == "actions/setup-go":
+        return f"setup-go: added {tool['version']} {shown}\n"
+    return f"setup-node: added node {tool['version']} {shown}\n"
+
+
+def run_action(step, repo, out_dir, prefixes, java_home):
+    action = step["action"]
+    kind = action["action"]
+    if kind == "actions/checkout":
+        return 0, "checkout: worktree is the checkout\n", prefixes, java_home
+    if kind in {"actions/setup-java", "actions/setup-go", "actions/setup-node"}:
+        tool = step["tool"]
+        prefixes = prefixes + [str(tool["bin"])]
+        if tool.get("java_home"):
+            java_home = tool["java_home"]
+        return 0, tool_line(kind, tool, repo), prefixes, java_home
+    code, output = copy_artifact(repo, action, out_dir)
+    return code, output, prefixes, java_home
+
+
+class Log:
+    def __init__(self, path, repo):
+        self.path = path
+        self.handle = open(path, "w", encoding="utf-8", newline="\n")
+        self.repo = str(pathlib.Path(repo).resolve())
+        self.home = str(pathlib.Path.home().resolve())
+        hosts = {socket.gethostname(), platform.node()}
+        try:
+            hosts.add(os.uname().nodename)
+        except AttributeError:
+            pass
+        users = set()
+        try:
+            users.add(pwd.getpwuid(os.getuid()).pw_name)
+        except (KeyError, AttributeError):
+            pass
+        self.needles = []
+        for needle, replacement in (
+            *[(host, "<host>") for host in hosts if host],
+            *[(user, "<user>") for user in users if user],
+        ):
+            self.needles.append((needle, replacement))
+        self.needles.append((self.repo, "<repo>"))
+        if self.home and self.home != self.repo:
+            self.needles.append((self.home, "~"))
+        self.needles.sort(key=lambda item: len(item[0]), reverse=True)
+
+    def sanitize(self, text):
+        for needle, replacement in self.needles:
+            text = re.sub(re.escape(needle), replacement, text, flags=re.IGNORECASE)
+        return text
+
+    def write(self, text):
+        if not text:
+            return
+        cleaned = self.sanitize(text)
+        self.handle.write(cleaned)
+        self.handle.flush()
+        sys.stdout.write(cleaned)
+        sys.stdout.flush()
+
+    def close(self):
+        self.handle.close()
+
+
+def git_text(repo, args):
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "git failed").strip()
+        raise UsageError(detail)
+    return proc.stdout
+
+
+def write_header(log, workflow, job, matrix, run_id, repo):
+    tree = git_text(repo, ["rev-parse", "HEAD"]).strip()
+    dirty = "yes" if git_text(repo, ["status", "--porcelain"]).strip() else "no"
+    fingerprint = code_fingerprint(repo)
+    log.write(
+        f"workflow: {workflow}\n"
+        f"job: {job}\n"
+        f"matrix: {matrix}\n"
+        f"run-id: {run_id}\n"
+        f"run-attempt: 1\n"
+        f"tree: {tree}\n"
+        f"uncommitted: {dirty}\n"
+        f"fingerprint: {fingerprint}\n"
+    )
+
+
+def should_run(condition, failed):
+    if condition == "always":
+        return True
+    if condition == "failure":
+        return failed
+    return not failed
+
+
+STEP_TIMEOUT_LINE = "run-job: step timed out\n"
+
+
+def perform_step(
+    log, step, repo, out_dir, run_id, base_env, prefixes, java_home,
+    private, runner_temp, scripts, limit, timeout_line,
+):
+    env = step_environment(
+        base_env, step["env"], prefixes, private, repo, run_id, runner_temp, java_home
+    )
+    if step["run"] is not None:
+        script = scripts / f"{step['index']}.sh"
+        body = step["run"]
+        if not body.endswith("\n"):
+            body += "\n"
+        script.write_text(body, encoding="utf-8")
+        shown = " ".join([*BASH, str(script)])
+        log.write(f"$ {shown}\n")
+        log.write(body)
+        code, output, timed_out = run_bash(script, step["workdir"], env, limit, timeout_line)
+        log.write(output)
+        if output and not output.endswith("\n"):
+            log.write("\n")
+        log.write(f"exit {code}\n")
+        return code, prefixes, java_home, timed_out
+    uses = step["action"]["uses"]
+    log.write(f"$ {uses}\n")
+    code, output, prefixes, java_home = run_action(
+        step, repo, out_dir, prefixes, java_home
+    )
+    log.write(output)
+    if output and not output.endswith("\n"):
+        log.write("\n")
+    log.write(f"exit {code}\n")
+    return code, prefixes, java_home, False
+
+
+def execute_steps(
+    log, repo, out_dir, planned, run_id, base_env, base_path,
+    job_timeout, job_timeout_label, matrix, job,
+):
+    private = build_private_path(base_path, pathlib.Path(out_dir) / "path")
+    runner_temp = pathlib.Path(out_dir) / "runner-temp"
+    runner_temp.mkdir(parents=True, exist_ok=True)
+    scripts = pathlib.Path(out_dir) / "steps"
+    scripts.mkdir(parents=True, exist_ok=True)
+    prefixes = []
+    java_home = None
+    failed = False
+    # Past timeout-minutes the job is cancelled: the running step is killed,
+    # success() and failure() do not run, and always() still runs on its own
+    # step timeout (the expired job deadline does not apply to those steps).
+    cancelled = False
+    started = time.monotonic()
+    cancel_line = f"run-job: job timed out after {job_timeout_label} minutes (cancelled)\n"
+
+    for step in planned:
+        log.write(f"step {step['index']}: {step['label']}\n")
+        if not cancelled and job_timeout is not None:
+            if job_timeout - (time.monotonic() - started) <= 0:
+                log.write(cancel_line)
+                cancelled = True
+                failed = True
+        if cancelled:
+            if step["condition"] != "always":
+                log.write("skipped (cancelled)\n")
+                continue
+            code, prefixes, java_home, _timed_out = perform_step(
+                log, step, repo, out_dir, run_id, base_env, prefixes, java_home,
+                private, runner_temp, scripts, step["timeout"], STEP_TIMEOUT_LINE,
+            )
+            if code != 0:
+                failed = True
+            continue
+        if not should_run(step["condition"], failed):
+            log.write(f"skipped ({step['condition']}())\n")
+            continue
+        limit = step["timeout"]
+        timeout_line = STEP_TIMEOUT_LINE
+        cause = "step"
+        if job_timeout is not None:
+            remaining = job_timeout - (time.monotonic() - started)
+            if limit is None or remaining <= limit:
+                limit = remaining
+                timeout_line = cancel_line
+                cause = "job"
+        code, prefixes, java_home, timed_out = perform_step(
+            log, step, repo, out_dir, run_id, base_env, prefixes, java_home,
+            private, runner_temp, scripts, limit, timeout_line,
+        )
+        if code != 0:
+            failed = True
+        if cause == "job" and timed_out:
+            cancelled = True
+    job_code = 1 if failed else 0
+    log.write(f"JOB {job} {matrix} exit {job_code}\n")
+    return job_code
+
+
+def prepare_run(repo, cli):
+    check_run_id(cli["run_id"])
+    workflow_path, relative = resolve_workflow(repo, cli["workflow"])
+    data = load_workflow(workflow_path)
+    job, spec, steps, job_timeout, job_timeout_label = validate_job(data, cli["job"])
+    selected = select_matrix(spec, parse_matrix_args(cli["matrices"]))
+    matrix_keys = set(spec) if spec is not None else set()
+    workflow_env = env_layer(data.get("env"), matrix_keys, "workflow")
+    job_env = env_layer(job.get("env"), matrix_keys, f"job {cli['job']}")
+    # Expression checks above used the raw text. Substitute while planning.
+    for layer in (workflow_env, job_env):
+        for key, value in list(layer.items()):
+            check_expressions(value, matrix_keys, key)
+    planned = plan_steps(
+        repo, steps, matrix_keys, selected, cli["run_id"], workflow_env, job_env
+    )
+    text = matrix_text(selected, spec is not None)
+    return {
+        "relative": relative,
+        "planned": planned,
+        "job_timeout": job_timeout,
+        "job_timeout_label": job_timeout_label,
+        "matrix": text,
+        "run_id": cli["run_id"],
+        "job": cli["job"],
+        # Against the invoking cwd, before PATH, RUNNER_TEMP, step scripts and
+        # artifact directories are derived from it.
+        "out": pathlib.Path(cli["out"]).resolve(),
+    }
+
+
+def run_mode(repo, cli, base_env, base_path):
+    plan = prepare_run(repo, cli)
+    out = plan["out"]
+    if out.exists() and not out.is_dir():
+        raise UsageError(f"--out is not a directory: {out}")
+    log_path = out / f"{plan['job']}.log"
+    if log_path.exists():
+        raise UsageError(f"log already exists: {log_path}")
+    resolve_tools(repo, plan["planned"], base_env, base_path)
+    out.mkdir(parents=True, exist_ok=True)
+    if log_path.exists():
+        raise UsageError(f"log already exists: {log_path}")
+    log = Log(log_path, repo)
+    try:
+        write_header(log, plan["relative"], plan["job"], plan["matrix"], plan["run_id"], repo)
+        return execute_steps(
+            log,
+            repo.resolve(),
+            out,
+            plan["planned"],
+            plan["run_id"],
+            base_environment(base_env),
+            base_path,
+            plan["job_timeout"],
+            plan["job_timeout_label"],
+            plan["matrix"],
+            plan["job"],
+        )
+    finally:
+        log.close()
+
+
+# jcstress 0.16 applies -t with Matcher.find on the fully qualified test name.
+# Confirmed from jcstress-core-0.16.jar (org/openjdk/jcstress/JCStress.class):
+# the constant pool names getTests, java/util/regex/Pattern, compile(String),
+# java/util/regex/Matcher and find. The host JDK has no javap and the local
+# Maven cache has no sources jar, so the method body was read from the 0.16
+# tag of JCStress.java, which is the source of that jar:
+#   Pattern pattern = Pattern.compile(filter);
+#   for (String testName : TestList.tests()) {
+#       if (pattern.matcher(testName).find()) s.add(testName);
+#   }
+# -t is Options' "Regexp selector for tests." TestList names are the fully
+# qualified names of classes annotated @JCStressTest. Python re.search is the
+# same operation. Constructs whose Java and Python meanings differ are refused:
+# possessive quantifiers (*+, ++, ?+, {n,m}+), atomic groups (?>...), \p{..},
+# \Q..\E, named groups (?<name> and (?'name'), \z and \Z (Java \Z allows a
+# final terminator; Python \Z does not), and embedded flags other than (?i).
+# Negative lookahead in the workflow regex ^dev\.fleetrelay\.jcstress\.(?!selftest\.)
+# is the same in both.
+CLASS_RE = re.compile(
+    r"(?m)^(?:public\s+|protected\s+|private\s+|abstract\s+|final\s+|sealed\s+|static\s+|strictfp\s+)*"
+    r"class\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+PACKAGE_RE = re.compile(r"(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;")
+ANNOTATION_RE = re.compile(r"(?m)^\s*@JCStressTest\b")
+
+
+def divergent_regex(pattern):
+    reasons = []
+    index = 0
+    length = len(pattern)
+    while index < length:
+        char = pattern[index]
+        if char == "\\" and index + 1 < length:
+            nxt = pattern[index + 1]
+            if nxt in "zZ":
+                reasons.append(r"\z/\Z")
+            elif nxt in "pP" and index + 2 < length and pattern[index + 2] == "{":
+                reasons.append(r"\p{..}")
+            elif nxt in "QE":
+                reasons.append(r"\Q..\E")
+            index += 2
+            continue
+        if char == "(" and index + 1 < length and pattern[index + 1] == "?":
+            body = pattern[index + 2:]
+            if body.startswith(":") or body.startswith("=") or body.startswith("!"):
+                index += 2
+                continue
+            if body.startswith("<=") or body.startswith("<!"):
+                index += 3
+                continue
+            if body.startswith("<"):
+                reasons.append("named group (?<name>")
+                index += 2
+                continue
+            if body.startswith("'"):
+                reasons.append("named group (?'name'")
+                index += 2
+                continue
+            if body.startswith(">"):
+                reasons.append("atomic group (?>")
+                index += 2
+                continue
+            flags = re.match(r"(-?[A-Za-z]+)(:|\))", body)
+            if flags:
+                if flags.group(1) != "i":
+                    reasons.append(f"embedded flag (?{flags.group(1)})")
+                index += 2 + flags.end()
+                continue
+        index += 1
+    if re.search(r"(?<!\\)(?:[*+?]|\{\d+(?:,\d*)?\})\+", pattern):
+        reasons.append("possessive quantifier")
+    unique = []
+    for reason in reasons:
+        if reason not in unique:
+            unique.append(reason)
+    return unique
+
+
+def jcstress_regex(steps):
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        run = step.get("run")
+        if not isinstance(run, str) or "jcstress-check" not in run:
+            continue
+        tokens = shlex.split(run)
+        while tokens and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[0]):
+            if "jcstress-check" in tokens[0]:
+                break
+            tokens.pop(0)
+        position = None
+        for index, token in enumerate(tokens):
+            if token == "java/scripts/jcstress-check" or token.endswith("/jcstress-check"):
+                position = index
+                break
+        if position is None:
+            continue
+        positional = []
+        cursor = position + 1
+        rest = tokens[position + 1:]
+        while cursor - position - 1 < len(rest):
+            token = rest[cursor - position - 1]
+            if token == "--mode":
+                cursor += 2
+                continue
+            if token.startswith("-"):
+                raise UsageError(f"unmodelled jcstress-check argument {token}")
+            positional.append(token)
+            cursor += 1
+        if len(positional) != 1:
+            raise UsageError("jcstress-check regex argument missing")
+        return positional[0]
+    raise UsageError("jcstress-quick has no java/scripts/jcstress-check step")
+
+
+def jcstress_classes(repo):
+    if JCSTRESS_SRC:
+        root = pathlib.Path(JCSTRESS_SRC)
+    else:
+        root = pathlib.Path(repo) / "java" / "jcstress-tests" / "src" / "main" / "java"
+    names = []
+    if not root.is_dir():
+        return names
+    for path in sorted(root.rglob("*.java")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if not ANNOTATION_RE.search(text):
+            continue
+        package = PACKAGE_RE.search(text)
+        clazz = CLASS_RE.search(text)
+        if package and clazz:
+            names.append(f"{package.group(1)}.{clazz.group(1)}")
+    return names
+
+
+def list_jcstress(repo, workflow_arg):
+    _path, _relative = resolve_workflow(repo, workflow_arg)
+    data = load_workflow(_path)
+    job, _spec, steps, _timeout, _timeout_label = validate_job(data, "jcstress-quick")
+    # Validation of the steps themselves (shell, expressions, actions) so a
+    # workflow list-jcstress cannot read is the same workflow run-job cannot run.
+    matrix_keys = set()
+    spec = matrix_spec(job.get("strategy"))
+    if spec is not None:
+        matrix_keys = set(spec)
+    workflow_env = env_layer(data.get("env"), matrix_keys, "workflow")
+    job_env = env_layer(job.get("env"), matrix_keys, "job jcstress-quick")
+    dummy = {}
+    for key, tokens in (spec or {}).items():
+        if not tokens:
+            raise UsageError(f"matrix.{key} is empty")
+        dummy[key] = tokens[0]
+    plan_steps(repo, steps, matrix_keys, dummy, "0", workflow_env, job_env)
+    regex = jcstress_regex(steps)
+    reasons = divergent_regex(regex)
+    if reasons:
+        raise UsageError(
+            "refusing jcstress regex; Java and Python differ: " + ", ".join(reasons)
+        )
+    try:
+        compiled = re.compile(regex)
+    except re.error as exc:
+        raise UsageError(f"invalid jcstress regex: {exc}") from exc
+    matched = sorted(name for name in jcstress_classes(repo) if compiled.search(name))
+    for name in matched:
+        print(name)
+    return 0
+
+
+def execute(argv):
+    cli = parse_cli(argv)
+    repo = repository_root()
+    if cli["mode"] == "list":
+        return list_jcstress(repo, cli["workflow"])
+    base_env = dict(os.environ)
+    base_path = base_env.get("PATH", "")
+    return run_mode(repo, cli, base_env, base_path)
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    try:
+        return execute(argv)
+    except UsageError as exc:
+        print(f"run-job: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

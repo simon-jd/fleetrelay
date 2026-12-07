@@ -1,0 +1,79 @@
+workflow: .github/workflows/java-nightly.yml
+job: console-e2e
+matrix: -
+run-id: q09
+run-attempt: 1
+tree: b644d3c62b67f7893e4d0d4eb03dcd6f8e8e71c5
+uncommitted: yes
+fingerprint: c03366421cc64ee4d4d58b8fe4f8f9dcd150f53c5d3f551e6b133ffd03de01ff
+step 1: actions/checkout@v7
+$ actions/checkout@v7
+checkout: worktree is the checkout
+exit 0
+step 2: actions/setup-java@v6
+$ actions/setup-java@v6
+setup-java: added JDK 25.0.5.1 <jvm>/java-25-openjdk-amd64/bin
+exit 0
+step 3: actions/setup-go@v7
+$ actions/setup-go@v7
+setup-go: added go1.26.8 ~/Desktop/fleetrelay-java-run/tools/go/bin
+exit 0
+step 4: actions/setup-node@v7
+$ actions/setup-node@v7
+setup-node: added node v22.23.5 build/ci/tools/node-v22.23.5-linux-x64/bin
+exit 0
+step 5: Web check
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/q09/steps/5.sh
+java/scripts/web-check
+node v22.23.5 npm 10.9.9
+
+changed 1 package in 7s
+
+> fleetrelay-console@0.1.0 lint
+> eslint . --max-warnings=0
+
+
+> fleetrelay-console@0.1.0 test
+> vitest run
+
+
+[1m[46m RUN [49m[22m [36mv3.2.4 [39m[90m<repo>/web[39m
+
+ [32m✓[39m src/api.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 2[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 20:11:13
+[2m   Duration [22m 227ms[2m (transform 35ms, setup 0ms, collect 22ms, tests 2ms, environment 0ms, prepare 64ms)[22m
+
+
+> fleetrelay-console@0.1.0 build
+> tsc -b && vite build
+
+[36mvite v7.1.3 [32mbuilding for production...[36m[39m
+transforming...
+[32m✓[39m 31 modules transformed.
+rendering chunks...
+computing gzip size...
+[2mdist/[22m[32mindex.html                 [39m[1m[2m  0.45 kB[22m[1m[22m[2m │ gzip:  0.29 kB[22m
+[2mdist/[22m[2massets/[22m[35mindex-DE5Icxd4.css  [39m[1m[2m  6.39 kB[22m[1m[22m[2m │ gzip:  2.14 kB[22m
+[2mdist/[22m[2massets/[22m[36mindex-Dkg5cs9T.js   [39m[1m[2m195.90 kB[22m[1m[22m[2m │ gzip: 62.00 kB[22m
+[32m✓ built in 366ms[39m
+web-check: ok
+exit 0
+step 6: Console e2e go
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/q09/steps/6.sh
+java/scripts/console-e2e --build --image-set go --label ci-e2e-go-q09-1 --out build/ci/console-e2e/ci-e2e-go-q09-1 --ledger build/ci/attempts.jsonl
+console-e2e: ci-e2e-go-q09-1 exit 0 (passed)
+exit 0
+step 7: Console e2e java
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/q09/steps/7.sh
+java/scripts/console-e2e --build --image-set java --label ci-e2e-java-q09-1 --out build/ci/console-e2e/ci-e2e-java-q09-1 --ledger build/ci/attempts.jsonl
+console-e2e: ci-e2e-java-q09-1 exit 2 (error)
+exit 2
+step 8: Upload lab output (actions/upload-artifact@v7)
+$ actions/upload-artifact@v7
+upload-artifact: copied 835 file(s) to artifacts/console-e2e
+upload-artifact: left out 4752 file(s) under build/ci/tools (run-job tool cache)
+exit 0
+JOB console-e2e - exit 1

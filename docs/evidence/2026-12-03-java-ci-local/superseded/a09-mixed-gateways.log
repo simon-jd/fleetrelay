@@ -1,0 +1,35 @@
+workflow: .github/workflows/java-nightly.yml
+job: mixed-gateways
+matrix: -
+run-id: a09
+run-attempt: 1
+tree: 489f533fef0d8f5e6f7e7a724ce48f127c6de38e
+uncommitted: yes
+fingerprint: aac6b2035bd1dbedb4184a6f9af24b1cebeb112c45d4a4b9c80cacc0217c00ad
+step 1: actions/checkout@v7
+$ actions/checkout@v7
+checkout: worktree is the checkout
+exit 0
+step 2: Cell a-go
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/a09/steps/2.sh
+java/scripts/lab-run --build --image-set java --service gateway-a=go --label ci-a-go-a09-1 --out build/ci/lab-run/ci-a-go-a09-1 --ledger build/ci/attempts.jsonl
+lab-run: ci-a-go-a09-1 exit 0 (passed)
+exit 0
+step 3: Cell a-java
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/a09/steps/3.sh
+java/scripts/lab-run --build --image-set java --service gateway-b=go --label ci-a-java-a09-1 --out build/ci/lab-run/ci-a-java-a09-1 --ledger build/ci/attempts.jsonl
+lab-run: ci-a-java-a09-1 exit 1 (failed)
+exit 1
+step 4: Failover fo-go-java-restjava
+skipped (success())
+step 5: Failover fo-java-go-restjava
+skipped (success())
+step 6: Failover fo-go-java-restgo
+skipped (success())
+step 7: Failover fo-java-go-restgo
+skipped (success())
+step 8: Upload lab output (actions/upload-artifact@v7)
+$ actions/upload-artifact@v7
+upload-artifact: copied 61 file(s) to artifacts/mixed-gateways
+exit 0
+JOB mixed-gateways - exit 1

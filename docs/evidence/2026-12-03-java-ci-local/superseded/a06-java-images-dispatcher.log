@@ -1,0 +1,513 @@
+workflow: .github/workflows/java.yml
+job: java-images
+matrix: service=dispatcher
+run-id: a06
+run-attempt: 1
+tree: 489f533fef0d8f5e6f7e7a724ce48f127c6de38e
+uncommitted: yes
+fingerprint: aac6b2035bd1dbedb4184a6f9af24b1cebeb112c45d4a4b9c80cacc0217c00ad
+step 1: actions/checkout@v7
+$ actions/checkout@v7
+checkout: worktree is the checkout
+exit 0
+step 2: Build image
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/a06/steps/2.sh
+docker build -f deploy/docker/java-service.Dockerfile \
+  --build-arg "SERVICE=dispatcher" \
+  -t "fleetrelay-java-dispatcher:ci" \
+  .
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from java-service.Dockerfile
+#1 transferring dockerfile: 7.39kB done
+#1 WARN: InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 102)
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/eclipse-temurin:25-jdk
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 181B done
+#4 DONE 0.0s
+
+#5 [build 1/7] FROM docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3
+#5 resolve docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 0.0s done
+#5 DONE 0.0s
+
+#6 [runtime 1/8] FROM docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+#6 resolve docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa 0.0s done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 148.29kB 0.0s done
+#7 DONE 0.0s
+
+#8 [build 3/7] WORKDIR /src
+#8 CACHED
+
+#9 [build 2/7] RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+#9 CACHED
+
+#10 [build 4/7] COPY api/ api/
+#10 CACHED
+
+#11 [build 5/7] COPY java/ java/
+#11 DONE 0.1s
+
+#12 [build 6/7] RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked     test -n "dispatcher"  && chmod +x java/mvnw  && java/mvnw -f java/pom.xml -B -q  -pl "dispatcher" -am package -DskipTests  && set -- $(find "java/dispatcher/target" -maxdepth 1 -type f -name '*.jar')  && test "$#" -eq 1  && cp "$1" /src/app.jar  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
+#12 DONE 4.9s
+
+#13 [build 7/7] RUN set -eu;     mkdir -p /src/native /src/native-jars;     for jar in /src/extracted/*/lib/netty-transport-native-epoll-*-linux-*.jar; do       [ -e "$jar" ] || continue;       (cd /src/native-jars && jar xf "$jar");     done;     find /src/native-jars -name 'libnetty_transport_native_epoll_*.so' -exec cp {} /src/native/ \; ;     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ;     ls -l /src/native
+#13 0.272 total 220
+#13 0.272 -rwxr-xr-x 1 root root 113024 Dec  3 12:25 libnetty_transport_native_epoll_aarch_64.so
+#13 0.272 -rwxr-xr-x 1 root root 106704 Dec  3 12:25 libnetty_transport_native_epoll_x86_64.so
+#13 DONE 0.3s
+
+#14 [runtime 4/8] COPY --from=build /src/native/ /app/native/
+#14 CACHED
+
+#15 [runtime 2/8] RUN apt-get update  && apt-get install -y --no-install-recommends wget  && rm -rf /var/lib/apt/lists/*  && groupadd --system --gid 101 fleetrelay  && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay  && mkdir -p /var/lib/fleetrelay /app  && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#15 CACHED
+
+#16 [runtime 3/8] WORKDIR /app
+#16 CACHED
+
+#17 [runtime 5/8] COPY --from=build /src/extracted/dependencies/ ./
+#17 CACHED
+
+#18 [runtime 6/8] COPY --from=build /src/extracted/spring-boot-loader/ ./
+#18 CACHED
+
+#19 [runtime 7/8] COPY --from=build /src/extracted/snapshot-dependencies/ ./
+#19 CACHED
+
+#20 [runtime 8/8] COPY --from=build /src/extracted/application/ ./
+#20 DONE 0.0s
+
+#21 exporting to image
+#21 exporting layers 0.1s done
+#21 exporting manifest sha256:2acaa8a186bda98218234aa2f963b29cf89e92175926fd6981c80cec7712a9ea done
+#21 exporting config sha256:3cb8d2dcc8a0e0013bf6cac673f3d5f49d92a326b9044961917a826769f74135 done
+#21 exporting attestation manifest sha256:7ca9eaadd410840792df583450373d8006e51aab4101ff485e71ccb9b82e6a08 0.0s done
+#21 exporting manifest list sha256:8151343c73e98729e027e043a8345afa8b698493baa556d2443ce01a546e913f done
+#21 naming to docker.io/library/fleetrelay-java-dispatcher:ci done
+#21 unpacking to docker.io/library/fleetrelay-java-dispatcher:ci 0.0s done
+#21 DONE 0.1s
+
+ [33m1 warning found (use docker --debug to expand):
+[0m - InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 102)
+exit 0
+step 3: Install Trivy
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/a06/steps/3.sh
+mkdir -p "$RUNNER_TEMP/trivy"
+curl -fsSL -o "$RUNNER_TEMP/trivy/trivy_0.76.2_Linux-64bit.tar.gz" \
+  https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+printf '%s  %s\n' \
+  'bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf' \
+  "$RUNNER_TEMP/trivy/trivy_0.76.2_Linux-64bit.tar.gz" \
+  | sha256sum -c -
+tar -xzf "$RUNNER_TEMP/trivy/trivy_0.76.2_Linux-64bit.tar.gz" \
+  -C "$RUNNER_TEMP/trivy" trivy
+test -x "$RUNNER_TEMP/trivy/trivy"
+<repo>/build/ci-runs/a06/runner-temp/trivy/trivy_0.76.2_Linux-64bit.tar.gz: OK
+exit 0
+step 4: Download Trivy databases
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/a06/steps/4.sh
+"$RUNNER_TEMP/trivy/trivy" --cache-dir "$RUNNER_TEMP/trivy-cache" image --download-db-only
+"$RUNNER_TEMP/trivy/trivy" --cache-dir "$RUNNER_TEMP/trivy-cache" image --download-java-db-only
+"$RUNNER_TEMP/trivy/trivy" --cache-dir "$RUNNER_TEMP/trivy-cache" version
+2026-12-03T04:25:09-08:00	INFO	[vulndb] Need to update DB
+2026-12-03T04:25:09-08:00	INFO	[vulndb] Downloading vulnerability DB...
+2026-12-03T04:25:09-08:00	INFO	[vulndb] Downloading artifact...	repo="mirror.gcr.io/aquasec/trivy-db:2"
+3.70 MiB / 141.61 MiB [->____________________________________________________________] 2.61% ? p/s ?14.48 MiB / 141.61 MiB [------>_____________________________________________________] 10.23% ? p/s ?26.38 MiB / 141.61 MiB [----------->________________________________________________] 18.63% ? p/s ?39.48 MiB / 141.61 MiB [------------->_________________________________] 27.88% 59.66 MiB p/s ETA 1s53.33 MiB / 141.61 MiB [----------------->_____________________________] 37.66% 59.66 MiB p/s ETA 1s67.52 MiB / 141.61 MiB [---------------------->________________________] 47.68% 59.66 MiB p/s ETA 1s81.24 MiB / 141.61 MiB [-------------------------->____________________] 57.37% 60.29 MiB p/s ETA 1s93.49 MiB / 141.61 MiB [------------------------------->_______________] 66.02% 60.29 MiB p/s ETA 0s102.79 MiB / 141.61 MiB [--------------------------------->____________] 72.59% 60.29 MiB p/s ETA 0s116.96 MiB / 141.61 MiB [------------------------------------->________] 82.59% 60.25 MiB p/s ETA 0s129.76 MiB / 141.61 MiB [------------------------------------------>___] 91.63% 60.25 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 60.25 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 59.01 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 59.01 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 59.01 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 55.20 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 55.20 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 55.20 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 51.64 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 51.64 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 51.64 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-------------------------------------------->] 100.00% 48.31 MiB p/s ETA 0s141.61 MiB / 141.61 MiB [-----------------------------------------------] 100.00% 33.15 MiB p/s 4.5s2026-12-03T04:25:15-08:00	INFO	[vulndb] Artifact successfully downloaded	repo="mirror.gcr.io/aquasec/trivy-db:2"
+2026-12-03T04:25:15-08:00	INFO	[javadb] Downloading Java DB...
+2026-12-03T04:25:15-08:00	INFO	[javadb] Downloading artifact...	repo="mirror.gcr.io/aquasec/trivy-java-db:1"
+3.80 MiB / 962.91 MiB [>_____________________________________________________________] 0.39% ? p/s ?15.36 MiB / 962.91 MiB [>____________________________________________________________] 1.59% ? p/s ?25.91 MiB / 962.91 MiB [->___________________________________________________________] 2.69% ? p/s ?39.03 MiB / 962.91 MiB [->_____________________________________________] 4.05% 58.74 MiB p/s ETA 15s50.67 MiB / 962.91 MiB [-->____________________________________________] 5.26% 58.74 MiB p/s ETA 15s62.87 MiB / 962.91 MiB [--->___________________________________________] 6.53% 58.74 MiB p/s ETA 15s77.30 MiB / 962.91 MiB [--->___________________________________________] 8.03% 59.06 MiB p/s ETA 14s91.41 MiB / 962.91 MiB [---->__________________________________________] 9.49% 59.06 MiB p/s ETA 14s106.51 MiB / 962.91 MiB [---->________________________________________] 11.06% 59.06 MiB p/s ETA 14s119.61 MiB / 962.91 MiB [----->_______________________________________] 12.42% 59.80 MiB p/s ETA 14s132.22 MiB / 962.91 MiB [------>______________________________________] 13.73% 59.80 MiB p/s ETA 13s143.61 MiB / 962.91 MiB [------>______________________________________] 14.91% 59.80 MiB p/s ETA 13s156.71 MiB / 962.91 MiB [------->_____________________________________] 16.27% 59.93 MiB p/s ETA 13s169.07 MiB / 962.91 MiB [------->_____________________________________] 17.56% 59.93 MiB p/s ETA 13s182.34 MiB / 962.91 MiB [-------->____________________________________] 18.94% 59.93 MiB p/s ETA 13s195.55 MiB / 962.91 MiB [--------->___________________________________] 20.31% 60.24 MiB p/s ETA 12s208.06 MiB / 962.91 MiB [--------->___________________________________] 21.61% 60.24 MiB p/s ETA 12s215.72 MiB / 962.91 MiB [---------->__________________________________] 22.40% 60.24 MiB p/s ETA 12s227.46 MiB / 962.91 MiB [---------->__________________________________] 23.62% 59.78 MiB p/s ETA 12s239.89 MiB / 962.91 MiB [----------->_________________________________] 24.91% 59.78 MiB p/s ETA 12s248.96 MiB / 962.91 MiB [----------->_________________________________] 25.85% 59.78 MiB p/s ETA 11s258.20 MiB / 962.91 MiB [------------>________________________________] 26.81% 59.23 MiB p/s ETA 11s267.55 MiB / 962.91 MiB [------------>________________________________] 27.79% 59.23 MiB p/s ETA 11s279.52 MiB / 962.91 MiB [------------->_______________________________] 29.03% 59.23 MiB p/s ETA 11s290.28 MiB / 962.91 MiB [------------->_______________________________] 30.15% 58.86 MiB p/s ETA 11s301.20 MiB / 962.91 MiB [-------------->______________________________] 31.28% 58.86 MiB p/s ETA 11s312.47 MiB / 962.91 MiB [-------------->______________________________] 32.45% 58.86 MiB p/s ETA 11s324.03 MiB / 962.91 MiB [--------------->_____________________________] 33.65% 58.69 MiB p/s ETA 10s333.89 MiB / 962.91 MiB [--------------->_____________________________] 34.68% 58.69 MiB p/s ETA 10s345.70 MiB / 962.91 MiB [---------------->____________________________] 35.90% 58.69 MiB p/s ETA 10s355.80 MiB / 962.91 MiB [---------------->____________________________] 36.95% 58.32 MiB p/s ETA 10s368.61 MiB / 962.91 MiB [----------------->___________________________] 38.28% 58.32 MiB p/s ETA 10s380.87 MiB / 962.91 MiB [------------------>___________________________] 39.55% 58.32 MiB p/s ETA 9s393.81 MiB / 962.91 MiB [------------------>___________________________] 40.90% 58.65 MiB p/s ETA 9s405.53 MiB / 962.91 MiB [------------------->__________________________] 42.11% 58.65 MiB p/s ETA 9s418.29 MiB / 962.91 MiB [------------------->__________________________] 43.44% 58.65 MiB p/s ETA 9s430.11 MiB / 962.91 MiB [-------------------->_________________________] 44.67% 58.77 MiB p/s ETA 9s445.69 MiB / 962.91 MiB [--------------------->________________________] 46.29% 58.77 MiB p/s ETA 8s459.07 MiB / 962.91 MiB [--------------------->________________________] 47.68% 58.77 MiB p/s ETA 8s463.49 MiB / 962.91 MiB [---------------------->_______________________] 48.13% 58.56 MiB p/s ETA 8s472.28 MiB / 962.91 MiB [---------------------->_______________________] 49.05% 58.56 MiB p/s ETA 8s483.65 MiB / 962.91 MiB [----------------------->______________________] 50.23% 58.56 MiB p/s ETA 8s495.28 MiB / 962.91 MiB [----------------------->______________________] 51.44% 58.20 MiB p/s ETA 8s506.40 MiB / 962.91 MiB [------------------------>_____________________] 52.59% 58.20 MiB p/s ETA 7s517.53 MiB / 962.91 MiB [------------------------>_____________________] 53.75% 58.20 MiB p/s ETA 7s530.60 MiB / 962.91 MiB [------------------------->____________________] 55.10% 58.25 MiB p/s ETA 7s543.22 MiB / 962.91 MiB [------------------------->____________________] 56.41% 58.25 MiB p/s ETA 7s550.71 MiB / 962.91 MiB [-------------------------->___________________] 57.19% 58.25 MiB p/s ETA 7s560.57 MiB / 962.91 MiB [-------------------------->___________________] 58.22% 57.71 MiB p/s ETA 6s575.18 MiB / 962.91 MiB [--------------------------->__________________] 59.73% 57.71 MiB p/s ETA 6s588.70 MiB / 962.91 MiB [---------------------------->_________________] 61.14% 57.71 MiB p/s ETA 6s603.95 MiB / 962.91 MiB [---------------------------->_________________] 62.72% 58.65 MiB p/s ETA 6s618.23 MiB / 962.91 MiB [----------------------------->________________] 64.20% 58.65 MiB p/s ETA 5s632.18 MiB / 962.91 MiB [------------------------------>_______________] 65.65% 58.65 MiB p/s ETA 5s645.12 MiB / 962.91 MiB [------------------------------>_______________] 67.00% 59.29 MiB p/s ETA 5s659.29 MiB / 962.91 MiB [------------------------------->______________] 68.47% 59.29 MiB p/s ETA 5s675.11 MiB / 962.91 MiB [-------------------------------->_____________] 70.11% 59.29 MiB p/s ETA 4s685.87 MiB / 962.91 MiB [-------------------------------->_____________] 71.23% 59.85 MiB p/s ETA 4s698.81 MiB / 962.91 MiB [--------------------------------->____________] 72.57% 59.85 MiB p/s ETA 4s713.29 MiB / 962.91 MiB [---------------------------------->___________] 74.08% 59.85 MiB p/s ETA 4s726.90 MiB / 962.91 MiB [---------------------------------->___________] 75.49% 60.40 MiB p/s ETA 3s741.45 MiB / 962.91 MiB [----------------------------------->__________] 77.00% 60.40 MiB p/s ETA 3s755.41 MiB / 962.91 MiB [------------------------------------>_________] 78.45% 60.40 MiB p/s ETA 3s769.92 MiB / 962.91 MiB [------------------------------------>_________] 79.96% 61.13 MiB p/s ETA 3s780.95 MiB / 962.91 MiB [------------------------------------->________] 81.10% 61.13 MiB p/s ETA 2s793.45 MiB / 962.91 MiB [------------------------------------->________] 82.40% 61.13 MiB p/s ETA 2s807.66 MiB / 962.91 MiB [-------------------------------------->_______] 83.88% 61.24 MiB p/s ETA 2s820.28 MiB / 962.91 MiB [--------------------------------------->______] 85.19% 61.24 MiB p/s ETA 2s834.41 MiB / 962.91 MiB [--------------------------------------->______] 86.65% 61.24 MiB p/s ETA 2s848.59 MiB / 962.91 MiB [---------------------------------------->_____] 88.13% 61.69 MiB p/s ETA 1s862.53 MiB / 962.91 MiB [----------------------------------------->____] 89.57% 61.69 MiB p/s ETA 1s875.24 MiB / 962.91 MiB [----------------------------------------->____] 90.90% 61.69 MiB p/s ETA 1s888.70 MiB / 962.91 MiB [------------------------------------------>___] 92.29% 62.03 MiB p/s ETA 1s903.99 MiB / 962.91 MiB [------------------------------------------->__] 93.88% 62.03 MiB p/s ETA 0s917.51 MiB / 962.91 MiB [------------------------------------------->__] 95.28% 62.03 MiB p/s ETA 0s930.93 MiB / 962.91 MiB [-------------------------------------------->_] 96.68% 62.57 MiB p/s ETA 0s942.67 MiB / 962.91 MiB [--------------------------------------------->] 97.90% 62.57 MiB p/s ETA 0s957.48 MiB / 962.91 MiB [--------------------------------------------->] 99.44% 62.57 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 61.97 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 61.97 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 61.97 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 57.97 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 57.97 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 57.97 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 54.23 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 54.23 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 54.23 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 50.73 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 50.73 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 50.73 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 47.46 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 47.46 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 47.46 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 44.40 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 44.40 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 44.40 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 41.53 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 41.53 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 41.53 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 38.85 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 38.85 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 38.85 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 36.35 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 36.35 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 36.35 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 34.00 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 34.00 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [-------------------------------------------->] 100.00% 34.00 MiB p/s ETA 0s962.91 MiB / 962.91 MiB [------------------------------------------------] 100.00% 44.72 MiB p/s 22s2026-12-03T04:25:38-08:00	INFO	[javadb] Artifact successfully downloaded	repo="mirror.gcr.io/aquasec/trivy-java-db:1"
+2026-12-03T04:25:38-08:00	INFO	[javadb] Java DB is cached for 3 days. If you want to update the database more frequently, "trivy clean --java-db" command clears the DB cache.
+Version: 0.76.2
+Vulnerability DB:
+  Version: 2
+  UpdatedAt: 2026-12-03 07:07:50.6833825 +0000 UTC
+  NextUpdate: 2026-12-04 07:07:50.68338213 +0000 UTC
+  DownloadedAt: 2026-12-03 12:25:15.427483482 +0000 UTC
+Java DB:
+  Version: 1
+  UpdatedAt: 2026-12-03 01:02:28.671618025 +0000 UTC
+  NextUpdate: 2026-12-06 01:02:28.671617484 +0000 UTC
+  DownloadedAt: 2026-12-03 12:25:38.493813357 +0000 UTC
+exit 0
+step 5: Scan fixed CRITICAL vulnerabilities
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/a06/steps/5.sh
+"$RUNNER_TEMP/trivy/trivy" --cache-dir "$RUNNER_TEMP/trivy-cache" image \
+  --severity CRITICAL \
+  --ignore-unfixed \
+  --exit-code 1 \
+  --skip-db-update \
+  --skip-java-db-update \
+  --scanners vuln \
+  "fleetrelay-java-dispatcher:ci"
+2026-12-03T04:25:38-08:00	INFO	[vuln] Vulnerability scanning is enabled
+2026-12-03T04:25:44-08:00	INFO	Detected OS	family="ubuntu" version="26.04"
+2026-12-03T04:25:44-08:00	INFO	[ubuntu] Detecting vulnerabilities...	os_version="26.04" pkg_num=113
+2026-12-03T04:25:44-08:00	INFO	Number of language-specific files	num=2
+2026-12-03T04:25:44-08:00	INFO	[gobinary] Detecting vulnerabilities...
+2026-12-03T04:25:44-08:00	INFO	[jar] Detecting vulnerabilities...
+2026-12-03T04:25:44-08:00	WARN	Using severities from other vendors for some vulnerabilities. Read https://trivy.dev/docs/v0.76/guide/scanner/vulnerability#severity-selection for details.
+
+Report Summary
+
+┌────────────────────────────────────────────────────────────────────────┬──────────┬─────────────────┐
+│                                 Target                                 │   Type   │ Vulnerabilities │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ fleetrelay-java-dispatcher:ci (ubuntu 26.04)                           │  ubuntu  │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/app.jar                                                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/HikariCP-7.0.2.jar                                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/animal-sniffer-annotations-1.28.jar                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/checker-qual-3.55.1.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/commons-logging-1.3.6.jar                                      │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/error_prone_annotations-2.51.0.jar                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/failureaccess-1.0.3.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-config-0.1.0-SNAPSHOT.jar                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-contract-0.1.0-SNAPSHOT.jar                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-core-0.1.0-SNAPSHOT.jar                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-runtime-0.1.0-SNAPSHOT.jar                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-store-0.1.0-SNAPSHOT.jar                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-api-1.86.0.jar                                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-protobuf-1.86.0.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-protobuf-lite-1.86.0.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-stub-1.86.0.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/guava-33.7.2-android.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/j2objc-annotations-3.1.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jackson-annotations-2.21.jar                                   │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jackson-core-3.1.8.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jackson-databind-3.1.8.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jakarta.annotation-api-3.0.0.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jspecify-1.0.1.jar                                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jsr305-3.0.2.jar                                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jul-to-slf4j-2.0.20.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/lettuce-core-6.8.2.RELEASE.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/log4j-api-2.25.5.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/log4j-to-slf4j-2.25.5.jar                                      │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/logback-classic-1.5.38.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/logback-core-1.5.38.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/micrometer-commons-1.16.9.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/micrometer-observation-1.16.9.jar                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-buffer-4.2.20.Final.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-codec-base-4.2.20.Final.jar                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-codec-dns-4.2.20.Final.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-common-4.2.20.Final.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-handler-4.2.20.Final.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-resolver-4.2.20.Final.jar                                │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-resolver-dns-4.2.20.Final.jar                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-4.2.20.Final.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-classes-epoll-4.2.20.Final.jar                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-native-epoll-4.2.20.Final-linux-aarch_64.jar   │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-native-epoll-4.2.20.Final-linux-x86_64.jar     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-native-unix-common-4.2.20.Final.jar            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/postgresql-42.7.14.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/proto-google-common-protos-2.63.2.jar                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/protobuf-java-4.33.4.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/reactive-streams-1.0.4.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/reactor-core-3.8.9.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/redis-authx-core-0.1.1-beta2.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/slf4j-api-2.0.20.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/snakeyaml-2.5.jar                                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-aop-7.0.11.jar                                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-beans-7.0.11.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-4.0.10.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-autoconfigure-4.0.10.jar                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-http-converter-4.0.10.jar                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-jackson-4.0.10.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-jarmode-tools-4.0.10.jar                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-servlet-4.0.10.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-tomcat-4.0.10.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-web-server-4.0.10.jar                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-webmvc-4.0.10.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-context-7.0.11.jar                                      │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-core-7.0.11.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-expression-7.0.11.jar                                   │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-jdbc-7.0.11.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-tx-7.0.11.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-web-7.0.11.jar                                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-webmvc-7.0.11.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/tomcat-embed-core-11.0.27.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/tomcat-embed-el-11.0.27.jar                                    │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/tomcat-embed-websocket-11.0.27.jar                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ usr/bin/pebble                                                         │ gobinary │        0        │
+└────────────────────────────────────────────────────────────────────────┴──────────┴─────────────────┘
+Legend:
+- '-': Not scanned
+- '0': Clean (no security findings detected)
+
+
+📣 [34mNotices:[0m
+  - Version 0.77.0 of Trivy is now available, current version is 0.76.2
+
+To suppress version checks, run Trivy scans with the --skip-version-check flag
+
+exit 0
+step 6: Report HIGH vulnerabilities
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/a06/steps/6.sh
+"$RUNNER_TEMP/trivy/trivy" --cache-dir "$RUNNER_TEMP/trivy-cache" image \
+  --severity HIGH \
+  --exit-code 0 \
+  --skip-db-update \
+  --skip-java-db-update \
+  --scanners vuln \
+  "fleetrelay-java-dispatcher:ci"
+2026-12-03T04:25:44-08:00	INFO	[vuln] Vulnerability scanning is enabled
+2026-12-03T04:25:46-08:00	INFO	Detected OS	family="ubuntu" version="26.04"
+2026-12-03T04:25:46-08:00	INFO	[ubuntu] Detecting vulnerabilities...	os_version="26.04" pkg_num=113
+2026-12-03T04:25:46-08:00	INFO	Number of language-specific files	num=2
+2026-12-03T04:25:46-08:00	INFO	[gobinary] Detecting vulnerabilities...
+2026-12-03T04:25:46-08:00	INFO	[jar] Detecting vulnerabilities...
+2026-12-03T04:25:46-08:00	WARN	Using severities from other vendors for some vulnerabilities. Read https://trivy.dev/docs/v0.76/guide/scanner/vulnerability#severity-selection for details.
+
+Report Summary
+
+┌────────────────────────────────────────────────────────────────────────┬──────────┬─────────────────┐
+│                                 Target                                 │   Type   │ Vulnerabilities │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ fleetrelay-java-dispatcher:ci (ubuntu 26.04)                           │  ubuntu  │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/app.jar                                                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/HikariCP-7.0.2.jar                                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/animal-sniffer-annotations-1.28.jar                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/checker-qual-3.55.1.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/commons-logging-1.3.6.jar                                      │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/error_prone_annotations-2.51.0.jar                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/failureaccess-1.0.3.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-config-0.1.0-SNAPSHOT.jar                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-contract-0.1.0-SNAPSHOT.jar                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-core-0.1.0-SNAPSHOT.jar                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-runtime-0.1.0-SNAPSHOT.jar                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/fleetrelay-store-0.1.0-SNAPSHOT.jar                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-api-1.86.0.jar                                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-protobuf-1.86.0.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-protobuf-lite-1.86.0.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/grpc-stub-1.86.0.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/guava-33.7.2-android.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/j2objc-annotations-3.1.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jackson-annotations-2.21.jar                                   │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jackson-core-3.1.8.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jackson-databind-3.1.8.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jakarta.annotation-api-3.0.0.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jspecify-1.0.1.jar                                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jsr305-3.0.2.jar                                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/jul-to-slf4j-2.0.20.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/lettuce-core-6.8.2.RELEASE.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/log4j-api-2.25.5.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/log4j-to-slf4j-2.25.5.jar                                      │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/logback-classic-1.5.38.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/logback-core-1.5.38.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/micrometer-commons-1.16.9.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/micrometer-observation-1.16.9.jar                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-buffer-4.2.20.Final.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-codec-base-4.2.20.Final.jar                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-codec-dns-4.2.20.Final.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-common-4.2.20.Final.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-handler-4.2.20.Final.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-resolver-4.2.20.Final.jar                                │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-resolver-dns-4.2.20.Final.jar                            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-4.2.20.Final.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-classes-epoll-4.2.20.Final.jar                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-native-epoll-4.2.20.Final-linux-aarch_64.jar   │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-native-epoll-4.2.20.Final-linux-x86_64.jar     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/netty-transport-native-unix-common-4.2.20.Final.jar            │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/postgresql-42.7.14.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/proto-google-common-protos-2.63.2.jar                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/protobuf-java-4.33.4.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/reactive-streams-1.0.4.jar                                     │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/reactor-core-3.8.9.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/redis-authx-core-0.1.1-beta2.jar                               │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/slf4j-api-2.0.20.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/snakeyaml-2.5.jar                                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-aop-7.0.11.jar                                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-beans-7.0.11.jar                                        │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-4.0.10.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-autoconfigure-4.0.10.jar                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-http-converter-4.0.10.jar                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-jackson-4.0.10.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-jarmode-tools-4.0.10.jar                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-servlet-4.0.10.jar                                 │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-tomcat-4.0.10.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-web-server-4.0.10.jar                              │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-boot-webmvc-4.0.10.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-context-7.0.11.jar                                      │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-core-7.0.11.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-expression-7.0.11.jar                                   │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-jdbc-7.0.11.jar                                         │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-tx-7.0.11.jar                                           │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-web-7.0.11.jar                                          │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/spring-webmvc-7.0.11.jar                                       │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/tomcat-embed-core-11.0.27.jar                                  │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/tomcat-embed-el-11.0.27.jar                                    │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ app/lib/tomcat-embed-websocket-11.0.27.jar                             │   jar    │        0        │
+├────────────────────────────────────────────────────────────────────────┼──────────┼─────────────────┤
+│ usr/bin/pebble                                                         │ gobinary │        0        │
+└────────────────────────────────────────────────────────────────────────┴──────────┴─────────────────┘
+Legend:
+- '-': Not scanned
+- '0': Clean (no security findings detected)
+
+
+📣 [34mNotices:[0m
+  - Version 0.77.0 of Trivy is now available, current version is 0.76.2
+
+To suppress version checks, run Trivy scans with the --skip-version-check flag
+
+exit 0
+JOB java-images service=dispatcher exit 0

@@ -10,6 +10,10 @@
   The default ledger is .local/state/frj-docker-lab/attempts.jsonl in the home directory of the password database
   (not $HOME). Labels starting with p3- use only the default ledger, are unique in it, and keep their output under
   build/<runner>/. Labels starting with p4- follow the same ledger rules and keep their output under build/perf/.
+  Labels starting with p5-, p6- or p7- (phases 5 to 7) follow the same ledger rules and keep their output under
+  build/perf/ whichever runner makes them (a phase-5 lab-run included). manifest_required(label) is the one rule that
+  says which of those labels must run inside a quiet window's manifest (FRJ_PERF_MANIFEST); phase-4 labels keep the
+  list in java/perf/perfkit.py.
 - Code fingerprint: SHA-256 over the sorted lines "<path> <SHA-256 of the file>" for every file git lists
   (cached, others, exclude-standard) except docs/ and the root README.md; deleted files are skipped.
 - Compose cleanup and residual check by the com.docker.compose.project label; image provenance by docker inspect.
@@ -45,7 +49,16 @@ import harness
 
 DEFAULT_LOCK = "/tmp/frj-docker-lab.lock"
 LEDGER_RELATIVE = pathlib.Path(".local/state/frj-docker-lab/attempts.jsonl")
-RESERVED = ("p3-", "p4-")
+LATER_PHASES = ("p5-", "p6-", "p7-")
+RESERVED = ("p3-", "p4-") + LATER_PHASES
+# Kinds of phase-5..7 label that run without a quiet window's manifest: p<phase>-<package>-cal-... is an A/A
+# calibration, p<phase>-<package>-st-... a self-test of a tooling or code package.
+MANIFEST_EXEMPT_KINDS = ("cal", "st")
+# The measuring packages of phase 5 (P5-6 to P5-11, PLAN-P5): their self-test infix exempts nothing, so a counted
+# phase-5 measurement cannot run without the quiet window's manifest under a -st- label. Phases 6 and 7 are not
+# planned yet; their measuring packages' evidence checks refuse -st- labels (docs/java-port/phase5/P5-1.md).
+MEASURING_PACKAGES = {"5": frozenset(range(6, 12))}
+LATER_LABEL = re.compile(r"^p([5-7])-([1-9][0-9]*)-([a-z0-9]+)-")
 RESULT_FILE = {
     "lab-run": "run.json",
     "lab-failover": "run.json",
@@ -148,7 +161,7 @@ def reserved(label):
 
 
 def reserved_prefix(label):
-    """The reserved prefix of label (p3- or p4-), or None."""
+    """The reserved prefix of label (p3- to p7-), or None."""
     for prefix in RESERVED:
         if label.startswith(prefix):
             return prefix
@@ -156,7 +169,7 @@ def reserved_prefix(label):
 
 
 def resolve_ledger(label, cli_ledger=None, env=None):
-    """The ledger an attempt (or, for evidence-complete, a prefix) uses. p3- and p4- labels take only the default one."""
+    """The ledger an attempt (or, for evidence-complete, a prefix) uses. p3- to p7- labels take only the default one."""
     env = os.environ if env is None else env
     env_ledger = env.get("FRJ_LAB_LEDGER")
     prefix = reserved_prefix(label)
@@ -215,7 +228,9 @@ def _append_line(handle, record):
 
 
 def ledger_start(path, record):
-    """Append a start line; for a p3- or p4- label refuse (SetupError) a label the ledger already holds. One lock covers both."""
+    """Append a start line; for a p3- to p7- label refuse (SetupError) a label the ledger already holds.
+
+    One lock covers both."""
     with _locked_ledger(path) as handle:
         if reserved(record["label"]):
             handle.seek(0)
@@ -295,12 +310,41 @@ def rel(root, path):
         return str(path)
 
 
+def later_phase(label):
+    """True for a label of phases 5 to 7 (p5-, p6-, p7-)."""
+    return str(label).startswith(LATER_PHASES)
+
+
+def manifest_required(label):
+    """Whether an attempt with this label must run with a quiet window's manifest (FRJ_PERF_MANIFEST).
+
+    One rule for every phase-5, phase-6 and phase-7 label, so that later packages never edit it: a label starting
+    with p5-, p6- or p7- requires the manifest unless it has the form p<phase>-<package>-cal-<rest> (an A/A
+    calibration) or p<phase>-<package>-st-<rest> (a self-test of a tooling or code package; the -st- form exempts
+    no phase-5 measuring package, P5-6 to P5-11, MEASURING_PACKAGES). Every other p5-, p6- or p7- label, a malformed
+    one included, requires it. Labels of phases 3 and 4 return False here: phase 4 keeps its own list
+    (java/perf/perfkit.py COUNTED_LABEL_PREFIXES)."""
+    label = str(label)
+    if not later_phase(label):
+        return False
+    match = LATER_LABEL.match(label)
+    if not match or match.group(3) not in MANIFEST_EXEMPT_KINDS:
+        return True
+    if match.group(3) == "st" and int(match.group(2)) in MEASURING_PACKAGES.get(match.group(1), ()):
+        return True
+    return False
+
+
 def default_out(root, runner, label):
+    """build/<runner>/<label>; build/perf/<label> for a phase-5, -6 or -7 label, whichever runner makes it."""
+    if later_phase(label):
+        return pathlib.Path(root) / "build" / "perf" / label
     return pathlib.Path(root) / "build" / runner / label
 
 
 def check_out_dir(root, runner, label, out):
-    """Refuse (SetupError) a directory that already holds a run, a p3- output outside build/<runner>/, and a p4- output outside build/perf/."""
+    """Refuse (SetupError) a directory that already holds a run, a p3- output outside build/<runner>/, a p4- output
+    outside build/perf/ or of a runner other than perf, and a p5-, p6- or p7- output outside build/perf/."""
     out = pathlib.Path(out)
     prefix = reserved_prefix(label)
     if prefix == "p3-":
@@ -313,6 +357,11 @@ def check_out_dir(root, runner, label, out):
         resolved = out.resolve()
         if runner != "perf" or resolved == base or base not in resolved.parents:
             raise SetupError(f"a p4- label keeps its output under build/perf/, not {out}")
+    elif prefix in LATER_PHASES:
+        base = (pathlib.Path(root) / "build" / "perf").resolve()
+        resolved = out.resolve()
+        if resolved == base or base not in resolved.parents:
+            raise SetupError(f"a {prefix} label keeps its output under build/perf/, not {out}")
     for name in RUN_FILES:
         if (out / name).exists():
             raise SetupError(f"{out} already holds {name}; use a new label")

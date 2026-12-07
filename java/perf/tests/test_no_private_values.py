@@ -1,4 +1,5 @@
-"""Fail when a value from the private configuration appears in the scanned trees."""
+"""Fail when a value from the private configuration appears in the scanned trees (java/perf/ and the docs and
+evidence of phases 4 to 7)."""
 import fnmatch
 import gzip
 import json
@@ -38,15 +39,22 @@ def needles_for(key, value):
     return found
 
 
-def scan_roots():
-    roots = [PERF]
-    phase4 = REPO / "docs" / "java-port" / "phase4"
-    if phase4.is_dir():
-        roots.append(phase4)
-    evidence = REPO / "docs" / "evidence"
+# Phases whose package docs (docs/java-port/phase<n>/) and evidence (docs/evidence/*-phase<n>-*/) are scanned.
+# Phases 5 to 7 were added once by P5-1 so that the later tooling packages need not edit this file.
+SCANNED_PHASES = ("4", "5", "6", "7")
+
+
+def scan_roots(repo=None):
+    repo = REPO if repo is None else pathlib.Path(repo)
+    roots = [repo / "java" / "perf"] if repo != REPO else [PERF]
+    for phase in SCANNED_PHASES:
+        docs = repo / "docs" / "java-port" / f"phase{phase}"
+        if docs.is_dir():
+            roots.append(docs)
+    evidence = repo / "docs" / "evidence"
     if evidence.is_dir():
         for child in sorted(evidence.iterdir()):
-            if child.is_dir() and fnmatch.fnmatch(child.name, "*-phase4-*"):
+            if child.is_dir() and any(fnmatch.fnmatch(child.name, f"*-phase{phase}-*") for phase in SCANNED_PHASES):
                 roots.append(child)
     return roots
 
@@ -73,10 +81,30 @@ class PrivateValuesTest(unittest.TestCase):
         self.assertTrue(packed.read_bytes().startswith(b"\x1f\x8b"))
         self.assertIn("zz-needle-tail", file_text(packed))
 
+    def test_scan_roots_cover_phases_4_to_7(self):
+        # Fails when the package docs or the evidence directories of phase 4, 5, 6 or 7 drop out of the scan,
+        # or when another phase's evidence is scanned.
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(tmp))
+        names = ["2026-12-05-phase4-closed-loop", "2026-12-07-phase5-instruments", "2026-12-08-phase6-cache",
+                 "2026-12-09-phase7-pool", "2026-11-28-phase2-verify", "2026-12-01-phase3-lab"]
+        for name in names:
+            (tmp / "docs" / "evidence" / name).mkdir(parents=True)
+        for phase in ("phase3", "phase4", "phase5", "phase6", "phase7"):
+            (tmp / "docs" / "java-port" / phase).mkdir(parents=True)
+        roots = [r.relative_to(tmp).as_posix() for r in scan_roots(tmp)]
+        self.assertEqual(roots, ["java/perf", "docs/java-port/phase4", "docs/java-port/phase5",
+                                 "docs/java-port/phase6", "docs/java-port/phase7",
+                                 "docs/evidence/2026-12-05-phase4-closed-loop",
+                                 "docs/evidence/2026-12-07-phase5-instruments",
+                                 "docs/evidence/2026-12-08-phase6-cache", "docs/evidence/2026-12-09-phase7-pool"])
+        self.assertEqual(scan_roots()[0], PERF)
+
     def test_no_private_values(self):
         # Fails when FRJ_PERF_PRIVATE is set and the file is missing, or when one of its string
         # values, the last two components of a path value, or a private_words entry occurs
-        # case-insensitively under java/perf/, docs/java-port/phase4/, or docs/evidence/*-phase4-*/.
+        # case-insensitively under java/perf/, docs/java-port/phase4/ to phase7/, or
+        # docs/evidence/*-phase4-*/ to *-phase7-*/.
         # Skips when the variable is unset. The failure names the key and the file, never the value.
         path = os.environ.get("FRJ_PERF_PRIVATE")
         if path is None:

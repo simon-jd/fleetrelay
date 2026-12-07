@@ -1,0 +1,1089 @@
+{
+  "runner": "perf",
+  "label": "p5-1-st-r3-gc-zgc",
+  "out": "build/perf/p5-1-st-r3-gc-zgc",
+  "worktree": "<repo>",
+  "start": "2026-12-07T13:14:47.543546Z",
+  "end": "2026-12-07T13:16:02.923937Z",
+  "verdict": "passed",
+  "exit_code": 0,
+  "failure": null,
+  "signal": null,
+  "runner_cpus": [
+    28,
+    29,
+    30,
+    31
+  ],
+  "fingerprint": "038af1d5a5026dfd299e6c63b8da985d1c3f2367d665e6298ab333e9d5572a51",
+  "git_sha": "463be08ceb3ddc57b9bab4ad3268024c6a6a139b",
+  "git_status": " M .gitignore\n M java/loadgen/selftest/runner.py\n M java/perf/closedloop/closedloop.py\n M java/perf/closedloop/run\n M java/perf/perfkit.py\n M java/perf/startup\n M java/perf/tests/test_no_private_values.py\n M java/scripts/evidence-complete\n M java/scripts/lab-run\n M java/scripts/labkit.py\n?? docs/evidence/2026-12-07-phase5-instruments/\n?? docs/java-port/phase5/\n?? java/loadgen/selftest/sweep.py\n?? java/loadgen/selftest/tests/test_p51_runner.py\n?? java/loadgen/selftest/tests/test_sweep.py\n?? java/perf/closedloop/tests/test_p51_labels.py\n?? java/perf/failover.py\n?? java/perf/headerload.py\n?? java/perf/jvmrec-default.jfc\n?? java/perf/jvmrec.py\n?? java/perf/modecli.py\n?? java/perf/tests/data/jvmrec/\n?? java/perf/tests/test_failover.py\n?? java/perf/tests/test_headerload.py\n?? java/perf/tests/test_jvmrec.py\n?? java/perf/tests/test_jvmrec_collect.py\n?? java/perf/tests/test_p51_callbacks.py\n?? java/perf/tests/test_p51_modecli.py\n?? java/perf/tests/test_p51_perfkit.py\n?? java/perf/tests/test_p51_startup.py\n?? java/perf/tests/test_variants.py\n?? java/perf/variants.py\n?? java/scripts/tests/test_lab_run_build_args.py\n?? java/scripts/tests/test_later_phase_labels.py\n",
+  "ledger": "default",
+  "jvm_record_plan": {
+    "control-api": [
+      "gc",
+      "jfr",
+      "nmt"
+    ],
+    "gateway-a": [
+      "gc",
+      "jfr"
+    ]
+  },
+  "kind": "java-only",
+  "side": "java",
+  "device_side": "go",
+  "override_sha256": "2fd64fdc910554898ed9502127f3518977744732334d205692474fc43666e3ff",
+  "overrides": {
+    "gateway_mem_limit_mib": 512,
+    "control_api_mem_limit_mib": 512,
+    "java_opts_append": {
+      "gateway-a": "-XX:+UseZGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=4m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "control-api": "-XX:+UseZGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=4m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics"
+    }
+  },
+  "java_tool_options": {
+    "gateway-a": {
+      "image": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp",
+      "appended": "-XX:+UseZGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=4m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "generated": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -XX:+UseZGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=4m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+    },
+    "control-api": {
+      "image": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp",
+      "appended": "-XX:+UseZGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=4m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics",
+      "generated": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -XX:+UseZGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=4m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics"
+    }
+  },
+  "parameters": {
+    "label": "p5-1-st-r3-gc-zgc",
+    "side": "java",
+    "mode": "open",
+    "sessions": 100,
+    "rate": 50.0,
+    "warmup_seconds": 10.0,
+    "steady_seconds": 30.0,
+    "gateway_mem_limit_mib": 512,
+    "control_api_mem_limit_mib": 512,
+    "java_opts": {
+      "gateway-a": "-XX:+UseZGC",
+      "control-api": "-XX:+UseZGC"
+    },
+    "jvm_records": {
+      "gateway-a": [
+        "gc",
+        "jfr"
+      ],
+      "control-api": [
+        "gc",
+        "jfr",
+        "nmt"
+      ]
+    }
+  },
+  "cpuset_plan": "lab",
+  "steps": [
+    {
+      "step": "flags-check",
+      "at": "2026-12-07T13:14:49.394551Z"
+    },
+    {
+      "step": "cpuset-check",
+      "at": "2026-12-07T13:14:51.704453Z"
+    },
+    {
+      "step": "loadgen",
+      "at": "2026-12-07T13:15:11.212369Z"
+    },
+    {
+      "step": "jvm-records",
+      "at": "2026-12-07T13:15:57.214027Z"
+    }
+  ],
+  "flags": {
+    "services": {
+      "gateway-a": {
+        "image_sha256": "41801ab198ce63f3c268077c85e6a959ec54109cc7fa4f0b373dd6e4f0678dec",
+        "generated_sha256": "b06d98c64c25d31024b514282f3f7baa1c8b296664adc74b015d84fde9b3b578",
+        "caps": [
+          {
+            "name": "ErrorFile",
+            "image": "/tmp/hs_err_pid%p.log",
+            "generated": "/tmp/hs_err_pid%p.log"
+          },
+          {
+            "name": "ExitOnOutOfMemoryError",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "InitialRAMPercentage",
+            "image": 25.0,
+            "generated": 25.0
+          },
+          {
+            "name": "MaxDirectMemorySize",
+            "image": 33554432,
+            "generated": 33554432
+          },
+          {
+            "name": "MaxMetaspaceSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MaxRAMPercentage",
+            "image": 50.0,
+            "generated": 50.0
+          },
+          {
+            "name": "PrintFlagsFinal",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "ReservedCodeCacheSize",
+            "image": 50331648,
+            "generated": 50331648
+          },
+          {
+            "name": "ThreadStackSize",
+            "image": 512,
+            "generated": 512
+          },
+          {
+            "name": "MaxHeapSize",
+            "image": 268435456,
+            "generated": 268435456
+          },
+          {
+            "name": "InitialHeapSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MinHeapSize",
+            "image": 8388608,
+            "generated": 8388608
+          },
+          {
+            "name": "MaxRAM",
+            "image": 536870912,
+            "generated": 536870912
+          }
+        ],
+        "limits": {
+          "cpuset": "4-5",
+          "nano_cpus": 1000000000,
+          "memory": 536870912
+        }
+      },
+      "control-api": {
+        "image_sha256": "7ed9260176bdfa4b9cc36c7a10b36601fd50572faaf6ec295f88182b1c277b27",
+        "generated_sha256": "d56d122e36e5a957dc35ce8dc8e1e9f03e3cb549a98785c08d3588a0bd55ec0c",
+        "caps": [
+          {
+            "name": "ErrorFile",
+            "image": "/tmp/hs_err_pid%p.log",
+            "generated": "/tmp/hs_err_pid%p.log"
+          },
+          {
+            "name": "ExitOnOutOfMemoryError",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "InitialRAMPercentage",
+            "image": 25.0,
+            "generated": 25.0
+          },
+          {
+            "name": "MaxDirectMemorySize",
+            "image": 33554432,
+            "generated": 33554432
+          },
+          {
+            "name": "MaxMetaspaceSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MaxRAMPercentage",
+            "image": 50.0,
+            "generated": 50.0
+          },
+          {
+            "name": "PrintFlagsFinal",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "ReservedCodeCacheSize",
+            "image": 50331648,
+            "generated": 50331648
+          },
+          {
+            "name": "ThreadStackSize",
+            "image": 512,
+            "generated": 512
+          },
+          {
+            "name": "MaxHeapSize",
+            "image": 268435456,
+            "generated": 268435456
+          },
+          {
+            "name": "InitialHeapSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MinHeapSize",
+            "image": 8388608,
+            "generated": 8388608
+          },
+          {
+            "name": "MaxRAM",
+            "image": 536870912,
+            "generated": 536870912
+          }
+        ],
+        "limits": {
+          "cpuset": "0-1",
+          "nano_cpus": 1000000000,
+          "memory": 536870912
+        }
+      }
+    }
+  },
+  "migrate_exit_code": 0,
+  "project": "frj-p5-1-st-r3-gc-zgc",
+  "services": {
+    "postgres": {
+      "container_id": "26b6facbafd7c2fc53628976cba4c74a39c12b22f45f1dbce1b84685ae3d07f0",
+      "name": "frj-p5-1-st-r3-gc-zgc-postgres-1",
+      "address": "192.168.192.3",
+      "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+      "started_at": "2026-12-07T13:14:52.337014354Z"
+    },
+    "redis": {
+      "container_id": "f87173ba6d6ed9ba51681c85a4490d3f2bbcaaed8759a3004d8ee7d340007fc3",
+      "name": "frj-p5-1-st-r3-gc-zgc-redis-1",
+      "address": "192.168.192.2",
+      "image_id": "sha256:30abb90e62f14b737010746def3ba99cc79fe19dcdb3d37b41f21fc62e7da19d",
+      "started_at": "2026-12-07T13:14:52.33558714Z"
+    },
+    "migrate": {
+      "container_id": "f3a5e057d3663081e9ec429df3a9d8d7b51928a093761b95acc01ddca670175c",
+      "name": "frj-p5-1-st-r3-gc-zgc-migrate-1",
+      "address": null,
+      "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+      "started_at": "2026-12-07T13:14:55.013080993Z",
+      "exit_code": 0
+    },
+    "control-api": {
+      "container_id": "7143a5d368872d474242a0c87f14f8633e2173a9bab70080a5892935de148d47",
+      "name": "frj-p5-1-st-r3-gc-zgc-control-api-1",
+      "address": "192.168.192.4",
+      "image_id": "sha256:c07da2a071c9beb7b3e9f60e66690b4ff6cffc9f335aa5736a83a93b5b04d7b1",
+      "started_at": "2026-12-07T13:14:55.636118511Z",
+      "ready_monotonic": 2526782.773896699,
+      "ready_wall_ns": 1796649310700967666,
+      "readyz_port": 8080
+    },
+    "dispatcher": {
+      "container_id": "9ceec9a81228d6897f554f5ca5887d7643be4cfccc9508da7f622ee2504dbf2b",
+      "name": "frj-p5-1-st-r3-gc-zgc-dispatcher-1",
+      "address": "192.168.192.7",
+      "image_id": "sha256:ad3d551813e91a84a1392421e63b5fe5f23edabdb161ca5d66b25c284f15d7ef",
+      "started_at": "2026-12-07T13:15:03.296447447Z",
+      "ready_monotonic": 2526782.781586214,
+      "ready_wall_ns": 1796649310708656363,
+      "readyz_port": 8082
+    },
+    "gateway-a": {
+      "container_id": "2f958341dfc25002a200df9f445391704472a5fe21563b95c5e61b536e64d94d",
+      "name": "frj-p5-1-st-r3-gc-zgc-gateway-a-1",
+      "address": "192.168.192.5",
+      "image_id": "sha256:5b48e363dd9c8666cf8fa0efeb97f6ecde518153970becfe18be92c426104c57",
+      "started_at": "2026-12-07T13:15:03.297857679Z",
+      "ready_monotonic": 2526782.795733112,
+      "ready_wall_ns": 1796649310722802992,
+      "readyz_port": 8081
+    },
+    "gateway-b": {
+      "container_id": "7c0789523daa88579a7f11e764ef9a28e334cfc58dc40fb2c8de41c98b442ec2",
+      "name": "frj-p5-1-st-r3-gc-zgc-gateway-b-1",
+      "address": "192.168.192.6",
+      "image_id": "sha256:5b48e363dd9c8666cf8fa0efeb97f6ecde518153970becfe18be92c426104c57",
+      "started_at": "2026-12-07T13:15:03.293408541Z",
+      "ready_monotonic": 2526782.810132843,
+      "ready_wall_ns": 1796649310737202453,
+      "readyz_port": 8081
+    },
+    "device-1": {
+      "container_id": "1ccb6d08f15c68aca2214a0a74e0b1ce5e1262490f3d4678a9838e839a4e673d",
+      "name": "frj-p5-1-st-r3-gc-zgc-device-1-1",
+      "address": "192.168.192.10",
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "started_at": "2026-12-07T13:15:09.954188737Z"
+    },
+    "device-2": {
+      "container_id": "b64924478dda08ea43fb986c4872fed28918908884d22c0fe9c63d6604152b8b",
+      "name": "frj-p5-1-st-r3-gc-zgc-device-2-1",
+      "address": "192.168.192.9",
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "started_at": "2026-12-07T13:15:09.946795826Z"
+    },
+    "device-3": {
+      "container_id": "749d67db09bdd17c0c276ea1d86dca25629ac996883fd57e1922906e693b2f8c",
+      "name": "frj-p5-1-st-r3-gc-zgc-device-3-1",
+      "address": "192.168.192.8",
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "started_at": "2026-12-07T13:15:09.949737517Z"
+    },
+    "device-4": {
+      "container_id": "e83c0e8c3200d176b12f5704a45fd9d37fb256be292dbbf20c0b455234f228ff",
+      "name": "frj-p5-1-st-r3-gc-zgc-device-4-1",
+      "address": "192.168.192.11",
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "started_at": "2026-12-07T13:15:09.952791304Z"
+    }
+  },
+  "verified_stack": {
+    "postgres": {
+      "HostConfig": {
+        "CpusetCpus": "8-11",
+        "NanoCpus": 2000000000,
+        "Memory": 536870912,
+        "PidsLimit": null
+      },
+      "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+      "cgroup": {
+        "cpuset.cpus.effective": "8-11",
+        "cpu.max": "200000 100000",
+        "memory.max": "536870912"
+      }
+    },
+    "redis": {
+      "HostConfig": {
+        "CpusetCpus": "12-13",
+        "NanoCpus": 1000000000,
+        "Memory": 268435456,
+        "PidsLimit": null
+      },
+      "image_id": "sha256:30abb90e62f14b737010746def3ba99cc79fe19dcdb3d37b41f21fc62e7da19d",
+      "cgroup": {
+        "cpuset.cpus.effective": "12-13",
+        "cpu.max": "100000 100000",
+        "memory.max": "268435456"
+      }
+    },
+    "migrate": {
+      "HostConfig": {
+        "CpusetCpus": "8-11",
+        "NanoCpus": 0,
+        "Memory": 0,
+        "PidsLimit": null
+      },
+      "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+      "exit_code": 0,
+      "cgroup": null
+    },
+    "control-api": {
+      "HostConfig": {
+        "CpusetCpus": "0-1",
+        "NanoCpus": 1000000000,
+        "Memory": 536870912,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:c07da2a071c9beb7b3e9f60e66690b4ff6cffc9f335aa5736a83a93b5b04d7b1",
+      "cgroup": {
+        "cpuset.cpus.effective": "0-1",
+        "cpu.max": "100000 100000",
+        "memory.max": "536870912"
+      }
+    },
+    "dispatcher": {
+      "HostConfig": {
+        "CpusetCpus": "2-3",
+        "NanoCpus": 1000000000,
+        "Memory": 268435456,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:ad3d551813e91a84a1392421e63b5fe5f23edabdb161ca5d66b25c284f15d7ef",
+      "cgroup": {
+        "cpuset.cpus.effective": "2-3",
+        "cpu.max": "100000 100000",
+        "memory.max": "268435456"
+      }
+    },
+    "gateway-a": {
+      "HostConfig": {
+        "CpusetCpus": "4-5",
+        "NanoCpus": 1000000000,
+        "Memory": 536870912,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:5b48e363dd9c8666cf8fa0efeb97f6ecde518153970becfe18be92c426104c57",
+      "cgroup": {
+        "cpuset.cpus.effective": "4-5",
+        "cpu.max": "100000 100000",
+        "memory.max": "536870912"
+      }
+    },
+    "gateway-b": {
+      "HostConfig": {
+        "CpusetCpus": "6-7",
+        "NanoCpus": 1000000000,
+        "Memory": 536870912,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:5b48e363dd9c8666cf8fa0efeb97f6ecde518153970becfe18be92c426104c57",
+      "cgroup": {
+        "cpuset.cpus.effective": "6-7",
+        "cpu.max": "100000 100000",
+        "memory.max": "536870912"
+      }
+    },
+    "device-1": {
+      "HostConfig": {
+        "CpusetCpus": "16",
+        "NanoCpus": 1000000000,
+        "Memory": 268435456,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "cgroup": {
+        "cpuset.cpus.effective": "16",
+        "cpu.max": "100000 100000",
+        "memory.max": "268435456"
+      }
+    },
+    "device-2": {
+      "HostConfig": {
+        "CpusetCpus": "17",
+        "NanoCpus": 1000000000,
+        "Memory": 268435456,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "cgroup": {
+        "cpuset.cpus.effective": "17",
+        "cpu.max": "100000 100000",
+        "memory.max": "268435456"
+      }
+    },
+    "device-3": {
+      "HostConfig": {
+        "CpusetCpus": "18",
+        "NanoCpus": 1000000000,
+        "Memory": 268435456,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "cgroup": {
+        "cpuset.cpus.effective": "18",
+        "cpu.max": "100000 100000",
+        "memory.max": "268435456"
+      }
+    },
+    "device-4": {
+      "HostConfig": {
+        "CpusetCpus": "19",
+        "NanoCpus": 1000000000,
+        "Memory": 268435456,
+        "PidsLimit": 128
+      },
+      "image_id": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+      "cgroup": {
+        "cpuset.cpus.effective": "19",
+        "cpu.max": "100000 100000",
+        "memory.max": "268435456"
+      }
+    }
+  },
+  "samplers": [
+    {
+      "kind": "cgroup",
+      "pid": 961207,
+      "csv": "samplers/cgroup.csv.gz"
+    },
+    {
+      "kind": "pgconn",
+      "pid": 961208,
+      "csv": "samplers/pgconn.csv.gz"
+    },
+    {
+      "kind": "host",
+      "pid": 961209,
+      "csv": "samplers/host.csv.gz"
+    }
+  ],
+  "plan_sha256": "0214b9d6da5a537d8145fedc9bb1039479406d94439672e8c2f1e57683cc49b1",
+  "checker_sha256": "61c4b9de3365e3fad828c52059bed61001311a32dc02f4aa81c7f240ba8ef345",
+  "pin": {
+    "sched_setaffinity": [
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
+    ],
+    "rlimit_nofile": "soft=hard"
+  },
+  "images_sha256": "a21d623961a75e797210a9b36e634174a6f789145e25c55e3f4b0df43fa57e1d",
+  "images_ids": {
+    "fleetrelay-perf-control-api:java-038af1d5a502": "sha256:c07da2a071c9beb7b3e9f60e66690b4ff6cffc9f335aa5736a83a93b5b04d7b1",
+    "fleetrelay-perf-stream-gateway:java-038af1d5a502": "sha256:5b48e363dd9c8666cf8fa0efeb97f6ecde518153970becfe18be92c426104c57",
+    "fleetrelay-perf-dispatcher:java-038af1d5a502": "sha256:ad3d551813e91a84a1392421e63b5fe5f23edabdb161ca5d66b25c284f15d7ef",
+    "fleetrelay-perf-device-sim:go-038af1d5a502": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a"
+  },
+  "jar": {
+    "dependencies": [
+      {
+        "jar": "java/loadgen/target/dependency/HdrHistogram-2.2.2.jar",
+        "sha256": "22d1d4316c4ec13a68b559e98c8256d69071593731da96136640f864fa14fad8"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/HikariCP-7.0.2.jar",
+        "sha256": "f1e612fa27345be3107a85431e8a8aeb205c15364ab2f2d411e40a9d7bb08095"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/animal-sniffer-annotations-1.28.jar",
+        "sha256": "9f13635596a6f8bd12f5557c3c88e0bb4ab15c314ed1c816f9172dae5897f917"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/annotations-4.1.1.4.jar",
+        "sha256": "ba734e1e84c09d615af6a09d33034b4f0442f8772dec120efb376d86a565ae15"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/checker-qual-3.55.1.jar",
+        "sha256": "857658c8bdcbff794949a8d9922f88d63ee3751c203c7cd7d21ea97f9e745288"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/commons-logging-1.3.6.jar",
+        "sha256": "f8ead8943401081dea0aa824b5b1ba40a0e4ed297a572a0f02258150a0b62357"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/error_prone_annotations-2.51.0.jar",
+        "sha256": "51a6d8348c7e307e47183859c07597dc8a2899c5d1b6f18a471bccaa3203d5cf"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/failureaccess-1.0.3.jar",
+        "sha256": "cbfc3906b19b8f55dd7cfd6dfe0aa4532e834250d7f080bd8d211a3e246b59cb"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/fleetrelay-contract-0.1.0-SNAPSHOT.jar",
+        "sha256": "eaeacc6ec396f7ad2226e2240748a9f1e9c6e85fb3cfa08c7458270e1b03561c"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/fleetrelay-core-0.1.0-SNAPSHOT.jar",
+        "sha256": "7b91d43ef7d1a5eb1387a6410281cc6505ef423f91d37ba05e787dd31cc0a30d"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/fleetrelay-store-0.1.0-SNAPSHOT.jar",
+        "sha256": "6832b0aac800580d4f94973703328d6182dc75cd2064e83abff7b61ebfae4c9a"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-api-1.86.0.jar",
+        "sha256": "3e048f3dc30deafb3e0439c6fdcedd52147aa410085d34284200a2f561938817"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-context-1.86.0.jar",
+        "sha256": "449dbd2f312f278cc0f75f46a7621f51de0f56f7fe6808453083f19df9830906"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-core-1.86.0.jar",
+        "sha256": "52ae254adab51964b8b9493bdfdc89355c5459a04e63d3a4b7f964f31b74064f"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-netty-1.86.0.jar",
+        "sha256": "eea254167d154640435866ac6607901179dc7594ba735565cc8a87a70d68da92"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-protobuf-1.86.0.jar",
+        "sha256": "ae40df2c07a21df6d0a89620fe2e1956bf7054b3778bd67c45d0a32089703d4e"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-protobuf-lite-1.86.0.jar",
+        "sha256": "cb88d44187f2cdddccf590953b4cc132342fd61e42e48722061b251e61ad033d"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-stub-1.86.0.jar",
+        "sha256": "ff4a45fa9bfbedf9f5cda3a2e9834d4da5ed32fc9ed003cc0823d69cd00a65f4"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/grpc-util-1.86.0.jar",
+        "sha256": "22dc43b43ed5d51e8ae22bfd363c00c8931486026285c50d66ee0531154dedf1"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/gson-2.13.2.jar",
+        "sha256": "dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/guava-33.7.2-android.jar",
+        "sha256": "b949fe975a32421c1a2633c07a4f1578b462f2f467668aa0a4023c5ff7c4a808"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/j2objc-annotations-3.1.jar",
+        "sha256": "84d3a150518485f8140ea99b8a985656749629f6433c92b80c75b36aba3b099b"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/jackson-annotations-2.21.jar",
+        "sha256": "53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/jackson-core-3.1.8.jar",
+        "sha256": "762caa009970e8c35527fcc2cfbde50afed0d6a195ee4a7fac22d80fea72c471"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/jackson-databind-3.1.8.jar",
+        "sha256": "2e7583c96f3eaf11591a727c75278b25a0f1227d29a7c5e8306f252f441bfb58"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/jspecify-1.0.1.jar",
+        "sha256": "070d75f261fe4c5b8202508366715f7f2d4660f88c8ef7e6d3575e48c9683b66"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/jsr305-3.0.2.jar",
+        "sha256": "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar",
+        "sha256": "b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-buffer-4.2.20.Final.jar",
+        "sha256": "794136fc6be78e44a286c2b1420a182e135c6d06eb8c397030c1551ee50acccd"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-codec-base-4.2.20.Final.jar",
+        "sha256": "5a66da26b86d7eecedd9e0d8fe0e22ef1733bbf873e476cb9b860afbed22210c"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-codec-compression-4.2.20.Final.jar",
+        "sha256": "7ebae4ac80c01e2d279d0e50d377bcdaf0cf8f2f65797e0578afc810a66ab57d"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-codec-http-4.2.20.Final.jar",
+        "sha256": "d08b0d473c48c61ebb2bc4d145111fa1777832aee4d2be1024891e904e36eaf5"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-codec-http2-4.2.20.Final.jar",
+        "sha256": "168790c8d10d2e7cc53fa08906162e3d6c23b4528e7d062eea328d4a281484c6"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-codec-socks-4.2.20.Final.jar",
+        "sha256": "8510f0ceee40a4254760b2927431e2403a6588c4068022e2440356acfc5e24c1"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-common-4.2.20.Final.jar",
+        "sha256": "5807fef7eb619bc0a5d1c0e6c83199ea9bca8503203a3eb73cfdccec2d215743"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-handler-4.2.20.Final.jar",
+        "sha256": "211dbbba074298046b37f841ad9ca89ed91968f6b9e97400c99ab4e6177b1f96"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-handler-proxy-4.2.20.Final.jar",
+        "sha256": "9fd508051bb39829117e4dbfa2d0b485aafb88d2d627ae6ec1fed5a3faa3842a"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-resolver-4.2.20.Final.jar",
+        "sha256": "cb7a6027e4f366fb28dcea7e1f7088ca16bd23c2cc38e8ddfdac77a77bd144dc"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-transport-4.2.20.Final.jar",
+        "sha256": "ff4f1f8158c714c1b485ef10cf2456fbd3c1b2930256b70287aeb7dc3ad94783"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/netty-transport-native-unix-common-4.2.20.Final.jar",
+        "sha256": "6f600d5cbd3ce39e50680de66b00d7e6a9652dac7d08a5b022101d717cb7fb52"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/perfmark-api-0.27.0.jar",
+        "sha256": "c7b478503ec524e55df19b424d46d27c8a68aeb801664fadd4f069b71f52d0f6"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/postgresql-42.7.14.jar",
+        "sha256": "73914527305a40cce504b0d3d90b23caf565136912d607ae8ae7c5895512332c"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/proto-google-common-protos-2.63.2.jar",
+        "sha256": "9a36be5b3b4736a3de22c9be2976cdc98a17700ecc19f2b679dcd0c6af703913"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/protobuf-java-4.33.4.jar",
+        "sha256": "3ca892fd6ea8b37d01bb6917dbc0bf2637548b756753f65a28d4f1d4d982347f"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/slf4j-api-2.0.20.jar",
+        "sha256": "7e1446499b359675d8aabe6af2de86b85e72ae8a2a932c0b40d0e5ba57097439"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/spring-beans-7.0.11.jar",
+        "sha256": "3e9e2d03bae9f4b728e776ce08e5a17dcdf88cf6b1dcd0ce2a9ecd98f36bac68"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/spring-core-7.0.11.jar",
+        "sha256": "0a062b6d1a31b75edb016f79ddb0c70387aa3b5331de0a3b768a70ed3e3aaf26"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/spring-jdbc-7.0.11.jar",
+        "sha256": "c8fa92f7112f8ceddef8b6410c7f6e99c1506a157f7139b19dece98c1fc72f37"
+      },
+      {
+        "jar": "java/loadgen/target/dependency/spring-tx-7.0.11.jar",
+        "sha256": "818670a3002427cbd3db1cf3c53a1e3b9635730547e178558a2fc13f5ab56d5f"
+      }
+    ],
+    "fingerprint": "038af1d5a5026dfd299e6c63b8da985d1c3f2367d665e6298ab333e9d5572a51",
+    "jar": "java/loadgen/target/loadgen.jar",
+    "jar_sha256": "f713bdd75abccccd7a1450d67027c18c7a0f496010d4f4332a37fea2dc951148",
+    "jdk": "openjdk version \"25.0.5.1\" 2026-11-17"
+  },
+  "addresses": {
+    "gateways": "192.168.192.5:9090,192.168.192.6:9090",
+    "control_api": "http://192.168.192.4:8080",
+    "database_url": "jdbc:postgresql://192.168.192.3:5432/fleetrelay?user=fleetrelay&password=lab-only&sslmode=disable",
+    "gateway-a": "192.168.192.5",
+    "gateway-b": "192.168.192.6",
+    "control-api": "192.168.192.4",
+    "postgres": "192.168.192.3"
+  },
+  "image_ids": {
+    "postgres": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+    "redis": "sha256:30abb90e62f14b737010746def3ba99cc79fe19dcdb3d37b41f21fc62e7da19d",
+    "migrate": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+    "control-api": "sha256:c07da2a071c9beb7b3e9f60e66690b4ff6cffc9f335aa5736a83a93b5b04d7b1",
+    "dispatcher": "sha256:ad3d551813e91a84a1392421e63b5fe5f23edabdb161ca5d66b25c284f15d7ef",
+    "gateway-a": "sha256:5b48e363dd9c8666cf8fa0efeb97f6ecde518153970becfe18be92c426104c57",
+    "gateway-b": "sha256:5b48e363dd9c8666cf8fa0efeb97f6ecde518153970becfe18be92c426104c57",
+    "device-1": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+    "device-2": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+    "device-3": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a",
+    "device-4": "sha256:9b61b17bf2ee9433ec83dc500b5cf2493272b32e674c88b5536f86607766ee7a"
+  },
+  "loadgen_argv": [
+    "java",
+    "--enable-native-access=ALL-UNNAMED",
+    "-XX:+UseZGC",
+    "-Xlog:gc*:file=build/perf/p5-1-st-r3-gc-zgc/loadgen/gc.log",
+    "-cp",
+    "java/loadgen/target/loadgen.jar:java/loadgen/target/dependency/*",
+    "dev.fleetrelay.loadgen.Loadgen",
+    "--gc-log",
+    "build/perf/p5-1-st-r3-gc-zgc/loadgen/gc.log",
+    "--output",
+    "build/perf/p5-1-st-r3-gc-zgc/loadgen",
+    "--gateways",
+    "192.168.192.5:9090,192.168.192.6:9090",
+    "--devices",
+    "100",
+    "--run",
+    "p5-1-st-r3-gc-zgc",
+    "--control-api",
+    "http://192.168.192.4:8080",
+    "--database-url",
+    "jdbc:postgresql://192.168.192.3:5432/fleetrelay?user=fleetrelay&password=lab-only&sslmode=disable",
+    "--operator-token",
+    "lab-operator-only",
+    "--rate",
+    "50",
+    "--warmup",
+    "10",
+    "--duration",
+    "40",
+    "--conn-csv-required"
+  ],
+  "loadgen_exit_code": 0,
+  "services_observed": {
+    "events": {},
+    "restart_count": {},
+    "oom_killed": []
+  },
+  "instrument_verdict": "within",
+  "jvm_records": {
+    "control-api": {
+      "container": "frj-p5-1-st-r3-gc-zgc-control-api-1",
+      "records": [
+        "gc",
+        "jfr",
+        "nmt"
+      ],
+      "bounds": {
+        "gc": 12582912,
+        "jfr": 16777216
+      },
+      "tmpfs_used_bytes": 442368,
+      "gc": {
+        "file": "control-api-gc.log.gz",
+        "bytes": 147663,
+        "gzip_bytes": 12677,
+        "sha256": "ec46c2196088a309e4f396af91f46838d88979780ac1ee65d37c229b20f00cc2",
+        "gzip_sha256": "4d5d7a6e64e673c2b7f6fc9993422e41ba00d4b7be5ea26d6e023fe3e92d2ee4",
+        "files": [
+          {
+            "path": "/tmp/frj-gc.log",
+            "bytes": 147663
+          }
+        ]
+      },
+      "jfr": {
+        "file": "control-api.jfr.gz",
+        "bytes": 256463,
+        "gzip_bytes": 71719,
+        "sha256": "3066b2e19e621eeddf59c8677f0d5fafb304da32e26acdcc632e084f02d58808",
+        "gzip_sha256": "cf6a7586976561f6ced7eef7e7c269b00342b262f3e1aaa52904ef6817c295df",
+        "method": "repository chunks",
+        "chunks": [
+          {
+            "path": "/tmp/frj-jfr/2026_12_07_13_14_56_7/2026_12_07_13_14_56.jfr",
+            "bytes": 256463,
+            "start_ns": 1796649296182879902,
+            "sealed": true
+          }
+        ],
+        "sealed": true,
+        "first_chunk_after_start_s": 0.547
+      },
+      "nmt": {
+        "file": "control-api-nmt.txt.gz",
+        "bytes": 4934,
+        "gzip_bytes": 1285,
+        "sha256": "32014f6d0d3cf952361ea0c9f6d13e5bcc2ea4ebeb63daeef2a75eef69e21c11",
+        "gzip_sha256": "8b7378471eb0fd7602ea52f8110b2db6afd2204271f274172a58cff8f5c79815",
+        "stop": "SIGTERM",
+        "stop_grace_s": 30,
+        "stop_seconds": 0.544,
+        "exit_code": 143,
+        "oom_killed": false,
+        "summary": {
+          "total": {
+            "reserved": 4610646495,
+            "committed": 359600607
+          },
+          "categories": {
+            "Java Heap": {
+              "reserved": 4294967296,
+              "committed": 224395264
+            },
+            "Class": {
+              "reserved": 118376310,
+              "committed": 8210294
+            },
+            "Thread": {
+              "reserved": 19623872,
+              "committed": 2994112
+            },
+            "Code": {
+              "reserved": 54513072,
+              "committed": 22810032
+            },
+            "GC": {
+              "reserved": 4059551,
+              "committed": 4059551
+            },
+            "Compiler": {
+              "reserved": 450752,
+              "committed": 450752
+            },
+            "Internal": {
+              "reserved": 1807892,
+              "committed": 1807892
+            },
+            "Other": {
+              "reserved": 30216,
+              "committed": 30216
+            },
+            "Symbol": {
+              "reserved": 10313911,
+              "committed": 10313911
+            },
+            "Native Memory Tracking": {
+              "reserved": 3886906,
+              "committed": 3886906
+            },
+            "Shared class space": {
+              "reserved": 16777216,
+              "committed": 13217792
+            },
+            "Arena Chunk": {
+              "reserved": 1134448,
+              "committed": 1134448
+            },
+            "Tracing": {
+              "reserved": 16095310,
+              "committed": 16095310
+            },
+            "Logging": {
+              "reserved": 32,
+              "committed": 32
+            },
+            "Statistics": {
+              "reserved": 128,
+              "committed": 128
+            },
+            "Arguments": {
+              "reserved": 20,
+              "committed": 20
+            },
+            "Module": {
+              "reserved": 167952,
+              "committed": 167952
+            },
+            "Safepoint": {
+              "reserved": 8192,
+              "committed": 8192
+            },
+            "Synchronization": {
+              "reserved": 1069504,
+              "committed": 1069504
+            },
+            "Serviceability": {
+              "reserved": 17675,
+              "committed": 17675
+            },
+            "Metaspace": {
+              "reserved": 67344560,
+              "committed": 48928944
+            },
+            "String Deduplication": {
+              "reserved": 680,
+              "committed": 680
+            },
+            "Object Monitors": {
+              "reserved": 1000,
+              "committed": 1000
+            }
+          },
+          "named": {
+            "java_heap": {
+              "reserved": 4294967296,
+              "committed": 224395264
+            },
+            "class": {
+              "reserved": 118376310,
+              "committed": 8210294
+            },
+            "metaspace": {
+              "reserved": 67344560,
+              "committed": 48928944
+            },
+            "thread": {
+              "reserved": 19623872,
+              "committed": 2994112
+            },
+            "code": {
+              "reserved": 54513072,
+              "committed": 22810032
+            },
+            "gc": {
+              "reserved": 4059551,
+              "committed": 4059551
+            },
+            "internal": {
+              "reserved": 1807892,
+              "committed": 1807892
+            },
+            "other": {
+              "reserved": 30216,
+              "committed": 30216
+            },
+            "nio_direct": {
+              "reserved": 30216,
+              "committed": 30216
+            }
+          }
+        },
+        "clients_stopped_first": [
+          {
+            "service": "device-1",
+            "container": "frj-p5-1-st-r3-gc-zgc-device-1-1",
+            "exit_code": 0,
+            "stop_seconds": 0.166
+          },
+          {
+            "service": "device-2",
+            "container": "frj-p5-1-st-r3-gc-zgc-device-2-1",
+            "exit_code": 0,
+            "stop_seconds": 0.144
+          },
+          {
+            "service": "device-3",
+            "container": "frj-p5-1-st-r3-gc-zgc-device-3-1",
+            "exit_code": 0,
+            "stop_seconds": 0.152
+          },
+          {
+            "service": "device-4",
+            "container": "frj-p5-1-st-r3-gc-zgc-device-4-1",
+            "exit_code": 0,
+            "stop_seconds": 0.132
+          }
+        ]
+      }
+    },
+    "gateway-a": {
+      "container": "frj-p5-1-st-r3-gc-zgc-gateway-a-1",
+      "records": [
+        "gc",
+        "jfr"
+      ],
+      "bounds": {
+        "gc": 12582912,
+        "jfr": 16777216
+      },
+      "tmpfs_used_bytes": 393216,
+      "gc": {
+        "file": "gateway-a-gc.log.gz",
+        "bytes": 100161,
+        "gzip_bytes": 9301,
+        "sha256": "bea15f7a0c89d1bd4a155210d325a75fec015c81ecb639c58f9afcd7548cd74f",
+        "gzip_sha256": "f566cb7b675c92754cfeb8d2fc66c8e1ae10a9a5a33afa55242f4a08e60a39c2",
+        "files": [
+          {
+            "path": "/tmp/frj-gc.log",
+            "bytes": 100161
+          }
+        ]
+      },
+      "jfr": {
+        "file": "gateway-a.jfr.gz",
+        "bytes": 257142,
+        "gzip_bytes": 71809,
+        "sha256": "9812735773311ab4ecdb23a62cf603b9a39ff33ed47ec7892ae64888c26fd791",
+        "gzip_sha256": "34adc1784e65d9ad96368e57c3eaefbe678d5d277160066f4728252c5a6721fb",
+        "method": "repository chunks",
+        "chunks": [
+          {
+            "path": "/tmp/frj-jfr/2026_12_07_13_15_03_7/2026_12_07_13_15_03.jfr",
+            "bytes": 257142,
+            "start_ns": 1796649303819873389,
+            "sealed": true
+          }
+        ],
+        "sealed": true,
+        "first_chunk_after_start_s": 0.522
+      }
+    }
+  },
+  "jvm_records_dir": "jvm",
+  "published": {
+    "at": "2026-12-07T15:06:09.271234Z",
+    "from": "build/perf/p5-1-st-r3-gc-zgc",
+    "skipped": [],
+    "rewrites": {
+      "compose-down.log": 3,
+      "compose-up.log": 3,
+      "host-state-after.txt": 1,
+      "host-state-before.txt": 1,
+      "run.json": 1,
+      "loadgen/loadgen.log": 1
+    },
+    "ledger_lines": 2
+  }
+}
