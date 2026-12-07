@@ -3,8 +3,8 @@
 attempt record.
 
 Usage:
-  java/scripts/lab-run --label L --image-set go|java [--service SERVICE=go|java]... [--build] [--out DIR]
-                       [--lock PATH] [--lock-timeout S] [--ledger PATH]
+  java/scripts/lab-run --label L --image-set go|java [--service SERVICE=go|java]... [--build [--build-arg K=V]...]
+                       [--out DIR] [--lock PATH] [--lock-timeout S] [--ledger PATH]
   java/scripts/lab-run publish --from DIR --to EVIDENCE_SUBDIR [--ledger PATH]
 
 SERVICE is a lab service of scripts/verify-docker-lab.py: control-api, gateway-a, gateway-b, dispatcher or
@@ -14,6 +14,19 @@ device-sim. The selection is passed to that script's own --image-set and --servi
 The run then requires every selected image it built to still resolve to the id recorded in image_builds; a different
 id fails the attempt (exit 2) before the topology starts, and the failure record names both ids. Without --build a
 missing image is a setup error and ids are not compared with image_builds.
+
+--build-arg K=V (repeatable, needs --build and at least one Java image in the selection) runs the reliability phase
+on a variant of the Java lab images: the lab script names every image <prefix><image>:candidate, so inside the host
+lock each selected Java image is built to that same tag from java-service.Dockerfile with the command
+scripts/build-docker-lab.py would run plus the --build-arg options (a build, never a retag); Go images are built as
+--build builds them. K must be in the allow-list: MAVEN_ARGS, plus the names java/perf/images lists in its
+LAB_BUILD_ARGS constant (read without running that file; the images tool owns the variant build arguments). A key
+outside the list, a repeated key or a value with a newline is refused (exit 2) before any attempt starts. run.json
+records build_args and each variant build (command, id) in image_builds. On every exit path, after the topology is
+removed, every Java image a variant build was started for is rebuilt with the default arguments
+(scripts/build-docker-lab.py --only), and default_rebuilds records each rebuilt id; a rebuild that fails or whose id
+cannot be verified makes the attempt exit 2, so no later lab run picks up a variant by accident. A p5-, p6- or p7-
+label keeps its output under build/perf/ (labkit).
 
 The run takes the host lock (labkit), refuses a used output directory (default build/lab-run/L) and a compose project
 frj-L that already has a container, network or volume, saves java/scripts/host-state, runs
@@ -32,6 +45,9 @@ the attempt's ledger lines go to ledger.jsonl, and a copy with the host or accou
 touching the evidence directory. Publishing an attempt again replaces its copy.
 """
 import argparse
+import ast
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pathlib
@@ -60,6 +76,132 @@ TABLES = ["devices", "device_sessions", "control_leases", "commands", "command_a
 RUNTIME_KEYS = {"control-api": "control-api", "dispatcher": "dispatcher", "gateway-a": "gateway-a",
                 "gateway-b": "gateway-b", "device-1": "device-sim"}
 COMPOSE_FILE = "tests/docker/compose.yml"
+BUILD_ARGS_ALWAYS = ("MAVEN_ARGS",)
+IMAGES_TOOL = "java/perf/images"
+LAB_BUILDER = "scripts/build-docker-lab.py"
+
+
+# --- variant build arguments ------------------------------------------------------------------------------------
+
+def allowed_build_args(root):
+    """Sorted allow-list: MAVEN_ARGS plus the LAB_BUILD_ARGS names of java/perf/images, read with ast (not run).
+
+    A LAB_BUILD_ARGS that is not a literal list or tuple of upper-case names is a setup error (SystemExit)."""
+    names = set(BUILD_ARGS_ALWAYS)
+    path = pathlib.Path(root) / IMAGES_TOOL
+    try:
+        tree = ast.parse(path.read_text())
+    except (OSError, SyntaxError, ValueError):
+        return sorted(names)
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]
+        else:
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "LAB_BUILD_ARGS" for t in targets):
+            continue
+        try:
+            value = ast.literal_eval(node.value)
+        except ValueError as exc:
+            raise SystemExit(f"{RUNNER}: {IMAGES_TOOL} LAB_BUILD_ARGS is not a literal: {exc}")
+        if not isinstance(value, (list, tuple)) or not all(
+                isinstance(v, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", v) for v in value):
+            raise SystemExit(f"{RUNNER}: {IMAGES_TOOL} LAB_BUILD_ARGS must list upper-case build argument names")
+        names |= set(value)
+    names.discard("SERVICE")
+    return sorted(names)
+
+
+def parse_build_args(items, allowed):
+    """{key: value} from K=V items; ValueError for a key outside allowed, a repeated key or a newline/NUL value."""
+    found = {}
+    for item in items or []:
+        key, sep, value = item.partition("=")
+        if not sep or key not in allowed:
+            raise ValueError(f"--build-arg {key!r} is not in the allow-list {allowed}")
+        if key in found:
+            raise ValueError(f"--build-arg {key} is given twice")
+        if "\n" in value or "\r" in value or "\0" in value:
+            raise ValueError(f"--build-arg {key} has a line break or NUL in its value")
+        found[key] = value
+    return found
+
+
+def lab_builder(root):
+    """scripts/build-docker-lab.py as a module (it only defines functions at import); its build_command is the one
+    command every lab image build uses."""
+    path = str(pathlib.Path(root) / LAB_BUILDER)
+    loader = importlib.machinery.SourceFileLoader("frj_lab_builder", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("frj_lab_builder", loader))
+    loader.exec_module(module)
+    return module
+
+
+def variant_build_command(builder, root, image_service, build_args, out):
+    """(command, image, log) of the lab's own Java build of image_service with the extra --build-arg options after
+    SERVICE=<service>; the image is the lab's candidate tag."""
+    command, image, _ = builder.build_command(image_service, "candidate", "java", pathlib.Path(root), None, out)
+    at = command.index("--build-arg") + 2
+    extra = [part for key in sorted(build_args) for part in ("--build-arg", f"{key}={build_args[key]}")]
+    return command[:at] + extra + command[at:], image, out / f"variant-java-{image_service}.log"
+
+
+def inspect_id(image, log):
+    with log.open("a") as output:
+        return labkit.image_id(image, output)
+
+
+def build_variants(attempt, root, jobs, build_args, out, builder=None, run=None, inspect=None):
+    """Build each Java job with the variant arguments; record each build in image_builds (with build_args), so the
+    run's image check compares against these ids. SetupError on any failure."""
+    builder = builder or lab_builder(root)
+    run = run or labkit.run_logged
+    inspect = inspect or inspect_id
+    builds = attempt.record.setdefault("image_builds", [])
+    directory = out / "image-build"
+    directory.mkdir(parents=True, exist_ok=True)
+    for image_service, image_set in jobs:
+        if image_set != "java":
+            continue
+        command, image, log = variant_build_command(builder, root, image_service, build_args, directory)
+        attempt.variant_jobs.append((image_service, image_set))
+        with attempt.stage(f"build variant java {image_service}", log):
+            code = run(command, log, root, timeout=3 * 3600, attempt=attempt)
+            entry = {"image": image, "exit_code": code, "log": attempt.relative_output(log),
+                     "command": [labkit.rel(root, c) if os.path.isabs(c) else c for c in command],
+                     "build_args": dict(build_args)}
+            builds.append(entry)
+            if code != 0:
+                raise labkit.SetupError(f"variant build of {image} exited {code}")
+            try:
+                entry["id"] = exported_image_id(log, image)
+            except ValueError as exc:
+                raise labkit.SetupError(f"cannot verify the variant build id of {image}: {exc}") from exc
+            inspected = inspect(image, log)
+            if inspected != entry["id"]:
+                raise labkit.SetupError(f"variant build of {image} exported {entry['id']} but resolves to {inspected}")
+            attempt.save()
+
+
+def restore_defaults(attempt, root, out, build=None):
+    """Rebuild every Java job a variant build was started for with the default arguments (build_images under
+    default_rebuilds). Returns the problems (an empty list when every default image was rebuilt and verified)."""
+    jobs = sorted(set(getattr(attempt, "variant_jobs", [])))
+    if not jobs:
+        return []
+    build = build or build_images
+    try:
+        build(attempt, root, jobs, out, key="default_rebuilds", subdir="default-rebuild")
+    except labkit.SetupError as exc:
+        return [f"default images not restored after the variant run: {exc}"]
+    rebuilt = attempt.record.get("default_rebuilds", [])
+    missing = [image_name(s, i) for i, s in jobs if not any(e.get("image") == image_name(s, i) and e.get("id")
+                                                            for e in rebuilt)]
+    if missing:
+        return [f"default images not restored after the variant run: {missing}"]
+    return []
 
 
 # --- selection and images (also used by lab-failover and console-e2e) -------------------------------------------
@@ -108,12 +250,13 @@ def exported_image_id(path, image):
     raise ValueError(f"no completed image export for {image} in {path.name}")
 
 
-def build_images(attempt, root, jobs, out):
-    """Build each job with scripts/build-docker-lab.py --only; record command, exit and id. SetupError on failure."""
-    builds = attempt.record.setdefault("image_builds", [])
+def build_images(attempt, root, jobs, out, key="image_builds", subdir="image-build"):
+    """Build each job with scripts/build-docker-lab.py --only; record command, exit and id under record[key]
+    (default image_builds). SetupError on failure."""
+    builds = attempt.record.setdefault(key, [])
     for image_service, image_set in jobs:
-        target = out / "image-build" / f"{image_set}-{image_service}"
-        log = out / "image-build" / f"{image_set}-{image_service}.log"
+        target = out / subdir / f"{image_set}-{image_service}"
+        log = out / subdir / f"{image_set}-{image_service}.log"
         command = [sys.executable, str(root / "scripts" / "build-docker-lab.py"), "--only", image_service,
                    "--image-set", image_set, "--output", str(target)]
         with attempt.stage(f"build {image_set} {image_service}", log):
@@ -282,6 +425,15 @@ def run(args, root=None):
     label = harness.require_label(args.label)
     selection = parse_selection(args.image_set, args.service)
     images = selected_images(selection)
+    try:
+        build_args = parse_build_args(getattr(args, "build_arg", None), allowed_build_args(root))
+        if build_args and not args.build:
+            raise ValueError("--build-arg needs --build")
+        if build_args and "java" not in selection.values():
+            raise ValueError("--build-arg applies to Java images; the selection has none")
+    except ValueError as exc:
+        print(f"{RUNNER}: {exc}", file=sys.stderr)
+        return 2
     out = pathlib.Path(args.out) if args.out else labkit.default_out(root, RUNNER, label)
     if not out.is_absolute():
         out = (root / out).resolve()
@@ -298,8 +450,10 @@ def run(args, root=None):
     attempt = labkit.Attempt(RUNNER, label, out, root, ledger, extra={
         "image_set": args.image_set, "overrides": list(args.service), "services": selection, "build": bool(args.build),
         "command": [labkit.rel(root, c) for c in command],
+        **({"build_args": build_args} if build_args else {}),
     })
     attempt.owns_project = False
+    attempt.variant_jobs = []
 
     def body(attempt):
         rec = attempt.record
@@ -312,7 +466,12 @@ def run(args, root=None):
                 raise labkit.SetupError("java/scripts/host-state failed")
         rec["versions"] = labkit.tool_versions()
         if args.build:
-            build_images(attempt, root, build_jobs(selection), out)
+            jobs = build_jobs(selection)
+            if build_args:
+                build_images(attempt, root, [j for j in jobs if j[1] != "java"], out)
+                build_variants(attempt, root, jobs, build_args, out)
+            else:
+                build_images(attempt, root, jobs, out)
         ids = resolve_ids(attempt, images.values())
         rec["images"] = {service: {"name": name, "id": ids[name]} for service, name in images.items()}
         attempt.save()
@@ -338,7 +497,12 @@ def run(args, root=None):
                 raise labkit.CheckFailed("; ".join(problems))
         return 0
 
-    cleanup = make_cleanup(project, compose_cmd, root, out, lambda: (raw / "reliability-compose.log").is_file())
+    remove = make_cleanup(project, compose_cmd, root, out, lambda: (raw / "reliability-compose.log").is_file())
+
+    def cleanup(attempt):
+        problems = list(remove(attempt) or [])
+        return problems + restore_defaults(attempt, root, out)
+
     code = labkit.run_attempt(attempt, body, cleanup, labkit.lock_path(args.lock), args.lock_timeout)
     print(f"{RUNNER}: {label} exit {code} ({attempt.record.get('verdict')})")
     return code
@@ -382,6 +546,7 @@ def parser():
     p.add_argument("--image-set", required=True, choices=sorted(PREFIX))
     p.add_argument("--service", action="append", default=[], metavar="SERVICE=SET")
     p.add_argument("--build", action="store_true")
+    p.add_argument("--build-arg", action="append", default=[], metavar="K=V")
     p.add_argument("--out", default=None)
     p.add_argument("--lock", default=None)
     p.add_argument("--lock-timeout", type=float, default=3600)

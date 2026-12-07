@@ -51,16 +51,26 @@ READYZ = {"control-api": 8080, "gateway-a": 8081, "gateway-b": 8081, "dispatcher
 # migrate is a one-shot dependency of the long-running services. `up -d --wait` lists only those,
 # so an exited migrate does not fail --wait. Compose still starts it from depends_on.
 LONG_RUNNING_SERVICES = tuple(service for service in STACK_SERVICES if service != "migrate")
+# dispatcher_mem_limit_mib and gateway_cpus were added by P5-1 (scope 4).
 OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan",
-                 "java_opts_append")
-VARIANT_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan", "image_set")
+                 "java_opts_append", "dispatcher_mem_limit_mib", "gateway_cpus")
+VARIANT_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan", "image_set",
+                "dispatcher_mem_limit_mib", "gateway_cpus")
 # The flat override keys (not java_opts_append). control_api_mem_limit_mib was added by P4-16 (P4-5 AM1 item 1).
-FLAT_OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan")
+FLAT_OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan",
+                      "dispatcher_mem_limit_mib", "gateway_cpus")
 # Fields a prereg.json cell may carry (P4-16). fingerprint and image_ids stay top-level.
 CELL_FIELDS = ("parameters", "overrides", "limits", "cpusets")
+# P5-1 scope 2: a cell may also carry its own comparison (kind, variant key and the two variant values), so one
+# prereg.json holds the variant cells of an experiment and their A/A calibration cell. Phase-4 cells carry none.
+CELL_VARIANT_FIELDS = ("kind", "variant_key", "variants")
+# Phase-4 counted labels. Phase-5 to phase-7 labels follow labkit.manifest_required (one rule, P5-1 scope 1b).
 COUNTED_LABEL_PREFIXES = ("p4-4-", "p4-5-", "p4-7-")
 ALWAYS_CAPS = ("MaxHeapSize", "InitialHeapSize", "MinHeapSize", "MaxRAM", "ThreadStackSize")
-KINDS = ("go-vs-java", "java-only", "aa")
+# java-aa (P5-1 scope 2): the A/A calibration of a Java-only variant, which may carry java_opts_append (the
+# variant's own options, equal on both halves); aa keeps refusing it.
+KINDS = ("go-vs-java", "java-only", "aa", "java-aa")
+JAVA_KINDS = ("java-only", "java-aa")
 _PAIR_OTHER = {"go": "java", "java": "go", "A": "B", "B": "A"}
 PREREG_FIELDS = ("fingerprint", "image_ids", "cpusets", "limits", "overrides", "parameters")
 SERVICE_IMAGE = {
@@ -97,7 +107,13 @@ LAB_CPUSETS = {
 PLANS = {
     "lab": dict(LAB_CPUSETS),
     "control-api-2cpu": dict(LAB_CPUSETS, **{"control-api": "0-1,14-15"}),
+    # P5-1 scope 4, used only with gateway_cpus 2: the lab plan's free set is 14-15 (one performance core), and each
+    # gateway gets one of its logical CPUs next to its own core. CPUs 20-31 stay with the load generators and the
+    # runner.
+    "gateways-2cpu": dict(LAB_CPUSETS, **{"gateway-a": "4-5,14", "gateway-b": "6-7,15"}),
 }
+# gateway_cpus value -> the cpuset plan it runs with. As a variant key gateway_cpus carries its plan along.
+GATEWAY_CPU_PLANS = {1: "lab", 2: "gateways-2cpu"}
 
 
 class _Missing:
@@ -368,7 +384,12 @@ def _require_int(name, value):
     return value
 
 
-def _check_cpu_plan(control_api_cpus, cpuset_plan):
+def _check_cpu_plan(control_api_cpus, cpuset_plan, gateway_cpus=None):
+    if gateway_cpus is not None:
+        _check_gateway_cpu_plan(control_api_cpus, cpuset_plan, gateway_cpus)
+        return
+    if cpuset_plan == "gateways-2cpu":
+        raise SetupError("cpuset plan gateways-2cpu is accepted only with gateway_cpus 2")
     if control_api_cpus is None and cpuset_plan is None:
         return
     if control_api_cpus is not None:
@@ -387,6 +408,28 @@ def _check_cpu_plan(control_api_cpus, cpuset_plan):
         raise SetupError("control_api_cpus 1 is accepted only with cpuset plan lab")
 
 
+def _check_gateway_cpu_plan(control_api_cpus, cpuset_plan, gateway_cpus):
+    """gateway_cpus (P5-1 scope 4): 1 with plan lab, 2 with plan gateways-2cpu, always named with its plan.
+
+    control_api_cpus may join only as 1 with plan lab (the lab's own values); a two-CPU control-api and two-CPU
+    gateways are not combined (the free set is too small for both).
+    """
+    _require_int("gateway_cpus", gateway_cpus)
+    if gateway_cpus not in GATEWAY_CPU_PLANS:
+        raise SetupError("gateway_cpus must be 1 or 2")
+    if cpuset_plan is None:
+        raise SetupError("gateway_cpus and cpuset_plan are set together")
+    if cpuset_plan not in PLANS:
+        raise SetupError(f"unknown cpuset plan {cpuset_plan}")
+    if cpuset_plan != GATEWAY_CPU_PLANS[gateway_cpus]:
+        raise SetupError(f"gateway_cpus {gateway_cpus} is accepted only with cpuset plan "
+                         f"{GATEWAY_CPU_PLANS[gateway_cpus]}")
+    if control_api_cpus is not None:
+        _require_int("control_api_cpus", control_api_cpus)
+        if not (control_api_cpus == 1 and cpuset_plan == "lab"):
+            raise SetupError("control_api_cpus is combined with gateway_cpus only as 1 with cpuset plan lab")
+
+
 def _env_for(service, image_envs, inspect_env, image_tags):
     if image_envs is not None and service in image_envs:
         return image_envs[service]
@@ -397,7 +440,8 @@ def _env_for(service, image_envs, inspect_env, image_tags):
 
 def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None, control_api_cpus=None,
                   cpuset_plan=None, java_opts_append=None, kind=None, image_set=None, device_side="go",
-                  experiment_parameters=None, image_envs=None, inspect_env=None, image_tags=None, **extra):
+                  experiment_parameters=None, image_envs=None, inspect_env=None, image_tags=None,
+                  dispatcher_mem_limit_mib=None, gateway_cpus=None, **extra):
     """Build the per-run compose override from named parameters. Any other parameter is refused.
 
     device_side defaults to go: device simulators stay the Go image unless a run says otherwise.
@@ -422,7 +466,11 @@ def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None,
         _require_int("control_api_mem_limit_mib", control_api_mem_limit_mib)
         if control_api_mem_limit_mib <= 0:
             raise SetupError("control_api_mem_limit_mib must be an int greater than 0")
-    _check_cpu_plan(control_api_cpus, cpuset_plan)
+    if dispatcher_mem_limit_mib is not None:
+        _require_int("dispatcher_mem_limit_mib", dispatcher_mem_limit_mib)
+        if dispatcher_mem_limit_mib <= 0:
+            raise SetupError("dispatcher_mem_limit_mib must be an int greater than 0")
+    _check_cpu_plan(control_api_cpus, cpuset_plan, gateway_cpus)
     if java_opts_append:
         if kind in ("go-vs-java", "aa"):
             raise SetupError(f"{kind} refuses java_opts_append")
@@ -453,6 +501,17 @@ def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None,
             "cpuset": PLANS[cpuset_plan]["control-api"],
         })
         parameters["control_api_cpus"] = control_api_cpus
+        parameters["cpuset_plan"] = cpuset_plan
+    if dispatcher_mem_limit_mib is not None:
+        document["services"]["dispatcher"] = {"mem_limit": f"{dispatcher_mem_limit_mib}m"}
+        parameters["dispatcher_mem_limit_mib"] = dispatcher_mem_limit_mib
+    if gateway_cpus is not None:
+        for service in ("gateway-a", "gateway-b"):
+            document["services"].setdefault(service, {}).update({
+                "cpus": gateway_cpus,
+                "cpuset": PLANS[cpuset_plan][service],
+            })
+        parameters["gateway_cpus"] = gateway_cpus
         parameters["cpuset_plan"] = cpuset_plan
     if java_opts_append:
         parameters["java_opts_append"] = {}
@@ -585,7 +644,7 @@ def _image_set_entries(prereg):
     """
     if not isinstance(prereg, dict):
         return None
-    if prereg.get("kind") != "java-only" or prereg.get("variant_key") != "image_set":
+    if prereg.get("kind") not in JAVA_KINDS or prereg.get("variant_key") != "image_set":
         return None
     variants = prereg.get("variants")
     if not isinstance(variants, dict):
@@ -601,7 +660,7 @@ def _image_set_entries(prereg):
 
 def _with_variant(prereg, run, field):
     expected = copy.deepcopy(prereg[field])
-    if prereg.get("kind") != "java-only":
+    if prereg.get("kind") not in JAVA_KINDS:
         return expected
     key = prereg.get("variant_key")
     if not key:
@@ -611,7 +670,11 @@ def _with_variant(prereg, run, field):
     if variant not in variants:
         raise CheckFailed("variant differs")
     value = variants[variant]
-    if field == "overrides" and (key in FLAT_OVERRIDE_KEYS or key.startswith("java_opts_append.")):
+    if key == "gateway_cpus" and field in ("limits", "cpusets", "overrides"):
+        if field == "overrides":
+            _assign_override(expected, key, value)
+        _gateway_cpus_variant(expected, field, value)
+    elif field == "overrides" and (key in FLAT_OVERRIDE_KEYS or key.startswith("java_opts_append.")):
         _assign_override(expected, key, value)
     elif field == "limits" and key == "gateway_mem_limit_mib":
         for service in ("gateway-a", "gateway-b"):
@@ -622,9 +685,35 @@ def _with_variant(prereg, run, field):
         if not isinstance(expected.get("control-api"), dict) or "memory" not in expected["control-api"]:
             raise CheckFailed("limits missing control-api memory")
         expected["control-api"]["memory"] = _require_int(key, value) * 1024**2
+    elif field == "limits" and key == "dispatcher_mem_limit_mib":
+        if not isinstance(expected.get("dispatcher"), dict) or "memory" not in expected["dispatcher"]:
+            raise CheckFailed("limits missing dispatcher memory")
+        expected["dispatcher"]["memory"] = _require_int(key, value) * 1024**2
     elif field == "parameters" and key != "image_set" and key in prereg[field]:
         expected[key] = value
     return expected
+
+
+def _gateway_cpus_variant(expected, field, value):
+    """gateway_cpus as a variant key carries its cpuset plan (GATEWAY_CPU_PLANS): the plan override, the two
+    gateways' cpusets and their CPU limit follow the variant's value."""
+    if isinstance(value, bool) or value not in GATEWAY_CPU_PLANS:
+        raise CheckFailed("gateway_cpus differs")
+    plan = PLANS[GATEWAY_CPU_PLANS[value]]
+    if field == "overrides":
+        expected["cpuset_plan"] = GATEWAY_CPU_PLANS[value]
+        return
+    for service in ("gateway-a", "gateway-b"):
+        if field == "cpusets":
+            if service not in expected:
+                raise CheckFailed(f"cpusets missing {service}")
+            expected[service] = plan[service]
+        else:
+            if not isinstance(expected.get(service), dict) or "nano_cpus" not in expected[service]:
+                raise CheckFailed(f"limits missing {service} nano_cpus")
+            expected[service]["nano_cpus"] = value * 1_000_000_000
+            if "cpuset" in expected[service]:
+                expected[service]["cpuset"] = plan[service]
 
 
 def check_prereg(path, run):
@@ -671,7 +760,7 @@ def cell_view(prereg, cell):
     if not isinstance(entry, dict):
         raise CheckFailed(f"prereg_cell differs: prereg.json has no cell {cell}")
     view = dict(prereg)
-    for field in CELL_FIELDS:
+    for field in CELL_FIELDS + CELL_VARIANT_FIELDS:
         if field in entry:
             view[field] = copy.deepcopy(entry[field])
     return view
@@ -690,7 +779,8 @@ def _check_prereg_values(prereg, run):
             if entry is None:
                 raise CheckFailed("variant differs")
             expected = entry.get("image_ids")
-        elif field in ("limits", "overrides", "parameters"):
+        elif field in ("limits", "overrides", "parameters") or (
+                field == "cpusets" and prereg.get("variant_key") == "gateway_cpus"):
             expected = _with_variant(prereg, run, field)
         else:
             expected = prereg[field]
@@ -759,6 +849,14 @@ def derive_kind(variant_a_image_set, variant_b_image_set, prereg=None):
     right = image_set_identity(variant_b_image_set)
     if {left[0], right[0]} == {"go", "java"}:
         return "go-vs-java"
+    # P5-1: the A/A calibration of a Java-only variant is declared, never inferred: one Java image set on both
+    # halves, a variant key, and variants A and B equal (the calibrated variant's value).
+    if isinstance(prereg, dict) and prereg.get("kind") == "java-aa" and left == right and left[0] == "java":
+        key = prereg.get("variant_key")
+        variants = prereg.get("variants")
+        if (isinstance(key, str) and _variant_key_ok(key) and isinstance(variants, dict)
+                and "A" in variants and "B" in variants and variants["A"] == variants["B"]):
+            return "java-aa"
     # The same Java images can also carry a preregistered parameter experiment.
     if left == right and left[0] == "java" and prereg:
         key = prereg.get("variant_key")
@@ -883,6 +981,9 @@ def check_pair(run_a, run_b, prereg):
     if derived == "aa":
         _same_image_rules(run_a, run_b, allow_image_set_difference=False)
         return
+    if derived == "java-aa":
+        _java_aa_rules(run_a, run_b, prereg)
+        return
     if kind != "java-only":
         raise SetupError(f"unknown attempt kind {kind}")
     key = prereg.get("variant_key")
@@ -899,7 +1000,28 @@ def check_pair(run_a, run_b, prereg):
     left, right = _flat(run_a), _flat(run_b)
     left.pop(key, None)
     right.pop(key, None)
+    if key == "gateway_cpus":
+        for run, flat in ((run_a, left), (run_b, right)):
+            if flat.pop("cpuset_plan", MISSING) != GATEWAY_CPU_PLANS.get(_parameter_value(run, key)):
+                raise CheckFailed("cpuset_plan differs")
     diff = _first_diff(left, right)
+    if diff:
+        raise CheckFailed(f"{diff} differs")
+
+
+def _java_aa_rules(run_a, run_b, prereg):
+    """java-aa: both halves carry the calibrated variant's value of the variant key (java_opts_append allowed and
+    equal), on the same Java image set, and differ in nothing else."""
+    key = prereg.get("variant_key")
+    variants = prereg.get("variants") or {}
+    if {run_a.get("variant"), run_b.get("variant")} != {"A", "B"}:
+        raise CheckFailed("variant differs")
+    for run in (run_a, run_b):
+        if not _matches_variant_value(run, key, variants[run["variant"]]):
+            raise CheckFailed(f"{key} differs")
+    if image_set_identity(run_a) != image_set_identity(run_b):
+        raise CheckFailed("image_set differs")
+    diff = _first_diff(_flat(run_a), _flat(run_b))
     if diff:
         raise CheckFailed(f"{diff} differs")
 
@@ -931,13 +1053,17 @@ def read_proc_starttime(pid, read_text=None):
 
 
 def counted_label(label):
-    return str(label).startswith(COUNTED_LABEL_PREFIXES)
+    """A phase-4 counted label (COUNTED_LABEL_PREFIXES), or a phase-5 to phase-7 label that
+    labkit.manifest_required names (every p5-, p6-, p7- label except p<n>-<k>-cal- and p<n>-<k>-st-)."""
+    label = str(label)
+    return label.startswith(COUNTED_LABEL_PREFIXES) or labkit.manifest_required(label)
 
 
 def resolve_manifest(label, manifest, env):
     """Manifest path from an explicit argument or FRJ_PERF_MANIFEST.
 
-    A label that begins with p4-4-, p4-5- or p4-7- is refused when the variable is unset.
+    A label that begins with p4-4-, p4-5- or p4-7-, or a counted p5-/p6-/p7- label (counted_label), is refused
+    when the variable is unset.
     An explicit path may override the variable once the variable is set.
     """
     env = os.environ if env is None else env
@@ -1741,7 +1867,7 @@ def _pair_run(prereg, variant, letter, kind):
         "overrides": overrides if isinstance(overrides, dict) else {},
         "parameters": parameters if isinstance(parameters, dict) else {},
         "fingerprint": variant.get("fingerprint", prereg.get("fingerprint")),
-        "cpusets": copy.deepcopy(variant.get("cpusets", prereg.get("cpusets"))),
+        "cpusets": copy.deepcopy(_pair_cpusets(prereg, variant, letter)),
         "limits": copy.deepcopy(limits),
     }
     if source is not None:
@@ -1750,6 +1876,15 @@ def _pair_run(prereg, variant, letter, kind):
     else:
         run["image_ids"] = copy.deepcopy(variant.get("image_ids", prereg.get("image_ids")))
     return run
+
+
+def _pair_cpusets(prereg, variant, letter):
+    """The variant's cpusets, else prereg.json's; a gateway_cpus variant takes its plan's cpusets (P5-1)."""
+    if "cpusets" in variant:
+        return variant["cpusets"]
+    if prereg.get("variant_key") == "gateway_cpus" and prereg.get("kind") in JAVA_KINDS:
+        return _with_variant(prereg, {"variant": letter}, "cpusets")
+    return prereg.get("cpusets")
 
 
 def _only_pairs(only_pairs, n):
@@ -2078,6 +2213,50 @@ def stop_samplers(attempt, timeout=10):
     attempt.sampler_procs = []
 
 
+def _jvmrec():
+    directory = str(pathlib.Path(__file__).resolve().parent)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import jvmrec
+    return jvmrec
+
+
+def jvm_record_plan(override_parameters):
+    """{service: [record kinds]} the run's java_opts_append asks for (jvmrec.plan_for); {} when it asks for none.
+
+    A run without java_opts_append (every phase-4 run but the Java-only self-test cells) never loads jvmrec.
+    """
+    appended = (override_parameters or {}).get("java_opts_append")
+    if not appended:
+        return {}
+    return _jvmrec().plan_for(appended)
+
+
+def collect_jvm_records(attempt, plan, records, code=0, collect=None):
+    """Read the planned JVM records before teardown, in the step jvm-records, into <attempt>/jvm/ and run.json's
+    jvm_records; the stack's device-sim containers are passed as the clients to stop before an NMT stop. A missing or truncated record fails the attempt (CheckFailed, exit 1); when measure already
+    returned a failing code, the read error is recorded as jvm_records_error and the measure failure stands."""
+    jvmrec = _jvmrec()
+    collect = collect or jvmrec.collect
+    with attempt.stage("jvm-records"):
+        try:
+            # The device simulators are the stack's gRPC clients: they are stopped before an NMT stop (jvmrec).
+            clients = [service for service in DEVICE_SERVICES if service in (records or {})]
+            # The bounds come from the options actually appended (a cell may preregister other rotation sizes).
+            appended = (attempt.record.get("overrides") or {}).get("java_opts_append") or None
+            attempt.record["jvm_records"] = collect(attempt.out / "jvm", plan, records, clients=clients,
+                                                    appended=appended)
+            attempt.record["jvm_records_dir"] = "jvm"
+        except jvmrec.RecordError as exc:
+            if code != 0:
+                attempt.record["jvm_records_error"] = str(exc)
+                return
+            attempt.fail_step("jvm-records", exc, exit_code=1)
+            raise CheckFailed(f"jvm-records: {exc}") from exc
+        finally:
+            attempt.save()
+
+
 def _run_pair_measurement(label, **payload):
     extra = {name: payload[name] for name in _PAIR_HOOKS if payload.get(name) is not None}
     return run_measurement(
@@ -2108,7 +2287,7 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
                     inspect_env=None, image_tags=None, body=None, stack_file=None, cpuset_plan=None,
                     print_flags=None, run_compose=None, variant=None, measure=None,
                     set_affinity=None, get_affinity=None, save_host_state=None, inspect_image=None,
-                    prereg_cell=None):
+                    prereg_cell=None, jvm_collect=None):
     """One perf attempt: lock, begin, optional manifest, override, prereg, up, verify_stack, samplers, down on every path.
 
     images.json is required unless `body` replaces the default body. The process is pinned to
@@ -2117,7 +2296,7 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
     after down is a cleanup problem. When prereg_path is set, the allowed flag names are
     prereg.json's experiment_parameters; a caller list that differs is refused before anything starts.
     Cpusets are checked against the named plan before up. Limits come from the base file plus the
-    override. Counted labels (p4-4-, p4-5-, p4-7-) require FRJ_PERF_MANIFEST.
+    override. Counted labels (p4-4-, p4-5-, p4-7-, and counted p5-/p6-/p7- labels) require FRJ_PERF_MANIFEST.
     When measure is given, the default body calls measure(attempt, records) after the samplers start.
     None from that call is exit code 0; any other return value is int(code). An exception propagates
     to the attempt runner, and the cleanup still stops the samplers and takes the stack down.
@@ -2126,6 +2305,9 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
     P4-16: prereg_cell names the prereg.json cell this run is compared with (cell_view), checked when
     prereg.json is read and again before up, and recorded in run.json. The values verify_stack read are
     recorded in run.json as verified_stack.
+    P5-1: when a service's java_opts_append holds the options java/perf/jvmrec.py writes (GC log, JFR, NMT), the
+    default body reads those records out of the running containers after measure returns and before teardown, and
+    records them in run.json as jvm_records (collect_jvm_records); `jvm_collect` replaces jvmrec.collect in tests.
     """
     if body is None and images is None:
         raise SetupError("images.json is required")
@@ -2202,6 +2384,9 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
             kwargs["image_tags"] = tags
             kwargs.setdefault("inspect_env", inspect_env or docker_image_env)
         made = make_override(**kwargs)
+        jvm_plan = jvm_record_plan(made["parameters"])
+        if jvm_plan:
+            current.record["jvm_record_plan"] = jvm_plan
         if made["document"]["services"]:
             path, digest = write_override(current.out, made["document"])
             state["override"] = path
@@ -2281,9 +2466,16 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
             current.save()
         start_samplers(current, records, current.out / "samplers", inspect_container=docker_inspect_container)
         if measure is None:
-            return 0
-        code = measure(current, records)
-        return 0 if code is None else int(code)
+            code = 0
+        else:
+            code = measure(current, records)
+            code = 0 if code is None else int(code)
+        if jvm_plan:
+            # The samplers cover the measurement only: the read-out (docker exec) and the SIGTERM stop for the
+            # native-memory summary come after it. stop_samplers is a no-op on cleanup's second call.
+            stop_samplers(current)
+            collect_jvm_records(current, jvm_plan, records, code, collect=jvm_collect)
+        return code
 
     def execute(current):
         if planned_digest is not None and current.record.get("prereg_sha256") != planned_digest:

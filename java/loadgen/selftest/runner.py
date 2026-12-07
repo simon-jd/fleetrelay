@@ -15,6 +15,15 @@ perf ``parameters`` then hold only the preregistered values and the runner's own
 ``--only-pair`` for a single-pair repeat); ``--control-api-mem-limit-mib``; ``idle --sessions 0`` (a hold
 without a load generator, ``hold/hold.json``); ``--pre-idle-seconds`` (a hold after the service records and the
 connection sampler start, before the load); and ``scrape`` (``scrape.py``, ``scrape/``).
+
+P5-1 options (each refused with a phase-3 or phase-4 label, so those labels run exactly as before): labels ``p5-``,
+``p6-`` and ``p7-`` (labkit's later phases; a label that labkit.manifest_required names, every one but
+``p<n>-<k>-cal-`` and ``p<n>-<k>-st-``, needs ``--prereg``); ``--java-opts SERVICE=OPTIONS`` and ``--jvm-record
+SERVICE=KIND[,KIND]`` (perfkit's ``java_opts_append``; the record options are java/perf/jvmrec.py's, so perfkit reads
+the GC log, JFR recording and native-memory summary out of the running containers before teardown);
+``--experiment-parameter NAME`` (a JVM flag whose final value may change); ``--dispatcher-mem-limit-mib`` and
+``--gateway-cpus`` (with its cpuset plan); ``--variant A|B`` (a single run of one variant of a Java-only prereg
+cell); and ``sweep`` (open-loop levels up a session schedule until one does not hold, ``sweep.py``).
 """
 
 from __future__ import annotations
@@ -46,6 +55,9 @@ WALL_PER_SESSION_S = 0.1
 KILL_WAIT_S = 10
 SAMPLE_INTERVAL_S = 1.0
 LABEL_PREFIXES = ("p4-3-", "p4-5-", "p4-16-", "p4-7-", "p4-17-")
+# P5-1: phase-5 to phase-7 labels (labkit's reserved later phases). Which of them need --prereg is labkit's one rule,
+# manifest_required: every such label except p<n>-<k>-cal-... and p<n>-<k>-st-....
+LATER_LABEL_PREFIXES = ("p5-", "p6-", "p7-")
 PREREG_REQUIRED_PREFIX = "p4-5-"
 PREREG_EXEMPT_PREFIX = "p4-5-cal-"
 # (counted prefix, calibration prefix): a counted label needs --prereg, its calibration labels do not (P4-17).
@@ -63,6 +75,13 @@ CELL_PARAMETER_KEYS = (
 )
 SCHEDULE_KEYS = ("pairs", "first")
 OVERRIDE_FIELDS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib")
+# P5-1 single-run options, accepted only with a later-phase label (I1: p3-/p4- invocations are unchanged).
+LATER_FIELDS = ("java_opts", "jvm_records", "experiment_parameters", "dispatcher_mem_limit_mib", "gateway_cpus",
+                "variant", "sweep")
+# gateway_cpus value -> its cpuset plan (perfkit.GATEWAY_CPU_PLANS; a test keeps the two equal).
+GATEWAY_CPU_PLANS = {1: "lab", 2: "gateways-2cpu"}
+VARIANTS = ("A", "B")
+JAVA_KINDS = ("java-only", "java-aa")
 # The CloseWatch carry-over scrapes these services' /metrics and /readyz (control-api is not scraped).
 SCRAPE_SERVICES = (("dispatcher", 8082), ("gateway-a", 8081), ("gateway-b", 8081))
 SCRAPE_PATHS = ("/metrics", "/readyz")
@@ -71,17 +90,28 @@ SCRAPE_PATHS = ("/metrics", "/readyz")
 def label_problem(label: str, prereg) -> str | None:
     """Why the runner refuses ``label`` (or a label prefix), or None."""
     label = str(label)
-    if not label.startswith(LABEL_PREFIXES):
-        return f"label {label} must start with " + ", ".join(LABEL_PREFIXES)
+    if not label.startswith(LABEL_PREFIXES + LATER_LABEL_PREFIXES):
+        return f"label {label} must start with " + ", ".join(LABEL_PREFIXES + LATER_LABEL_PREFIXES)
     if prereg_required(label) and not prereg:
+        if later_label(label):
+            return (f"label {label} is a counted label (p5-, p6-, p7- other than p<n>-<k>-cal- and p<n>-<k>-st-) "
+                    "and needs --prereg")
         counted = "P4-5" if label.startswith(PREREG_REQUIRED_PREFIX) else "P4-7"
         return f"label {label} is a counted {counted} label and needs --prereg"
     return None
 
 
+def later_label(label: str) -> bool:
+    """A phase-5, -6 or -7 label (P5-1)."""
+    return str(label).startswith(LATER_LABEL_PREFIXES)
+
+
 def prereg_required(label: str) -> bool:
-    """True for a counted label (p4-5-, p4-7-) that is not one of its calibration labels (p4-5-cal-, p4-7-cal-)."""
+    """True for a counted label (p4-5-, p4-7-) that is not one of its calibration labels (p4-5-cal-, p4-7-cal-), and
+    for a p5-, p6- or p7- label that labkit.manifest_required names (P5-1)."""
     label = str(label)
+    if later_label(label):
+        return bool(load_labkit(repo_root()).manifest_required(label))
     return any(label.startswith(counted) and not label.startswith(calibration)
                for counted, calibration in PREREG_RULES)
 
@@ -118,6 +148,29 @@ def load_perfkit():
     spec = importlib.util.spec_from_file_location("frj_perfkit", path)
     if spec is None or spec.loader is None:
         return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_jvmrec():
+    """java/perf/jvmrec.py of this repository (the record options perfkit recognises)."""
+    path = repo_root() / "java" / "perf" / "jvmrec.py"
+    spec = importlib.util.spec_from_file_location("frj_jvmrec", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"jvmrec is not available at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_sweep():
+    path = HERE / "sweep.py"
+    spec = importlib.util.spec_from_file_location("frj_loadgen_sweep", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"sweep.py is not available at {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -204,6 +257,13 @@ class AttemptSpec:
         prereg: str | None = None,
         prereg_cell: str | None = None,
         pair: int | None = None,
+        java_opts: dict | None = None,
+        jvm_records: dict | None = None,
+        experiment_parameters: list | None = None,
+        dispatcher_mem_limit_mib: int | None = None,
+        gateway_cpus: int | None = None,
+        variant: str | None = None,
+        sweep: dict | None = None,
     ):
         self.label = label
         self.side = side
@@ -227,6 +287,16 @@ class AttemptSpec:
         self.prereg = prereg
         self.prereg_cell = prereg_cell
         self.pair = pair
+        # P5-1 (later-phase labels only): java_opts {service: options}, jvm_records {service: [kinds]},
+        # experiment_parameters [flag names], the two overrides, the variant of a Java-only prereg cell, and the
+        # sweep this attempt is a level of ({schedule, threshold_us, metric, rate_per_session, index}).
+        self.java_opts = java_opts
+        self.jvm_records = jvm_records
+        self.experiment_parameters = experiment_parameters
+        self.dispatcher_mem_limit_mib = dispatcher_mem_limit_mib
+        self.gateway_cpus = gateway_cpus
+        self.variant = variant
+        self.sweep = sweep
 
     def copy(self, **changes) -> "AttemptSpec":
         values = dict(vars(self))
@@ -248,21 +318,104 @@ class AttemptSpec:
         return "loadgen"
 
     def prereg_parameters(self) -> dict:
-        """The run parameters compared with prereg.json: no label, side, cell or override."""
+        """The run parameters compared with prereg.json: no label, side, cell or override.
+
+        A sweep level (P5-1) is compared with the sweep's preregistered parameters, the same for every level: the
+        schedule, threshold and metric in place of the level's session count (and the per-session rate in place of
+        the level's rate when the sweep scales it).
+        """
         data = {"mode": self.mode}
         for key in CELL_PARAMETER_KEYS[1:]:
             value = getattr(self, key)
+            if self.sweep is not None and (key == "sessions" or (
+                    key == "rate" and self.sweep.get("rate_per_session") is not None)):
+                continue
             if key == "rest_read":
                 if value:
                     data[key] = True
             elif value is not None:
                 data[key] = value
+        if self.sweep is not None:
+            data.update(sweep_schedule=list(self.sweep["schedule"]), sweep_threshold_us=self.sweep["threshold_us"],
+                        sweep_metric=self.sweep["metric"])
+            if self.sweep.get("rate_per_session") is not None:
+                data["sweep_rate_per_session"] = self.sweep["rate_per_session"]
         return data
+
+    def later_values(self) -> dict:
+        """The P5-1 options this spec sets (empty for every phase-3 and phase-4 invocation)."""
+        return {key: getattr(self, key) for key in LATER_FIELDS if getattr(self, key) not in (None, {}, [])}
+
+    def java_opts_append(self) -> dict:
+        """perfkit's java_opts_append: --java-opts, then the record options jvmrec writes for --jvm-record."""
+        appended = {service: str(opts) for service, opts in (self.java_opts or {}).items()}
+        if self.jvm_records:
+            jvmrec = load_jvmrec()
+            for service, kinds in self.jvm_records.items():
+                options = jvmrec.options_text(list(kinds))
+                appended[service] = f"{appended[service]} {options}" if appended.get(service) else options
+        return appended
+
+    def override_kwargs(self) -> dict | None:
+        """The perfkit overrides this spec names, or None (the frozen P4-3 call)."""
+        override = None
+        if self.gateway_mem_limit_mib is not None:
+            override = {"gateway_mem_limit_mib": self.gateway_mem_limit_mib}
+        if self.control_api_mem_limit_mib is not None:
+            override = dict(override or {}, control_api_mem_limit_mib=self.control_api_mem_limit_mib)
+        if self.dispatcher_mem_limit_mib is not None:
+            override = dict(override or {}, dispatcher_mem_limit_mib=self.dispatcher_mem_limit_mib)
+        if self.gateway_cpus is not None:
+            override = dict(override or {}, gateway_cpus=self.gateway_cpus,
+                            cpuset_plan=GATEWAY_CPU_PLANS.get(self.gateway_cpus))
+        appended = self.java_opts_append()
+        if appended:
+            override = dict(override or {}, java_opts_append=appended)
+        return override
+
+    def later_problem(self) -> str | None:
+        """Why the P5-1 options cannot run as given, or None."""
+        values = self.later_values()
+        if not values:
+            return None
+        if not later_label(self.label):
+            return f"{', '.join(sorted(values))} need a p5-, p6- or p7- label"
+        for key in ("dispatcher_mem_limit_mib", "gateway_cpus"):
+            value = getattr(self, key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+                return f"{key} must be an int greater than 0"
+        if self.gateway_cpus is not None and self.gateway_cpus not in GATEWAY_CPU_PLANS:
+            return "gateway_cpus must be 1 or 2"
+        if self.variant is not None and self.variant not in VARIANTS:
+            return "variant must be A or B"
+        if self.variant is not None and not self.prereg:
+            return "--variant needs --prereg (the variant of a Java-only prereg cell)"
+        if (self.java_opts or self.jvm_records) and self.side != "java":
+            return "--java-opts and --jvm-record need side java"
+        for service, opts in (self.java_opts or {}).items():
+            if not isinstance(opts, str) or not opts.strip() or opts != opts.strip():
+                return f"--java-opts for {service} must be a non-empty options string"
+        if self.jvm_records:
+            jvmrec = load_jvmrec()
+            for service, kinds in self.jvm_records.items():
+                try:
+                    jvmrec.options_for(list(kinds))
+                except ValueError as exc:
+                    return f"--jvm-record {service}: {exc}"
+        if self.experiment_parameters is not None and not all(
+                isinstance(name, str) and name for name in self.experiment_parameters):
+            return "experiment parameters must be flag names"
+        if self.sweep is not None and self.mode != "open":
+            return "a sweep level is an open-loop attempt"
+        return None
 
     def problem(self) -> str | None:
         """A new option with a value the runner cannot run, or None. Frozen P4-3 invocations are not checked."""
         if self.mode not in MODES:
             return f"mode {self.mode} is not one of {', '.join(MODES)}"
+        later = self.later_problem()
+        if later:
+            return later
         if self.pre_idle_seconds is not None and (_not_number(self.pre_idle_seconds) or self.pre_idle_seconds < 0):
             return "pre_idle_seconds must be a number of seconds >= 0"
         for key in OVERRIDE_FIELDS:
@@ -316,6 +469,9 @@ class AttemptSpec:
             value = getattr(self, key)
             if value is not None:
                 data[key] = value
+        # P5-1 keys appear only when set (later-phase labels only).
+        for key, value in self.later_values().items():
+            data[key] = value
         return data
 
 
@@ -922,6 +1078,9 @@ def _measure_body(spec: AttemptSpec, attempt, records: dict, root: Path, run_dir
     attempt.record["plan_sha256"] = sha256_bytes(plan_bytes)
     attempt.record["checker_sha256"] = sha256_bytes(checker_bytes)
     attempt.record["pin"] = {"sched_setaffinity": list(PIN_CPUS), "rlimit_nofile": "soft=hard"}
+    if spec.sweep is not None:
+        # P5-1: the level's place in the sweep, so each level's attempt is read on its own.
+        attempt.record["sweep"] = dict(spec.sweep, sessions=spec.sessions, rate=spec.rate)
     images_raw = Path(images_path).read_bytes()
     images_published = publishable_images(images_raw, root)
     attempt.record["images_sha256"] = sha256_bytes(images_published)
@@ -1229,17 +1388,15 @@ def execute_attempt(spec: AttemptSpec, *, measurement=None, root: Path | None = 
     if rejected:
         print(rejected, file=sys.stderr)
         return 2
+    setup_errors = ()
     if measurement is None:
         kit = load_perfkit()
         if kit is None:
             print("perfkit.py is not available", file=sys.stderr)
             return 2
         measurement = kit.run_measurement
-    override = None
-    if spec.gateway_mem_limit_mib is not None:
-        override = {"gateway_mem_limit_mib": spec.gateway_mem_limit_mib}
-    if spec.control_api_mem_limit_mib is not None:
-        override = dict(override or {}, control_api_mem_limit_mib=spec.control_api_mem_limit_mib)
+        setup_errors = (kit.SetupError,)
+    override = spec.override_kwargs()
 
     def measure(attempt, records):
         return run_measure(spec, attempt, records, root, Path(images_path))
@@ -1250,20 +1407,44 @@ def execute_attempt(spec: AttemptSpec, *, measurement=None, root: Path | None = 
         extra = {"prereg_path": str(Path(spec.prereg).expanduser().resolve()), "planned_digest": planned}
         if spec.prereg_cell is not None:
             extra["prereg_cell"] = spec.prereg_cell
+    kind = single_run_kind(spec, prereg_doc if spec.prereg else None)
+    if spec.variant is not None:
+        extra["variant"] = spec.variant
+    if spec.experiment_parameters is not None:
+        extra["experiment_parameters"] = list(spec.experiment_parameters)
     with in_root(root, [handed]):
-        code = measurement(
-            spec.label,
-            side=spec.side,
-            kind="go-vs-java",
-            device_side=DEVICE_SIDE,
-            override_kwargs=override,
-            parameters=spec.prereg_parameters() if spec.prereg else spec.parameters(),
-            images=handed,
-            root=root,
-            measure=measure,
-            **extra,
-        )
+        try:
+            code = measurement(
+                spec.label,
+                side=spec.side,
+                kind=kind,
+                device_side=DEVICE_SIDE,
+                override_kwargs=override,
+                parameters=spec.prereg_parameters() if spec.prereg else spec.parameters(),
+                images=handed,
+                root=root,
+                measure=measure,
+                **extra,
+            )
+        except setup_errors as exc:
+            # A refusal perfkit raises before compose (for example FRJ_PERF_MANIFEST unset for a counted label) is
+            # one line on stderr instead of a traceback with local paths; the exit code stays 1, as before.
+            print(f"run refused: {exc}", file=sys.stderr)
+            return 1
     return 0 if code is None else int(code)
+
+
+def single_run_kind(spec: AttemptSpec, prereg_doc) -> str:
+    """The attempt kind of a single run: the frozen go-vs-java, unless the run is one variant of a Java-only prereg
+    cell (that cell's kind) or appends JVM options (java-only: perfkit refuses java_opts_append on go-vs-java)."""
+    if isinstance(prereg_doc, dict):
+        cells = prereg_doc.get("cells")
+        view = cells.get(spec.prereg_cell) if isinstance(cells, dict) and spec.prereg_cell is not None else prereg_doc
+        if isinstance(view, dict) and view.get("kind", prereg_doc.get("kind")) in JAVA_KINDS and spec.later_values():
+            return view.get("kind", prereg_doc.get("kind"))
+    if spec.variant is not None or spec.java_opts or spec.jvm_records:
+        return "java-only"
+    return "go-vs-java"
 
 
 def spec_from_prereg_cell(parameters: dict, cell: str | None, overrides: dict | None) -> AttemptSpec:
@@ -1370,6 +1551,20 @@ def cmd_pairs(prereg, cell, prefix: str, *, images=None, only_pairs=None, measur
         if kit is None:
             print("perfkit.py is not available", file=sys.stderr)
             return 2
+    cell_kind = entry.get("kind", prereg_doc.get("kind"))
+    variant_key = entry.get("variant_key", prereg_doc.get("variant_key"))
+    variant_values = entry.get("variants", prereg_doc.get("variants"))
+    if cell_kind in JAVA_KINDS and variant_key not in (None, "image_set"):
+        # P5-1 Scope 2: a Java-only cell whose variant key is an override (java_opts_append.<service>, a memory
+        # limit, gateway_cpus) hands each variant the cell's overrides with that variant's value, as perfkit's prereg
+        # comparison expects them; run_pairs takes a variant's overrides from the variant when it names them.
+        view = kit.cell_view(prereg_doc, cell)
+        for letter in variants:
+            try:
+                variants[letter]["overrides"] = kit._with_variant(view, {"variant": letter}, "overrides")
+            except kit.CheckFailed as exc:
+                print(f"pairs refused: {exc}", file=sys.stderr)
+                return 2
     inner = _guarded(measurement if measurement is not None else kit._run_pair_measurement)
 
     def runner_call(label, **kwargs):
@@ -1382,6 +1577,11 @@ def cmd_pairs(prereg, cell, prefix: str, *, images=None, only_pairs=None, measur
 
     def measure(attempt, records):
         spec = template.copy(label=attempt.label, side=attempt.record["side"], pair=attempt.record.get("pair"))
+        letter = attempt.record.get("variant")
+        if (cell_kind in JAVA_KINDS and variant_key in OVERRIDE_FIELDS and isinstance(variant_values, dict)
+                and letter in variant_values):
+            # P5-1: the runner's own record of a Java-only half carries that variant's memory limit, as perfkit's.
+            spec = spec.copy(**{variant_key: variant_values[letter]})
         return run_measure(spec, attempt, records, root, Path(variant_images(attempt)))
 
     def variant_images(attempt):
@@ -1408,6 +1608,99 @@ def cmd_pairs(prereg, cell, prefix: str, *, images=None, only_pairs=None, measur
     for label, code in zip(labels, codes):
         print(f"{label:<44} {code:6d}  {'passed' if code == 0 else 'failed'}")
     return 0 if all(code == 0 for code in codes) else 1
+
+
+def sweep_summary_path(root: Path, prefix: str) -> Path:
+    """build/perf/<prefix>sweep.json: beside the level attempts, not an attempt itself."""
+    return Path(root) / "build" / "perf" / f"{prefix}sweep.json"
+
+
+def level_summary(root: Path, label: str):
+    """The level attempt's loadgen summary.json, or None."""
+    path = load_labkit(root).default_out(root, "perf", label) / "loadgen" / "summary.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def cmd_sweep(template: AttemptSpec, prefix: str, schedule, threshold_us, *, metric="receipt",
+              rate_per_session=None, images=None, measurement=None, root: Path | None = None, summary_of=None,
+              out=None) -> int:
+    """P5-1 Scope 5: open-loop levels up ``schedule`` (session counts), one attempt per level labelled
+    ``<prefix>s<sessions>``, until the first level that does not hold (sweep.py's rule: exit 0, summary not void and
+    without failure, steady-window p99 of ``metric`` at most ``threshold_us``, no timeout, receipt-less failure or
+    error). Every level run is an attempt. The rate is the same at every level, or ``rate_per_session`` times the
+    level's sessions. With --prereg the digest is read once, before the first level, and every level is compared
+    with the sweep's preregistered parameters (AttemptSpec.prereg_parameters). The decision goes to
+    build/perf/<prefix>sweep.json (or ``out``) and is printed; exit 0 when the sweep ran (whatever level held), 2
+    when nothing could start, 1 when a level could not be run at all."""
+    sweep = load_sweep()
+    try:
+        levels = sweep.check_plan(schedule, threshold_us, metric)
+    except sweep.SweepError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if rate_per_session is not None and (_not_number(rate_per_session) or rate_per_session <= 0):
+        print("rate_per_session must be a number greater than 0", file=sys.stderr)
+        return 2
+    if (rate_per_session is None) == (template.rate is None):
+        print("a sweep needs exactly one of --rate and --rate-per-session", file=sys.stderr)
+        return 2
+    # A phase-3 or phase-4 prefix is refused below: the sweep record is a P5-1 option (later_problem).
+    refused = label_problem(prefix, template.prereg)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 2
+    root = Path(root) if root is not None else repo_root()
+    plan = {"schedule": levels, "threshold_us": threshold_us, "metric": metric, "rate_per_session": rate_per_session}
+    first = template.copy(label=sweep.level_label(prefix, levels[0]), mode="open", sessions=levels[0],
+                          rate=template.rate if rate_per_session is None else rate_per_session * levels[0],
+                          sweep=dict(plan, index=0))
+    problem = first.problem()
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
+    planned = None
+    if template.prereg:
+        try:
+            planned = read_prereg(template.prereg)
+        except (OSError, ValueError) as exc:
+            print(f"prereg.json is unreadable: {exc}", file=sys.stderr)
+            return 2
+        refused = prereg_cell_problem(planned[0], template.prereg_cell)
+        if refused:
+            print(refused, file=sys.stderr)
+            return 2
+    summary_of = summary_of or (lambda label: level_summary(root, label))
+    broken = []
+
+    def run_level(index, sessions, label):
+        spec = first.copy(label=label, sessions=sessions,
+                          rate=template.rate if rate_per_session is None else rate_per_session * sessions,
+                          sweep=dict(plan, index=index))
+        try:
+            code = execute_attempt(spec, measurement=measurement, root=root, images=images, planned=planned)
+        except Exception as exc:
+            print(f"{label}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            code = 1
+        if code == 2:
+            broken.append(label)
+        return code, summary_of(label)
+
+    result = sweep.run_sweep(levels, threshold_us, run_level, prefix, metric)
+    result.update(label_prefix=prefix, rate=template.rate, rate_per_session=rate_per_session,
+                  prereg_sha256=planned[1] if planned else None, prereg_cell=template.prereg_cell,
+                  variant=template.variant)
+    path = Path(out) if out is not None else sweep_summary_path(root, prefix)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"{'label':<44} {'exit':>6} {'p99_us':>10}  verdict")
+    for row in result["levels"]:
+        print(f"{row['label']:<44} {row['exit_code']:6d} {str(row['p99_us']):>10}  "
+              f"{'holds' if row['holds'] else 'stops: ' + '; '.join(row['reasons'])}")
+    print(f"held sessions: {result['held_sessions']} ({result['stop_reason']})")
+    return 1 if broken else 0
 
 
 def load_plan() -> tuple[dict, str]:
@@ -1694,12 +1987,51 @@ def _add_new(parser: argparse.ArgumentParser, *, memory=True) -> None:
     parser.add_argument("--pre-idle-seconds", type=float, default=None,
                         help="hold this long after the service records and the connection sampler start")
     _add_prereg(parser)
+    _add_later(parser)
+
+
+def _service_value(text: str) -> tuple[str, str]:
+    service, sep, value = str(text).partition("=")
+    if not sep or not service or not value:
+        raise argparse.ArgumentTypeError(f"expected SERVICE=VALUE, got {text!r}")
+    return service, value
+
+
+def _add_later(parser: argparse.ArgumentParser) -> None:
+    """P5-1 options, accepted only with a p5-, p6- or p7- label."""
+    parser.add_argument("--java-opts", type=_service_value, action="append", default=None, metavar="SERVICE=OPTIONS",
+                        help="JVM options appended to SERVICE's JAVA_TOOL_OPTIONS (repeatable)")
+    parser.add_argument("--jvm-record", type=_service_value, action="append", default=None,
+                        metavar="SERVICE=KIND[,KIND]", help="JVM records of SERVICE: gc, jfr, nmt (repeatable)")
+    parser.add_argument("--experiment-parameter", action="append", default=None, metavar="FLAG",
+                        help="a JVM flag whose final value may change (repeatable; with --prereg, prereg.json's list)")
+    parser.add_argument("--dispatcher-mem-limit-mib", type=int, default=None)
+    parser.add_argument("--gateway-cpus", type=int, default=None, help="1 (plan lab) or 2 (plan gateways-2cpu)")
+    parser.add_argument("--variant", default=None, choices=VARIANTS,
+                        help="the variant of the Java-only --prereg cell this run measures")
+
+
+def _later_values(args) -> dict:
+    java_opts = None
+    if args.java_opts:
+        java_opts = {}
+        for service, value in args.java_opts:
+            java_opts[service] = f"{java_opts[service]} {value}" if service in java_opts else value
+    jvm_records = None
+    if args.jvm_record:
+        jvm_records = {}
+        for service, value in args.jvm_record:
+            jvm_records.setdefault(service, []).extend(kind for kind in value.split(",") if kind)
+    return {"java_opts": java_opts, "jvm_records": jvm_records, "experiment_parameters": args.experiment_parameter,
+            "dispatcher_mem_limit_mib": args.dispatcher_mem_limit_mib, "gateway_cpus": args.gateway_cpus,
+            "variant": args.variant}
 
 
 def _new_values(args) -> dict:
     values = {"pre_idle_seconds": args.pre_idle_seconds, "prereg": args.prereg, "prereg_cell": args.prereg_cell}
     if hasattr(args, "control_api_mem_limit_mib"):
         values["control_api_mem_limit_mib"] = args.control_api_mem_limit_mib
+    values.update(_later_values(args))
     return values
 
 
@@ -1759,6 +2091,24 @@ def main(argv: list[str] | None = None) -> int:
     pairs_p.add_argument("--image-set-b", default="java", choices=IMAGE_SETS,
                          help="variant B's image set (default java)")
 
+    sweep_p = sub.add_parser("sweep", help="open-loop levels up a session schedule until one does not hold (P5-1)")
+    sweep_p.add_argument("--side", required=True, choices=("go", "java"))
+    sweep_p.add_argument("--gateway-mem-limit-mib", type=int, default=None)
+    _add_new(sweep_p)
+    sweep_p.add_argument("--label-prefix", required=True, help="each level is <prefix>s<sessions>")
+    sweep_p.add_argument("--schedule", required=True, help="strictly increasing session counts, comma-separated")
+    sweep_p.add_argument("--threshold-us", type=int, required=True, help="steady-window p99 limit in microseconds")
+    sweep_p.add_argument("--metric", default="receipt", choices=("receipt", "ack"))
+    rate = sweep_p.add_mutually_exclusive_group(required=True)
+    rate.add_argument("--rate", type=float, default=None, help="commands per second, the same at every level")
+    rate.add_argument("--rate-per-session", type=float, default=None,
+                      help="commands per second per session (the level's rate is this times its sessions)")
+    sweep_p.add_argument("--warmup", type=float, required=True)
+    sweep_p.add_argument("--steady", type=float, required=True)
+    sweep_p.add_argument("--timeout-ms", type=int, default=None)
+    sweep_p.add_argument("--out", default=None, metavar="PATH", help="the decision (default build/perf/<prefix>sweep.json)")
+    _add_images(sweep_p)
+
     plan_p = sub.add_parser("plan", help="every self-test cell for one side")
     plan_p.add_argument("--side", required=True, choices=("go", "java"))
     plan_p.add_argument("--label-prefix", required=True)
@@ -1787,6 +2137,25 @@ def main(argv: list[str] | None = None) -> int:
                          image_set_b=args.image_set_b)
     if args.cmd == "publish":
         return publish_main(["--prefix", args.prefix, "--to", args.to, "--images", args.images])
+    if args.cmd == "sweep":
+        try:
+            schedule = [int(part) for part in args.schedule.split(",")]
+        except ValueError:
+            parser.error(f"--schedule must list integers, got {args.schedule!r}")
+        template = AttemptSpec(
+            label=args.label_prefix,
+            side=args.side,
+            mode="open",
+            cell=None,
+            rate=args.rate,
+            warmup_seconds=args.warmup,
+            steady_seconds=args.steady,
+            timeout_ms=args.timeout_ms,
+            gateway_mem_limit_mib=args.gateway_mem_limit_mib,
+            **_new_values(args),
+        )
+        return cmd_sweep(template, args.label_prefix, schedule, args.threshold_us, metric=args.metric,
+                         rate_per_session=args.rate_per_session, images=args.images, out=args.out)
     if args.cmd == "open":
         spec = AttemptSpec(
             label=args.label,

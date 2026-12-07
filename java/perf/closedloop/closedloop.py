@@ -156,12 +156,17 @@ RULES = {
     'prereg_recorded': True,
     'aa_image_set': True,
     'aa_image_set_mode': True,
+    # P5-1: phase-5 to phase-7 labels, with --prereg when labkit.manifest_required names them.
+    'later_phase_labels': True,
 }
 
 # ``run --label`` prefixes: the P4-2 self-test and the P4-4 measurement.
 LABEL_PREFIXES = ('p4-2-', 'p4-4-')
 # Labels that only start with ``--prereg``.
 PREREG_LABEL_PREFIXES = ('p4-4-',)
+# P5-1: phase-5 to phase-7 labels (labkit's reserved later phases). Which of them need ``--prereg`` is labkit's one
+# rule, manifest_required: every such label except p<n>-<k>-cal-... and p<n>-<k>-st-....
+LATER_LABEL_PREFIXES = ('p5-', 'p6-', 'p7-')
 # Image sets an A/A attempt can drive on both halves. ``go`` is the default.
 AA_IMAGE_SETS = ('go', 'java')
 DEFAULT_AA_IMAGE_SET = 'go'
@@ -446,13 +451,31 @@ def validate_label(label: str, prereg) -> None:
     """Refuse a ``--label`` this runner does not start.
 
     A label starts with ``p4-2-`` or ``p4-4-``. A ``p4-4-`` label also needs
-    ``--prereg``: every counted run records prereg.json's SHA-256.
+    ``--prereg``: every counted run records prereg.json's SHA-256. P5-1: a
+    ``p5-``, ``p6-`` or ``p7-`` label is accepted too, and needs ``--prereg``
+    unless it is a calibration or self-test label (labkit.manifest_required).
     """
     text = str(label)
-    if RULES['label_prefixes'] and not text.startswith(LABEL_PREFIXES):
-        raise ValueError('--label must start with ' + ' or '.join(LABEL_PREFIXES))
+    later = RULES['later_phase_labels'] and text.startswith(LATER_LABEL_PREFIXES)
+    if RULES['label_prefixes'] and not text.startswith(LABEL_PREFIXES) and not later:
+        raise ValueError('--label must start with ' + ' or '.join(LABEL_PREFIXES) + ' (or p5-, p6- or p7-)')
     if RULES['counted_label_prereg'] and text.startswith(PREREG_LABEL_PREFIXES) and prereg is None:
         raise ValueError(f'--label {text} needs --prereg')
+    if later and prereg is None and _labkit().manifest_required(text):
+        raise ValueError(f'--label {text} needs --prereg')
+
+
+def _labkit():
+    """java/scripts/labkit.py of this checkout, imported on first use."""
+    import sys
+    from pathlib import Path
+
+    scripts = str(Path(__file__).resolve().parents[2] / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import labkit
+
+    return labkit
 
 
 def validate_aa_image_set(aa_image_set, aa: bool) -> str:

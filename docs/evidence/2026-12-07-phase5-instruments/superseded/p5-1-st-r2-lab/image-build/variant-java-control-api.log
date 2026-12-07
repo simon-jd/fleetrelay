@@ -1,0 +1,135 @@
+$ docker build --progress=plain -f <repo>/deploy/docker/java-service.Dockerfile --build-arg SERVICE=control-api --build-arg MAVEN_ARGS=-Dfrj.selftest.unused=true -t fleetrelay-java-control-api:candidate <repo>
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from java-service.Dockerfile
+#1 transferring dockerfile: 7.39kB done
+#1 WARN: InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 102)
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/eclipse-temurin:25-jdk
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 181B done
+#4 DONE 0.0s
+
+#5 [runtime 1/8] FROM docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+#5 resolve docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa 0.0s done
+#5 DONE 0.0s
+
+#6 [build 1/7] FROM docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3
+#6 resolve docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 0.0s done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 197.81kB 0.1s done
+#7 DONE 0.1s
+
+#6 [build 1/7] FROM docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3
+#6 CACHED
+
+#8 [build 2/7] RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+#8 0.763 Get:1 http://archive.ubuntu.com/ubuntu resolute InRelease [136 kB]
+#8 0.763 Get:2 http://security.ubuntu.com/ubuntu resolute-security InRelease [137 kB]
+#8 1.523 Get:3 http://archive.ubuntu.com/ubuntu resolute-updates InRelease [137 kB]
+#8 1.579 Get:4 http://security.ubuntu.com/ubuntu resolute-security/restricted amd64 Packages [793 kB]
+#8 1.818 Get:5 http://archive.ubuntu.com/ubuntu resolute-backports InRelease [137 kB]
+#8 2.098 Get:6 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages [1,874 kB]
+#8 2.322 Get:7 http://security.ubuntu.com/ubuntu resolute-security/multiverse amd64 Packages [35.0 kB]
+#8 2.326 Get:8 http://security.ubuntu.com/ubuntu resolute-security/universe amd64 Packages [313 kB]
+#8 2.375 Get:9 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages [958 kB]
+#8 2.721 Get:10 http://archive.ubuntu.com/ubuntu resolute/restricted amd64 Packages [189 kB]
+#8 2.744 Get:11 http://archive.ubuntu.com/ubuntu resolute/universe amd64 Packages [20.1 MB]
+#8 4.064 Get:12 http://archive.ubuntu.com/ubuntu resolute/multiverse amd64 Packages [352 kB]
+#8 4.287 Get:13 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages [1,202 kB]
+#8 4.942 Get:14 http://archive.ubuntu.com/ubuntu resolute-updates/restricted amd64 Packages [862 kB]
+#8 4.984 Get:15 http://archive.ubuntu.com/ubuntu resolute-updates/universe amd64 Packages [555 kB]
+#8 5.036 Get:16 http://archive.ubuntu.com/ubuntu resolute-updates/multiverse amd64 Packages [36.5 kB]
+#8 5.037 Get:17 http://archive.ubuntu.com/ubuntu resolute-backports/universe amd64 Packages [3,308 B]
+#8 5.063 Fetched 27.8 MB in 5s (5,752 kB/s)
+#8 5.063 Reading package lists...
+#8 5.469 Reading package lists...
+#8 5.857 Building dependency tree...
+#8 5.945 Reading state information...
+#8 5.965 Solving dependencies...
+#8 6.034 Suggested packages:
+#8 6.034   zip
+#8 6.047 The following NEW packages will be installed:
+#8 6.047   unzip
+#8 6.381 0 upgraded, 1 newly installed, 0 to remove and 23 not upgraded.
+#8 6.381 Need to get 180 kB of archives.
+#8 6.381 After this operation, 426 kB of additional disk space will be used.
+#8 6.381 Get:1 http://archive.ubuntu.com/ubuntu resolute/main amd64 unzip amd64 6.0-29ubuntu1 [180 kB]
+#8 7.111 debconf: unable to initialize frontend: Dialog
+#8 7.111 debconf: (TERM is not set, so the dialog frontend is not usable.)
+#8 7.111 debconf: falling back to frontend: Readline
+#8 7.111 debconf: unable to initialize frontend: Readline
+#8 7.111 debconf: (Can't locate Term/ReadLine.pm in @INC (you may need to install the Term::ReadLine module) (@INC entries checked: /etc/perl /usr/local/lib/x86_64-linux-gnu/perl/5.40.1 /usr/local/share/perl/5.40.1 /usr/lib/x86_64-linux-gnu/perl5/5.40 /usr/share/perl5 /usr/lib/x86_64-linux-gnu/perl-base /usr/lib/x86_64-linux-gnu/perl/5.40 /usr/share/perl/5.40 /usr/local/lib/site_perl) at /usr/share/perl5/Debconf/FrontEnd/Readline.pm line 8, <STDIN> line 1.)
+#8 7.111 debconf: falling back to frontend: Teletype
+#8 7.124 debconf: unable to initialize frontend: Teletype
+#8 7.124 debconf: (This frontend requires a controlling tty.)
+#8 7.124 debconf: falling back to frontend: Noninteractive
+#8 7.552 Fetched 180 kB in 1s (193 kB/s)
+#8 7.567 Selecting previously unselected package unzip.
+#8 7.567 (Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 10089 files and directories currently installed.)
+#8 7.583 Preparing to unpack .../unzip_6.0-29ubuntu1_amd64.deb ...
+#8 7.586 Unpacking unzip (6.0-29ubuntu1) ...
+#8 7.633 Setting up unzip (6.0-29ubuntu1) ...
+#8 DONE 7.7s
+
+#9 [build 3/7] WORKDIR /src
+#9 DONE 0.0s
+
+#10 [build 4/7] COPY api/ api/
+#10 DONE 0.0s
+
+#11 [build 5/7] COPY java/ java/
+#11 DONE 0.1s
+
+#12 [build 6/7] RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked     test -n "control-api"  && chmod +x java/mvnw  && java/mvnw -f java/pom.xml -B -q -Dfrj.selftest.unused=true -pl "control-api" -am package -DskipTests  && set -- $(find "java/control-api/target" -maxdepth 1 -type f -name '*.jar')  && test "$#" -eq 1  && cp "$1" /src/app.jar  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
+#12 DONE 5.1s
+
+#13 [build 7/7] RUN set -eu;     mkdir -p /src/native /src/native-jars;     for jar in /src/extracted/*/lib/netty-transport-native-epoll-*-linux-*.jar; do       [ -e "$jar" ] || continue;       (cd /src/native-jars && jar xf "$jar");     done;     find /src/native-jars -name 'libnetty_transport_native_epoll_*.so' -exec cp {} /src/native/ \; ;     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ;     ls -l /src/native
+#13 0.279 total 108
+#13 0.279 -rwxr-xr-x 1 root root 106704 Dec  7 06:51 libnetty_transport_native_epoll_x86_64.so
+#13 DONE 0.3s
+
+#14 [runtime 2/8] RUN apt-get update  && apt-get install -y --no-install-recommends wget  && rm -rf /var/lib/apt/lists/*  && groupadd --system --gid 101 fleetrelay  && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay  && mkdir -p /var/lib/fleetrelay /app  && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#14 CACHED
+
+#15 [runtime 4/8] COPY --from=build /src/native/ /app/native/
+#15 CACHED
+
+#16 [runtime 5/8] COPY --from=build /src/extracted/dependencies/ ./
+#16 CACHED
+
+#17 [runtime 6/8] COPY --from=build /src/extracted/spring-boot-loader/ ./
+#17 CACHED
+
+#18 [runtime 3/8] WORKDIR /app
+#18 CACHED
+
+#19 [runtime 7/8] COPY --from=build /src/extracted/snapshot-dependencies/ ./
+#19 CACHED
+
+#20 [runtime 8/8] COPY --from=build /src/extracted/application/ ./
+#20 DONE 0.0s
+
+#21 exporting to image
+#21 exporting layers 0.1s done
+#21 exporting manifest sha256:16b15b4a9cc4bf09d3f52debaf3044dad959d135a9b9656433a225f17489fd88 0.0s done
+#21 exporting config sha256:a919e3a4924e2b27bb396dee6b39def21d56d6d0b989797db04abab17da9b31f 0.0s done
+#21 exporting attestation manifest sha256:5cc46abac448fe48960c3347ad91d36d9f561665c7941a0ca299dd93cf03f977 0.0s done
+#21 exporting manifest list sha256:d314ba6a20bc352463040157b5cad6d7e33249085f056b24d5c5ccbcd50b75dd 0.0s done
+#21 naming to docker.io/library/fleetrelay-java-control-api:candidate done
+#21 unpacking to docker.io/library/fleetrelay-java-control-api:candidate 0.0s done
+#21 DONE 0.2s
+
+ [33m1 warning found (use docker --debug to expand):
+[0m - InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 102)
+docker image inspect fleetrelay-java-control-api:candidate exit=0
+stdout: sha256:d314ba6a20bc352463040157b5cad6d7e33249085f056b24d5c5ccbcd50b75dd
+stderr: 
