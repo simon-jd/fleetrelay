@@ -1,0 +1,104 @@
+name: Java nightly lab
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: java-nightly
+  cancel-in-progress: false
+
+jobs:
+  lab-matrix:
+    name: Lab matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cell go
+        shell: bash
+        run: java/scripts/lab-run --build --image-set go --label ci-go-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-run/ci-go-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Cell java
+        shell: bash
+        run: java/scripts/lab-run --build --image-set java --label ci-java-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-run/ci-java-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Cell cp-go-sim-java
+        shell: bash
+        run: java/scripts/lab-run --build --image-set go --service device-sim=java --label ci-cp-go-sim-java-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-run/ci-cp-go-sim-java-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Cell cp-java-sim-go
+        shell: bash
+        run: java/scripts/lab-run --build --image-set java --service device-sim=go --label ci-cp-java-sim-go-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-run/ci-cp-java-sim-go-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Upload lab output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lab-matrix
+          path: build/ci/
+
+  mixed-gateways:
+    name: Mixed gateways
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cell a-go
+        shell: bash
+        run: java/scripts/lab-run --build --image-set java --service gateway-a=go --label ci-a-go-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-run/ci-a-go-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Cell a-java
+        shell: bash
+        run: java/scripts/lab-run --build --image-set java --service gateway-b=go --label ci-a-java-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-run/ci-a-java-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Failover fo-go-java-restjava
+        shell: bash
+        run: java/scripts/lab-failover --build --gateway-a go --gateway-b java --rest java --label ci-fo-go-java-restjava-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-failover/ci-fo-go-java-restjava-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Failover fo-java-go-restjava
+        shell: bash
+        run: java/scripts/lab-failover --build --gateway-a java --gateway-b go --rest java --label ci-fo-java-go-restjava-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-failover/ci-fo-java-go-restjava-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Failover fo-go-java-restgo
+        shell: bash
+        run: java/scripts/lab-failover --build --gateway-a go --gateway-b java --rest go --label ci-fo-go-java-restgo-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-failover/ci-fo-go-java-restgo-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Failover fo-java-go-restgo
+        shell: bash
+        run: java/scripts/lab-failover --build --gateway-a java --gateway-b go --rest go --label ci-fo-java-go-restgo-${{github.run_id}}-${{github.run_attempt}} --out build/ci/lab-failover/ci-fo-java-go-restgo-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Upload lab output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mixed-gateways
+          path: build/ci/
+
+  console-e2e:
+    name: Console e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Web check
+        shell: bash
+        run: java/scripts/web-check
+      - name: Console e2e go
+        shell: bash
+        run: java/scripts/console-e2e --build --image-set go --label ci-e2e-go-${{github.run_id}}-${{github.run_attempt}} --out build/ci/console-e2e/ci-e2e-go-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Console e2e java
+        shell: bash
+        run: java/scripts/console-e2e --build --image-set java --label ci-e2e-java-${{github.run_id}}-${{github.run_attempt}} --out build/ci/console-e2e/ci-e2e-java-${{github.run_id}}-${{github.run_attempt}} --ledger build/ci/attempts.jsonl
+      - name: Upload lab output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: console-e2e
+          path: build/ci/

@@ -1,0 +1,48 @@
+workflow: .github/workflows/java-nightly.yml
+job: mixed-gateways
+matrix: -
+run-id: k08
+run-attempt: 1
+tree: 27318ba726d2bd9ba1d5ca91eb0cc85e1debc11e
+uncommitted: yes
+fingerprint: f3fcf14be0899eb551b220a538bc4d2a27fc27b0b1aabbb9ba9f6ff09dad41fc
+step 1: actions/checkout@v7
+$ actions/checkout@v7
+checkout: worktree is the checkout
+exit 0
+step 2: Cell a-go
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/k08/steps/2.sh
+java/scripts/lab-run --build --image-set java --service gateway-a=go --label ci-a-go-k08-1 --out build/ci/lab-run/ci-a-go-k08-1 --ledger build/ci/attempts.jsonl
+lab-run: ci-a-go-k08-1 exit 0 (passed)
+exit 0
+step 3: Cell a-java
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/k08/steps/3.sh
+java/scripts/lab-run --build --image-set java --service gateway-b=go --label ci-a-java-k08-1 --out build/ci/lab-run/ci-a-java-k08-1 --ledger build/ci/attempts.jsonl
+lab-run: ci-a-java-k08-1 exit 0 (passed)
+exit 0
+step 4: Failover fo-go-java-restjava
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/k08/steps/4.sh
+java/scripts/lab-failover --build --gateway-a go --gateway-b java --rest java --label ci-fo-go-java-restjava-k08-1 --out build/ci/lab-failover/ci-fo-go-java-restjava-k08-1 --ledger build/ci/attempts.jsonl
+lab-failover: ci-fo-go-java-restjava-k08-1 exit 0 (passed)
+exit 0
+step 5: Failover fo-java-go-restjava
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/k08/steps/5.sh
+java/scripts/lab-failover --build --gateway-a java --gateway-b go --rest java --label ci-fo-java-go-restjava-k08-1 --out build/ci/lab-failover/ci-fo-java-go-restjava-k08-1 --ledger build/ci/attempts.jsonl
+lab-failover: ci-fo-java-go-restjava-k08-1 exit 0 (passed)
+exit 0
+step 6: Failover fo-go-java-restgo
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/k08/steps/6.sh
+java/scripts/lab-failover --build --gateway-a go --gateway-b java --rest go --label ci-fo-go-java-restgo-k08-1 --out build/ci/lab-failover/ci-fo-go-java-restgo-k08-1 --ledger build/ci/attempts.jsonl
+lab-failover: ci-fo-go-java-restgo-k08-1 exit 0 (passed)
+exit 0
+step 7: Failover fo-java-go-restgo
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/k08/steps/7.sh
+java/scripts/lab-failover --build --gateway-a java --gateway-b go --rest go --label ci-fo-java-go-restgo-k08-1 --out build/ci/lab-failover/ci-fo-java-go-restgo-k08-1 --ledger build/ci/attempts.jsonl
+lab-failover: ci-fo-java-go-restgo-k08-1 exit 0 (passed)
+exit 0
+step 8: Upload lab output (actions/upload-artifact@v7)
+$ actions/upload-artifact@v7
+upload-artifact: copied 274 file(s) to artifacts/mixed-gateways
+upload-artifact: left out 4752 file(s) under build/ci/tools (run-job tool cache)
+exit 0
+JOB mixed-gateways - exit 0

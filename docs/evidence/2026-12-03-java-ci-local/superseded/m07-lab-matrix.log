@@ -1,0 +1,35 @@
+workflow: .github/workflows/java-nightly.yml
+job: lab-matrix
+matrix: -
+run-id: m07
+run-attempt: 1
+tree: 1de4797b1a03403ddf1c14f7a9aa1ded6aec573a
+uncommitted: yes
+fingerprint: 94737a26111e264cb1454b33aa30e17a7e79b20712c7b8a2397f30bfc97c1e3a
+step 1: actions/checkout@v7
+$ actions/checkout@v7
+checkout: worktree is the checkout
+exit 0
+step 2: Cell go
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/m07/steps/2.sh
+java/scripts/lab-run --build --image-set go --label ci-go-m07-1 --out build/ci/lab-run/ci-go-m07-1 --ledger build/ci/attempts.jsonl
+lab-run: ci-go-m07-1 exit 0 (passed)
+exit 0
+step 3: Cell java
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/m07/steps/3.sh
+java/scripts/lab-run --build --image-set java --label ci-java-m07-1 --out build/ci/lab-run/ci-java-m07-1 --ledger build/ci/attempts.jsonl
+lab-run: ci-java-m07-1 exit 0 (passed)
+exit 0
+step 4: Cell cp-go-sim-java
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/m07/steps/4.sh
+java/scripts/lab-run --build --image-set go --service device-sim=java --label ci-cp-go-sim-java-m07-1 --out build/ci/lab-run/ci-cp-go-sim-java-m07-1 --ledger build/ci/attempts.jsonl
+lab-run: ci-cp-go-sim-java-m07-1 exit 1 (failed)
+exit 1
+step 5: Cell cp-java-sim-go
+skipped (success())
+step 6: Upload lab output (actions/upload-artifact@v7)
+$ actions/upload-artifact@v7
+upload-artifact: copied 412 file(s) to artifacts/lab-matrix
+upload-artifact: left out 4752 file(s) under build/ci/tools (run-job tool cache)
+exit 0
+JOB lab-matrix - exit 1

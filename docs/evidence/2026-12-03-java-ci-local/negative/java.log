@@ -1,0 +1,25 @@
+workflow: build/ci/negative/java.yml
+job: jcstress-quick
+matrix: -
+run-id: qn1
+run-attempt: 1
+tree: aaf7a14e181ee20f20ba78a1c799d4ce94643176
+uncommitted: yes
+fingerprint: c03366421cc64ee4d4d58b8fe4f8f9dcd150f53c5d3f551e6b133ffd03de01ff
+step 1: actions/checkout@v7
+$ actions/checkout@v7
+checkout: worktree is the checkout
+exit 0
+step 2: actions/setup-java@v6
+$ actions/setup-java@v6
+setup-java: added JDK 25.0.5.1 <jvm>/java-25-openjdk-amd64/bin
+exit 0
+step 3: Quick jcstress
+$ bash --noprofile --norc -eo pipefail <repo>/build/ci-runs/qn1/steps/3.sh
+false | tee build/ci/negative.log
+exit 1
+step 4: Upload jcstress output (actions/upload-artifact@v7)
+$ actions/upload-artifact@v7
+upload-artifact: copied 15 file(s) to artifacts/jcstress-quick
+exit 0
+JOB jcstress-quick - exit 1

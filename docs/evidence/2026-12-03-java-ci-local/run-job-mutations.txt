@@ -1,0 +1,83 @@
+Mutations of java/ci/run-job against java/ci/tests
+
+Each mutation is a copy of java/ci/run-job with one behaviour changed, selected with
+  RUN_JOB=<copy> python3 -m unittest discover -s java/ci/tests -t java/ci/tests
+A mutation is caught when that command exits non-zero. Run on 2026-12-03, Python 3.14.4.
+java/ci/run-job SHA-256 78cea3fb99c02ced6931eff08051c89657796af89dde6aa302ec7967dfdceb0c
+java/ci/tests/test_run_job.py SHA-256 32a9ad067945c5c77e9c06850b60a0f9b5e27d610bb4115b4bce683fd4fb50b6
+
+| mutation | change | unittest exit | failing tests |
+|---|---|---|---|
+| iso-nostrip | tool isolation off: java/go/node stay on PATH | 1 | test_missing_setup_tool_is_not_on_path |
+| iso-javahome-kept | base environment keeps JAVA_HOME/GOROOT/GOPATH | 0 | equivalent: step_environment unsets them again (javahome-leak removes both and is caught) |
+| env-order | workflow env applied after job env | 1 | test_env_merge_order_workflow_job_step |
+| if-failure-always | failure() always true | 1 | test_if_success_failure_always |
+| expr-any | unknown ${{ }} expressions not rejected at validation | 0 | equivalent: substitution still rejects the expression (expr-both removes both and is caught) |
+| runid-search | --run-id checked with search instead of fullmatch | 1 | test_run_id_format_rejected |
+| if-any | any if: accepted | 1 | test_unmodelled_if_rejected |
+| jobkey-any | unknown job keys accepted | 1 | test_unmodelled_job_key_rejected |
+| stepkey-any | unknown step keys accepted | 1 | test_unmodelled_step_key_rejected |
+| node-nosha | Node archive SHA-256 not checked | 1 | test_setup_node_sha256_mismatch_rejected |
+| java-anymajor | setup-java accepts a host JDK of another major | 1 | test_setup_java_refuses_other_major |
+| node-anymajor | setup-node accepts a host Node of another major | 1 | test_setup_node_refuses_other_major_when_download_disabled |
+| action-any | unknown actions accepted | 1 | test_unknown_action_rejected |
+| with-value-any | setup-java java-version other than 25 accepted | 1 | test_unmodelled_with_value_rejected |
+| header-no-fp | fingerprint line missing from the log header | 1 | test_log_header_and_final_job_line |
+| matrix-unchecked | --matrix value outside the matrix accepted | 1 | test_matrix_substitution_and_validation |
+| no-pgroup-kill | step timeout kills bash only, not its process group | 1 | test_step_timeout_kills_group |
+| sanitize-off | log not sanitized (repo, home, host, user) | 1 | test_log_sanitizes_repo_home_host_user, test_relative_out_path_and_runner_temp_are_absolute |
+| list-noselftest-filter | --list-jcstress ignores the workflow's regex | 1 | test_list_jcstress_excludes_selftest |
+| javahome-leak | JAVA_HOME kept in base and step environment | 1 | test_env_merge_order_workflow_job_step |
+| goroot-leak | GOROOT/GOPATH kept in base and step environment | 1 | test_env_merge_order_workflow_job_step |
+| expr-both | unknown expressions accepted at validation and substitution | 1 | test_unknown_expression_rejected |
+| no-stop | a failing step does not fail the job | 1 | test_if_success_failure_always, test_job_timeout_cancels_and_always_runs, test_missing_setup_tool_is_not_on_path, test_pipefail_fails_job_and_always_runs, test_step_timeout_kills_group, test_stop_on_failure, test_upload_artifact_copies_and_missing_files, test_upload_artifact_only_tool_cache_is_missing |
+| cancel-runs-all | after job timeout, success()/failure() steps still run | 1 | test_job_timeout_cancels_and_always_runs |
+| cancel-always-expired-limit | after job timeout, always() steps get the expired job deadline | 1 | test_job_timeout_cancels_and_always_runs |
+| cancel-not-set | job-deadline kill of a step does not mark the job cancelled at once | 0 | equivalent in outcome: the next step sees the passed deadline and cancels; only the cancel line is written once more |
+| cancel-exit0 | a cancelled job exits 0 | 1 | test_job_timeout_cancels_and_always_runs |
+| bang-allowed | upload-artifact path line starting with ! accepted | 1 | test_upload_artifact_exclude_rejected |
+| no-pipefail | steps run with bash -e, without pipefail | 1 | test_pipefail_fails_job_and_always_runs |
+| shell-any | run: steps without shell: bash accepted | 1 | test_run_step_without_shell_bash_rejected |
+| out-relative | relative --out not resolved (RUNNER_TEMP, step scripts, private PATH dir relative) | 1 | test_relative_out_path_and_runner_temp_are_absolute |
+| steppath-relative | PATH entries not made absolute in step_path | 0 | equivalent: every input is already absolute (out is resolved in prepare_run; setup prefixes come from the absolute repo root or host tool paths); out-relative and relative-both are caught |
+| relative-both | both absolute-path changes reverted (the a02 defect) | 1 | test_relative_out_path_and_runner_temp_are_absolute |
+| link-dotdot | every Node archive link containing .. rejected again (the a10 defect) | 1 | test_setup_node_archive_symlinks_resolve_inside_cache, test_setup_node_rejects_absolute_symlink, test_setup_node_rejects_hard_link_outside_cache, test_setup_node_rejects_symlink_climbing_out_of_cache |
+| symlink-outside-ok | Node archive symlink leaving the cache not rejected by run-job | 1 | test_setup_node_rejects_symlink_climbing_out_of_cache |
+| hardlink-outside-ok | Node archive hard link leaving the cache not rejected by run-job | 1 | test_setup_node_rejects_hard_link_outside_cache |
+| hardlink-member-relative | hard-link target resolved against the member directory instead of the archive root | 1 | test_setup_node_rejects_hard_link_outside_cache |
+| link-abs-ok | absolute Node archive link target not rejected by run-job | 0 | equivalent: joining an absolute target onto the cache path yields the absolute target itself, so the outside-the-cache check rejects it with the same message (symlink-checks-off removes both and is caught) |
+| symlink-checks-off | both run-job symlink checks off (absolute and outside the cache) | 1 | test_setup_node_rejects_absolute_symlink, test_setup_node_rejects_symlink_climbing_out_of_cache |
+| upload-cache-kept | upload-artifact copies run-job's own tool cache again (the a11 defect) | 1 | test_upload_artifact_omits_tool_cache, test_upload_artifact_only_tool_cache_is_missing |
+| upload-no-leftout-line | tool-cache files left out without the left-out log line | 1 | test_upload_artifact_omits_tool_cache, test_upload_artifact_only_tool_cache_is_missing |
+| upload-unresolved-compare | cache membership tested on unresolved path strings | 1 | test_upload_artifact_omits_tool_cache |
+| upload-cache-unresolved | cache directory not resolved (symlinked TOOLS_DIR) | 1 | test_upload_artifact_omits_tool_cache |
+| upload-empty-not-missing | only tool-cache matches treated as found (if-no-files-found skipped) | 1 | test_upload_artifact_only_tool_cache_is_missing |
+| upload-leftout-absolute | left-out line shows the absolute cache path | 1 | test_upload_artifact_omits_tool_cache, test_upload_artifact_only_tool_cache_is_missing |
+
+45 mutations, 40 caught, 5 not caught (iso-javahome-kept, expr-any, cancel-not-set, steppath-relative, link-abs-ok)
+
+Additional mutations (2026-12-05)
+
+A second set of twelve mutations against the 40 tests left five alive (setup-java-no-javahome,
+go-anyversion, with-expr-unchecked, strip-no-npm, node-cache-nosha). Tests were added, the runner now
+rejects reserved env: keys and prints no local absolute setup path, and these mutations were run
+against the new runner and its 46 tests. Python 3.14.4.
+java/ci/run-job SHA-256 d7ca5bb5d89554783450e08e881d8da223138072f2d3a9bbcb2191c916faa175
+java/ci/tests/test_run_job.py SHA-256 87792197d48de3227c062acaedf61f20ac7de0f10361c9ae53d0697e54839ea5
+
+| mutation | change | unittest exit | failing tests |
+|---|---|---|---|
+| setup-java-no-javahome | setup-java no longer sets JAVA_HOME | 1 | test_setup_java_prepends_matching_jdk, test_setup_java_without_base_java_home_sets_it |
+| go-anyversion | setup-go accepts a go of any version | 1 | test_setup_go_refuses_go_of_another_version |
+| with-expr-unchecked | with: values not substituted | 1 | test_with_values_substitute_matrix_expressions |
+| strip-no-npm | npm left on PATH without setup-node | 1 | test_missing_setup_tool_is_not_on_path |
+| node-cache-nosha | cached Node archive not checked against its SHA-256 again | 1 | test_cached_node_rechecks_archive_sha256 |
+| strip-no-npx | npx left on PATH without setup-node | 1 | test_missing_setup_tool_is_not_on_path |
+| strip-no-gofmt | gofmt left on PATH without setup-go | 1 | test_missing_setup_tool_is_not_on_path |
+| strip-no-javac | javac left on PATH without setup-java | 1 | test_missing_setup_tool_is_not_on_path |
+| reserved-env-off | reserved env: keys accepted | 1 | test_reserved_env_keys_rejected |
+| reserved-env-no-prefix | GITHUB_* and RUNNER_* env: keys accepted | 1 | test_reserved_env_keys_rejected |
+| display-abs | setup path printed as an absolute path | 1 | test_display_path_never_shows_a_local_absolute_path, test_setup_java_without_base_java_home_sets_it |
+| display-no-jvm | JDK under a JVM directory not printed as <jvm>/... | 1 | test_display_path_never_shows_a_local_absolute_path, test_setup_java_without_base_java_home_sets_it |
+
+12 mutations, 12 caught, 0 not caught
