@@ -1,0 +1,31 @@
+Commands for the CloseWatch cost diagnostic (P5-14). Paths are relative to the repository root, except:
+  BASE_SRC  a read-only copy of java/fleetrelay-runtime/src/main/java from the base commit
+            b644d3c62b67f7893e4d0d4eb03dcd6f8e8e71c5 (sha256 of its CloseWatch.java in sources.sha256, "base")
+  NEW_SRC   java/fleetrelay-runtime/src/main/java of the change (sha256 in sources.sha256, "new")
+  SERVLET   the jakarta.servlet-api 6.1.0 jar from the local Maven repository
+  J         the JDK 25 bin directory (versions.txt)
+
+Compile, once per version V in {base, new} (SRC = BASE_SRC or NEW_SRC):
+  $J/java -m jdk.compiler/com.sun.tools.javac.Main -nowarn -proc:none -d classes-V -cp $SERVLET -sourcepath $SRC \
+    $SRC/dev/fleetrelay/runtime/CloseWatch.java \
+    java/fleetrelay-runtime/src/test/java/dev/fleetrelay/runtime/CloseWatchCostProbe.java
+
+Host state before and after each set:
+  python3 java/scripts/host-state p514-cost-before   -> host-state-run<n>-before.txt
+  python3 java/scripts/host-state p514-cost-after    -> host-state-run<n>-after.txt
+
+CPU runs, three pairs in the order base, new, base, new, base, new (cost-run<n>-cpu.txt):
+  $J/java -XX:ActiveProcessorCount=1 -cp classes-V:$SERVLET dev.fleetrelay.runtime.CloseWatchCostProbe 20 2 10
+  (20 watches, 2 s warm-up, 10 s measured window; exit code after each run)
+
+Read counts, one traced run per version (probe output in cost-run<n>-strace-probe-V.txt):
+  set 1: strace -f -qq -ttt -e trace=openat -e signal=none -o strace-V.txt \
+           $J/java -XX:ActiveProcessorCount=1 -cp classes-V:$SERVLET dev.fleetrelay.runtime.CloseWatchCostProbe 20 2 10
+  set 2: strace -f --seccomp-bpf -qq -ttt -e trace=openat -e signal=none -o strace-V.txt \
+           $J/java -XX:ActiveProcessorCount=1 -cp classes-V:$SERVLET dev.fleetrelay.runtime.CloseWatchCostProbe 20 2 10
+  The committed cost-run<n>-strace-V.txt.gz keep only the lines that open /proc/net/tcp or /proc/net/tcp6:
+    grep -F '"/proc/net/tcp' strace-V.txt | gzip -n -9
+  cost-run<n>-reads.txt counts those lines whose timestamp (second field) lies inside the probe's printed
+  window_epoch, separately for "/proc/net/tcp" and "/proc/net/tcp6".
+
+All runs exited 0. Set 1 ran 2026-12-07 06:20-06:22 UTC, set 2 07:31-07:33 UTC.

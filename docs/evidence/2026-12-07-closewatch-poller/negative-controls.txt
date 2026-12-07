@@ -1,0 +1,272 @@
+Negative controls for P5-14 (CloseWatch shared poller), second set, run 2026-12-07 UTC on base
+b644d3c62b67f7893e4d0d4eb03dcd6f8e8e71c5 plus the uncommitted change (CloseWatch.java sha256 "new" in sources.sha256,
+unchanged since the first set; CloseWatchPollerTest.java revised: T1 also pins the tick length, T4 checks that the
+listener had run, T6 races start() against the poller's idle decision).
+
+Each control is a private copy of java/ (target/ excluded) in which only
+java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/CloseWatch.java is replaced; the sources of the change
+are not touched. N-0 is the unmutated file (the copy itself passes). Each mutant runs from the root of its copy against
+the whole class and against the target case alone; N-5 runs the target case five times. Every test hook stays where
+production has it in every mutant.
+
+  N-1  one read of each table per watch per tick (the old cost model)          target T1 readsEachTableAtMostOncePerTick
+  N-2  the poller never goes idle and reads both tables with no watch          target T2 readsNothingWhenIdle
+  N-3  stop() sets a flag that the poller checks before cancelling, no
+       compare-and-set, stop() never waits (the contract's N-3)               target T4 stopAndFireDecideOnce
+  N-3a compare-and-set kept, but a stop() that loses returns at once           target T4 stopAndFireDecideOnce
+  N-3b both sides decide by read-then-write instead of compare-and-set;
+       the wait is kept                                                        target T4 stopAndFireDecideOnce
+  N-4  cancels run inline on the poller, one after another                     target T5 slowCancelDoesNotHoldUpOthers
+  N-5  the idle check reads the registry in one critical section and clears
+       the running flag in a second one, nothing in between                    target T6 noLostWakeUp
+  N-5b as N-5 with a 50 us park between the two critical sections              target T6 noLostWakeUp
+  N-T  a 1 ms tick instead of 10 ms                                            target T1 readsEachTableAtMostOncePerTick
+
+N-2 against the whole class: every case fails, because each case's setup and teardown wait for the poller to go idle,
+which never happens under N-2; T2 alone fails on its own read-count assertion.
+
+The first set (before this revision) used an N-5 that also moved the idle hook between the two critical sections; the
+old T6 synchronised on that hook, so that control did not show that T6 could observe the race. It is withdrawn and
+replaced by N-5 and N-5b above.
+
+Results (lines printed by the tests, surefire's totals and failing assertions):
+
+== N-0 scope=class exit=0
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+T3 real tables: noticed after 15307 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 9 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.28 ms
+T6: idle published 168 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T4: 10000 iterations, stop won 6135, poller won 3865 (200 ms bound 0), violations 0
+T5: B cancelled 9Exception in thread "req-close"  ms after its row changed
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+== N-1 scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+T3 real tables: noticed after 16583 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 9 ms after its row changed
+T1: 60 ticks, 11808 tcp reads, 11808 tcp6 reads, max per tick 200/200, mean tick 10.24 ms
+T6: idle published 176 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T4: 10000 iterations, stop won 6121, poller won 3879 (200 ms bound 0), violations 0
+T5: B cancelled 9 ms after its row changed
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+== N-1 scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#readsEachTableAtMostOncePerTick -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+T1: 60 ticks, 11812 tcp reads, 11812 tcp6 reads, max per tick 200/200, mean tick 10.34 ms
+org.opentest4j.AssertionFailedError: tcp reads in one tick ==> expected: <1> but was: <200>
+[ERROR]   CloseWatchPollerTest.readsEachTableAtMostOncePerTick:110 tcp reads in one tick ==> expected: <1> but was: <200>
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-2 scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 10, Errors: 0, Skipped: 0
+T3 real tables: noticed after 16568 us
+org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+	Suppressed: org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+	Suppressed: org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+	Suppressed: org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+== N-2 scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#readsNothingWhenIdle -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+T2: reads after the last stop 97/97, then 29/29 over 300 ms
+org.opentest4j.AssertionFailedError: reads stopped within two ticks ==> expected: <true> but was: <false>
+	Suppressed: org.opentest4j.AssertionFailedError: timed out waiting for no registered watch and no req-close thread
+[ERROR]   CloseWatchPollerTest.readsNothingWhenIdle:140 reads stopped within two ticks ==> expected: <true> but was: <false>
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-3 scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+T3 real tables: noticed after 13130 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 9 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.31 ms
+T6: idle published 165 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T4: 10000 iterations, stop won 6206, poller won 3550 (200 ms bound 0), violations 244
+T5: B cancelled 9 ms after its row changedException in thread "req-close" 
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+== N-3 scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#stopAndFireDecideOnce -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+T4: 10000 iterations, stop won 6247, poller won 3506 (200 ms bound 0), violations 247
+org.opentest4j.AssertionFailedError: expected: <[]> but was: <[round 0 watch 46: cancelled after stop() returned in 2 us, round 2 watch 8: cancelled after stop() returned in 1 us, round 2 watch 40: cancelled after stop() returned in 16 us, round 2 watch 42: cancelled after stop() returned in 15 us, round 2 watch 48: cancelled after stop() returned in 17 us, round 3 watch 11: cancelled after stop() returned in 1 us, round 4 watch 54: cancelled after stop() returned in 1 us, round 5 watch 29: cancelled after stop() returned in 4 us, round 5 watch 45: cancelled after stop() returned in 3 us, round 5 watch 69: cancelled after stop() returned in 1 us]>
+[ERROR]   CloseWatchPollerTest.stopAndFireDecideOnce:329 expected: <[]> but was: <[round 0 watch 46: cancelled after stop() returned in 2 us, round 2 watch 8: cancelled after stop() returned in 1 us, round 2 watch 40: cancelled after stop() returned in 16 us, round 2 watch 42: cancelled after stop() returned in 15 us, round 2 watch 48: cancelled after stop() returned in 17 us, round 3 watch 11: cancelled after stop() returned in 1 us, round 4 watch 54: cancelled after stop() returned in 1 us, round 5 watch 29: cancelled after stop() returned in 4 us, round 5 watch 45: cancelled after stop() returned in 3 us, round 5 watch 69: cancelled after stop() returned in 1 us]>
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-3a scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+T3 real tables: noticed after 13023 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 9 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.26 ms
+T6: idle published 171 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T4: 10000 iterations, stop won 6302, poller won 3457 (200 ms bound 0), violations 241
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+T3: latencies (us) [10239, 10239, 10287, 10289, 10307, 10319, 10311, 10312, 10314, 10314, 10314, 10316, 10316, 10317, 10318, 10318, 10319, 10319, 10321, 10321], worst 10321
+== N-3a scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#stopAndFireDecideOnce -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+T4: 10000 iterations, stop won 6287, poller won 3436 (200 ms bound 0), violations 277
+org.opentest4j.AssertionFailedError: expected: <[]> but was: <[round 0 watch 13: cancelled after stop() returned in 0 us, round 0 watch 16: cancelled after stop() returned in 0 us, round 0 watch 21: cancelled after stop() returned in 0 us, round 0 watch 41: cancelled after stop() returned in 0 us, round 2 watch 0: cancelled after stop() returned in 0 us, round 3 watch 0: cancelled after stop() returned in 0 us, round 3 watch 36: cancelled after stop() returned in 0 us, round 4 watch 49: cancelled after stop() returned in 0 us, round 4 watch 95: cancelled after stop() returned in 0 us, round 4 watch 97: cancelled after stop() returned in 0 us]>
+[ERROR]   CloseWatchPollerTest.stopAndFireDecideOnce:329 expected: <[]> but was: <[round 0 watch 13: cancelled after stop() returned in 0 us, round 0 watch 16: cancelled after stop() returned in 0 us, round 0 watch 21: cancelled after stop() returned in 0 us, round 0 watch 41: cancelled after stop() returned in 0 us, round 2 watch 0: cancelled after stop() returned in 0 us, round 3 watch 0: cancelled after stop() returned in 0 us, round 3 watch 36: cancelled after stop() returned in 0 us, round 4 watch 49: cancelled after stop() returned in 0 us, round 4 watch 95: cancelled after stop() returned in 0 us, round 4 watch 97: cancelled after stop() returned in 0 us]>
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-3b scope=class exit=0
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+T3 real tables: noticed after 13357 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 9 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.24 ms
+T6: idle published 176 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T4: 10000 iterations, stop won 6242, poller won 3758 (200 ms bound 0), violations 0
+T5: B cancelled 9Exception in thread "req-close"  ms after its row changed
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+== N-3b scope=method exit=0
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#stopAndFireDecideOnce -Dsurefire.failIfNoSpecifiedTests=false
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+T4: 10000 iterations, stop won 6329, poller won 3671 (200 ms bound 0), violations 0
+== N-4 scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+T3 real tables: noticed after 16426 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 510 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.64 ms
+T6: idle published 168 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T4: 10000 iterations, stop won 8124, poller won 1876 (200 ms bound 0), violations 0
+T5: B cancelled 9 ms after its row changed
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+== N-4 scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#slowCancelDoesNotHoldUpOthers -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+T5: B cancelled 510 ms after its row changed
+org.opentest4j.AssertionFailedError: B cancelled within 100 ms of its row change, was 510 ms ==> expected: <true> but was: <false>
+[ERROR]   CloseWatchPollerTest.slowCancelDoesNotHoldUpOthers:337->isolation:372 B cancelled within 100 ms of its row change, was 510 ms ==> expected: <true> but was: <false>
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-5 scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+T3 real tables: noticed after 12547 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 10 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.51 ms
+T4: 10000 iterations, stop won 6303, poller won 3697 (200 ms bound 0), violations 0
+T5: B cancelled 9 ms after its row changed
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+T3: latencies (us) [9343, 9332, 9337, 9334, 9332, 9345, 9348, 9351, 9353, 9351, 9352, 9353, 9354, 9354, 9354, 9358, 9358, 9357, 9358, 9358], worst 9358
+org.opentest4j.AssertionFailedError: cycle 2428 (racing, 159 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 2428 (racing, 159 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+(the two lines above are copied from the full log of this run; the summary keeps eight lines per run and had cut them)
+== N-5 scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#noLostWakeUp -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+org.opentest4j.AssertionFailedError: cycle 10 (racing, 170 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 10 (racing, 170 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-5 scope=method2 exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#noLostWakeUp -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+org.opentest4j.AssertionFailedError: cycle 80 (racing, 175 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 80 (racing, 175 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-5 scope=method3 exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#noLostWakeUp -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+org.opentest4j.AssertionFailedError: cycle 1412 (racing, 166 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 1412 (racing, 166 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-5 scope=method4 exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#noLostWakeUp -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+org.opentest4j.AssertionFailedError: cycle 32 (racing, 168 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 32 (racing, 168 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-5 scope=method5 exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#noLostWakeUp -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+org.opentest4j.AssertionFailedError: cycle 1086 (racing, 161 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 1086 (racing, 161 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-5b scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+T3 real tables: noticed after 13685 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 9 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.61 ms
+T4: 10000 iterations, stop won 6121, poller won 3879 (200 ms bound 0), violations 0
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+T3: latencies (us) [9926, 9925, 9931, 9934, 9933, 9934, 9936, 9938, 9938, 9939, 9940, 9943, 9942, 9944, 9972, 9964, 9946, 9947, 9948, 9949], worst 9972
+org.opentest4j.AssertionFailedError: cycle 6 (racing, 258 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+== N-5b scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#noLostWakeUp -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+org.opentest4j.AssertionFailedError: cycle 2 (racing, 265 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 2 (racing, 265 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+== N-T scope=class exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0
+T3 real tables: noticed after 4340 us
+T7: req-close threads with 200 watches: [true]
+T5: B cancelled 0 ms after its row changed
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 1.16 ms
+T6: idle published 162 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T4: 10000 iterations, stop won 867, poller won 9133 (200 ms bound 0), violations 0
+T5: B cancelled 0 ms after its row changed
+T2: reads after the last stop 0/0, then 0/0 over 300 ms
+== N-T scope=method exit=1
+command (in a private copy of java/, CloseWatch.java replaced by the mutant): java/scripts/mvn -B -o -pl fleetrelay-runtime test -Dtest=CloseWatchPollerTest#readsEachTableAtMostOncePerTick -Dsurefire.failIfNoSpecifiedTests=false
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 1.26 ms
+org.opentest4j.AssertionFailedError: the tick is 10 ms, mean was 1.2558595762711864 ms ==> expected: <true> but was: <false>
+[ERROR]   CloseWatchPollerTest.readsEachTableAtMostOncePerTick:108 the tick is 10 ms, mean was 1.2558595762711864 ms ==> expected: <true> but was: <false>
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project fleetrelay-runtime: There are test failures.
+
+Third set, run 2026-12-07 UTC after the second set, on the same tree (CloseWatch.java and CloseWatchPollerTest.java
+unchanged), with the same command form and private copies of java/. It tries further ways to lose a wake-up, and N-5
+with the copy limited to one or two processors (taskset). Each line is a variant of CloseWatch.java:
+
+  N-5c start() sets the running flag in one critical section and adds the watch to the registry in a second one
+       (a start-side split: between the two, the poller can find the registry empty and go idle)
+  N-5d the idle check stays in the critical section, but the running flag is cleared after it, outside the lock
+       (one Thread.onSpinWait() in between)
+  N-5e as N-5c with a 50 us park between the two critical sections
+
+== N-5c scope=method exit=0 (three runs, all exit 0)
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+T6: idle published 174 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T6: idle published 183 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T6: idle published 173 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+== N-5d scope=method exit=1, then exit=0 twice (three runs)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 5932 (racing, 165 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+T6: idle published 175 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+T6: idle published 178 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+== N-5e scope=method exit=1 (three runs, all exit 1)
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:430 cycle 1: the poller scanned A ==> expected: <true> but was: <false>
+(all three runs fail on this assertion: the lost wake-up is that of watch A of cycle 1, started while the poller was
+ going idle after cycle 0, so the failure names A rather than B)
+== N-5 scope=method taskset=2 processors exit=1
+[ERROR]   CloseWatchPollerTest.noLostWakeUp:437->raceOne:455 cycle 1913 (racing, 155 us after the last stop): the watch was not cancelled within 1 s (lost wake-up)
+== N-5 scope=method taskset=1 processor exit=0
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0
+T6: idle published 3787 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+== N-0 scope=class taskset=1 processor exit=0
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+T1: 60 ticks, 60 tcp reads, 60 tcp6 reads, max per tick 1/1, mean tick 10.23 ms
+T6: idle published 3804 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+== N-0 scope=class taskset=2 processors exit=0
+[INFO] Tests run: 10, Failures: 0, Errors: 0, Skipped: 0
+T6: idle published 171 us (median) after the last stop; 10000 racing cycles (5000 aimed at it), 2000 after idle, every watch cancelled
+
+Reading of the third set: T6 reliably catches the poller-side split (N-5) and a wide start-side window (N-5e). It
+caught the unlocked flag write (N-5d) once in three runs and the narrow start-side split (N-5c) in none. On one
+processor the calibration loop, which spins on the test thread reading the running flag, delays the poller, so the
+measured idle moment moves to about 3.8 ms and the aiming no longer lands on the real window: N-5 passed there. The
+unmutated code passes on one and two processors. For these narrow windows, "no lost wake-up" rests on start() and the
+idle step each using a single critical section, which reading CloseWatch.java confirms.
