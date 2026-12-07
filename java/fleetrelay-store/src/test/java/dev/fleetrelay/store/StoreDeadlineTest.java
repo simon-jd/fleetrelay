@@ -189,7 +189,7 @@ class StoreDeadlineTest {
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < calls; i++) {
             Connection c = connection(true);
-            threads.add(Thread.ofVirtual().start(() -> d.guard(() -> {
+            threads.add(TestThreads.callerThread().start(() -> d.guard(() -> {
                 try {
                     d.attach(c);
                     attachedAll.countDown();

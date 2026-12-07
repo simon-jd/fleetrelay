@@ -754,7 +754,8 @@ class ClearedRouteStoreBoundIT {
         Files.createDirectories(dir);
         Path script = dir.resolve("control-api-cleared-route").toAbsolutePath();
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Files.writeString(script, "#!/bin/sh\nexec \"" + java + "\" ${FLEETRELAY_JAVA_OPTS-} -jar \"" + jar + "\"\n");
+        Files.writeString(script, "#!/bin/sh\nexec \"" + java + "\" " + TestThreads.childJvmOptions()
+                + "${FLEETRELAY_JAVA_OPTS-} -jar \"" + jar + "\"\n");
         Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"));
         return script;
     }

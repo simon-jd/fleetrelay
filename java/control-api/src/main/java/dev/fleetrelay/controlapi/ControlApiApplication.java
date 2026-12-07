@@ -2,12 +2,18 @@ package dev.fleetrelay.controlapi;
 
 import dev.fleetrelay.config.ListenAddress;
 import dev.fleetrelay.core.json.GoJson;
+import dev.fleetrelay.store.StoreThreads;
+import dev.fleetrelay.store.ThreadModel;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Map;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.apache.catalina.connector.ClientAbortException;
 import org.apache.coyote.ProtocolHandler;
 import org.apache.coyote.http11.AbstractHttp11Protocol;
@@ -15,6 +21,7 @@ import org.springframework.boot.Banner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.tomcat.TomcatProtocolHandlerCustomizer;
 import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
@@ -22,8 +29,10 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.webmvc.autoconfigure.error.ErrorMvcAutoConfiguration;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -55,16 +64,78 @@ public class ControlApiApplication {
         }
     }
 
+    /** Name of the property source the platform thread model puts first (absent in the default mode). */
+    static final String PLATFORM_THREADS_SOURCE = "fleetrelayPlatformThreads";
+
+    /** Bean name of the platform-mode Tomcat pool (absent in the default mode). */
+    static final String PLATFORM_TOMCAT_THREADS_BEAN = "platformTomcatThreads";
+
     /** Starts Tomcat on {@code wiring.listen()} and returns once it accepts connections. */
     public static Running start(Wiring wiring) {
+        return start(wiring, StoreThreads.mode());
+    }
+
+    /**
+     * Starts Tomcat with an explicit thread model. Default ({@link ThreadModel#VIRTUAL}): the application exactly as
+     * before, with Boot's virtual-thread Tomcat executor from {@code spring.threads.virtual.enabled=true}. Platform:
+     * one more initializer puts {@code spring.threads.virtual.enabled=false} first and registers
+     * {@link PlatformTomcatThreads}, which gives Tomcat an external pool of platform threads.
+     */
+    static Running start(Wiring wiring, ThreadModel mode) {
         SpringApplication app = new SpringApplication(ControlApiApplication.class);
         app.setRegisterShutdownHook(false);
         app.setBannerMode(Banner.Mode.OFF);
         app.setLogStartupInfo(false);
         app.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("wiring", wiring));
+        if (!mode.isVirtual()) {
+            app.addInitializers(ControlApiApplication::platformThreads);
+        }
         ConfigurableApplicationContext context = app.run();
         int port = ((WebServerApplicationContext) context).getWebServer().getPort();
         return new Running(context, port);
+    }
+
+    /**
+     * Platform mode only: Boot's virtual-thread Tomcat customizer is switched off by a first property source, and the
+     * pool is registered with {@code shutdown} as its destroy method.
+     */
+    static void platformThreads(ConfigurableApplicationContext context) {
+        context.getEnvironment().getPropertySources().addFirst(new MapPropertySource(PLATFORM_THREADS_SOURCE,
+                Map.of("spring.threads.virtual.enabled", "false")));
+        ((GenericApplicationContext) context).registerBean(PLATFORM_TOMCAT_THREADS_BEAN, PlatformTomcatThreads.class,
+                PlatformTomcatThreads::new, definition -> definition.setDestroyMethodName("shutdown"));
+    }
+
+    /**
+     * Platform mode only: the Tomcat request pool ({@value StoreThreads#CONTROL_API_TOMCAT_THREADS} prestarted daemon
+     * platform threads {@code http-pt-N}, unbounded queue) and the protocol-handler customizer that sets it as
+     * Tomcat's external executor. Because the executor is external, Tomcat's {@code stop()} neither shuts it down,
+     * waits for it nor interrupts its threads, as with the default mode's virtual executor. The bean's type is not
+     * {@code Executor}. {@link #shutdown()} (its destroy method, after the web server has stopped) neither interrupts
+     * nor waits.
+     */
+    static final class PlatformTomcatThreads implements TomcatProtocolHandlerCustomizer<ProtocolHandler> {
+        private final ThreadPoolExecutor pool;
+
+        PlatformTomcatThreads() {
+            int size = StoreThreads.CONTROL_API_TOMCAT_THREADS;
+            pool = new ThreadPoolExecutor(size, size, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(),
+                    Thread.ofPlatform().daemon().name("http-pt-", 0).factory());
+            pool.prestartAllCoreThreads();
+        }
+
+        @Override
+        public void customize(ProtocolHandler handler) {
+            handler.setExecutor(pool);
+        }
+
+        ThreadPoolExecutor pool() {
+            return pool;
+        }
+
+        void shutdown() {
+            pool.shutdown();
+        }
     }
 
     @Bean

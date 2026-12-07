@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.fleetrelay.core.json.GoJson;
 import dev.fleetrelay.core.model.Command;
+import dev.fleetrelay.gateway.GatewayThreads;
 import dev.fleetrelay.gateway.connect.ControlClient.ControlCallException;
 import dev.fleetrelay.relay.SlowConsumerException;
 import dev.fleetrelay.runtime.Ctx;
@@ -20,9 +21,70 @@ import org.junit.jupiter.api.Timeout;
 /**
  * Go {@code watchCommand} (main.go:320-350): a GET error continues; a change is pushed with the GET's device_id;
  * a failed push returns at once with no further GET; the bearer is the token captured at start (A4, §15.17).
+ * In the default mode each watcher is a {@link WatchLoop} on its own virtual thread; with
+ * {@code fleetrelay.threads=platform} ({@code WatchLoopPlatformIT}) the same cases drive {@link WatchTask} on the
+ * shared platform pools.
  */
 @Timeout(30)
 class WatchLoopTest {
+
+    /** One watcher under test: a WatchLoop thread (default mode) or a WatchTask (platform mode). */
+    interface Watcher {
+        void start();
+
+        /** Waits for the watcher to return; true when it did within {@code bound}. */
+        boolean join(Duration bound) throws InterruptedException;
+
+        boolean isAlive();
+    }
+
+    static Watcher watcher(WatchLoop.Sink sink, ConsoleControl control, Ctx ctx, String token, Command command) {
+        if (GatewayThreads.mode().isVirtual()) {
+            WatchLoop loop = new WatchLoop(sink, control, ctx, token, command);
+            Thread t = Thread.ofVirtual().unstarted(loop);
+            return new Watcher() {
+                @Override
+                public void start() {
+                    t.start();
+                }
+
+                @Override
+                public boolean join(Duration bound) throws InterruptedException {
+                    t.join(bound);
+                    return !t.isAlive();
+                }
+
+                @Override
+                public boolean isAlive() {
+                    return t.isAlive();
+                }
+            };
+        }
+        GatewayThreads threads = ConsoleThreads.forJvmMode();
+        WatchTask task = new WatchTask(sink, control, ctx, token, command, threads.watchTick(), threads.watchGets(),
+                null);
+        return new Watcher() {
+            @Override
+            public void start() {
+                task.start();
+            }
+
+            @Override
+            public boolean join(Duration bound) throws InterruptedException {
+                return task.awaitFinished(bound);
+            }
+
+            @Override
+            public boolean isAlive() {
+                return !task.finished();
+            }
+        };
+    }
+
+    static Watcher started(Watcher watcher) {
+        watcher.start();
+        return watcher;
+    }
 
     static String command(String id, String device, String status, String expires) {
         return "{\"command_id\":\"" + id + "\",\"idempotency_key\":\"k\",\"operator_id\":\"dev-operator\","
@@ -77,9 +139,8 @@ class WatchLoopTest {
                 command("c", "device-from-get", "DISPATCHED", far)));
         List<String> pushed = Collections.synchronizedList(new ArrayList<>());
         Ctx ctx = Ctx.background().withCancel();
-        WatchLoop loop = new WatchLoop(frame -> pushed.add(new String(frame, StandardCharsets.UTF_8)), script, ctx,
-                "dev-operator-token", parse(command("c", "device-from-request", "PENDING_TRANSPORT", far)));
-        Thread t = Thread.ofVirtual().start(loop);
+        Watcher t = started(watcher(frame -> pushed.add(new String(frame, StandardCharsets.UTF_8)), script, ctx,
+                "dev-operator-token", parse(command("c", "device-from-request", "PENDING_TRANSPORT", far))));
         long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
         while (script.gets.get() < 6 && System.nanoTime() < deadline) {
             Thread.sleep(20);
@@ -97,11 +158,10 @@ class WatchLoopTest {
         String far = "2031-01-01T00:00:00Z";
         Script script = new Script(List.of(command("c", "d", "DISPATCHED", far)));
         AtomicInteger pushes = new AtomicInteger();
-        WatchLoop loop = new WatchLoop(frame -> {
+        Watcher t = started(watcher(frame -> {
             pushes.incrementAndGet();
             throw new SlowConsumerException();
-        }, script, Ctx.background().withCancel(), "t", parse(command("c", "d", "PENDING_TRANSPORT", far)));
-        Thread t = Thread.ofVirtual().start(loop);
+        }, script, Ctx.background().withCancel(), "t", parse(command("c", "d", "PENDING_TRANSPORT", far))));
         t.join(Duration.ofSeconds(3));
         assertTrue(!t.isAlive(), "watcher returned");
         assertEquals(1, pushes.get());
@@ -114,16 +174,14 @@ class WatchLoopTest {
     @Test
     void zeroExpiryReturnsAtOnceAndTerminalStops() throws Exception {
         Script script = new Script(List.of(command("c", "d", "SUCCEEDED", "2031-01-01T00:00:00Z")));
-        WatchLoop zero = new WatchLoop(frame -> true, script, Ctx.background().withCancel(), "t",
-                parse(command("c", "d", "PENDING_TRANSPORT", "0001-01-01T00:00:00Z")));
-        Thread t = Thread.ofVirtual().start(zero);
+        Watcher t = started(watcher(frame -> true, script, Ctx.background().withCancel(), "t",
+                parse(command("c", "d", "PENDING_TRANSPORT", "0001-01-01T00:00:00Z"))));
         t.join(Duration.ofSeconds(1));
         assertTrue(!t.isAlive());
         assertEquals(0, script.gets.get());
         List<byte[]> pushed = new ArrayList<>();
-        WatchLoop terminal = new WatchLoop(frame -> pushed.add(frame), script, Ctx.background().withCancel(), "t",
-                parse(command("c", "d", "PENDING_TRANSPORT", "2031-01-01T00:00:00Z")));
-        Thread u = Thread.ofVirtual().start(terminal);
+        Watcher u = started(watcher(frame -> pushed.add(frame), script, Ctx.background().withCancel(), "t",
+                parse(command("c", "d", "PENDING_TRANSPORT", "2031-01-01T00:00:00Z"))));
         u.join(Duration.ofSeconds(2));
         assertTrue(!u.isAlive());
         assertEquals(1, pushed.size());
@@ -136,10 +194,10 @@ class WatchLoopTest {
         String far = "2031-01-01T00:00:00Z";
         Script script = new Script(List.of(command("c", "d", "PENDING_TRANSPORT", far)));
         String expires = java.time.Instant.now().minusMillis(9_500).toString();
-        WatchLoop loop = new WatchLoop(frame -> true, script, Ctx.background().withCancel(), "t",
+        Watcher t = watcher(frame -> true, script, Ctx.background().withCancel(), "t",
                 parse(command("c", "d", "PENDING_TRANSPORT", expires)));
         long t0 = System.nanoTime();
-        Thread t = Thread.ofVirtual().start(loop);
+        t.start();
         t.join(Duration.ofSeconds(3));
         long took = System.nanoTime() - t0;
         assertTrue(!t.isAlive(), "watcher returned at its deadline");
@@ -162,12 +220,12 @@ class WatchLoopTest {
             }
         };
         Ctx ctx = Ctx.background().withCancel();
-        WatchLoop loop = new WatchLoop(frame -> true, script, ctx, "t",
+        Watcher t = watcher(frame -> true, script, ctx, "t",
                 parse(command("c", "d", "PENDING_TRANSPORT", far)));
         // The reference time is taken after the script, the command and the loop are built (cold-start work such as
         // Jackson's first use must not shift the tick times), right before the loop starts.
         t0[0] = System.nanoTime();
-        Thread t = Thread.ofVirtual().start(loop);
+        t.start();
         Thread.sleep(1100);
         ctx.cancel();
         t.join(Duration.ofSeconds(2));
@@ -196,13 +254,13 @@ class WatchLoopTest {
                 throw new AssertionError("no GET expected");
             }
         };
-        ConsoleSession session = new ConsoleSession("terminal", new EnvelopeReplayTest.NoSink(), control,
+        ConsoleSession session = ConsoleThreads.session("terminal", new EnvelopeReplayTest.NoSink(), control,
                 "dev-operator-token", "dev-viewer-token");
         try {
             session.handle(WsLab.auth("dev-operator-token").getBytes(StandardCharsets.UTF_8));
             session.handle(WsLab.command("d").getBytes(StandardCharsets.UTF_8));
             Thread.sleep(600);
-            assertTrue(session.watcherThreads().isEmpty());
+            assertEquals(0, session.liveWatchers());
             assertEquals(List.of(), getLog);
         } finally {
             session.closed();
@@ -229,7 +287,7 @@ class WatchLoopTest {
                 return (T) parse(command(path.substring(path.lastIndexOf('/') + 1), "d", "PENDING_TRANSPORT", far));
             }
         };
-        ConsoleSession session = new ConsoleSession("a4", new EnvelopeReplayTest.NoSink(), control,
+        ConsoleSession session = ConsoleThreads.session("a4", new EnvelopeReplayTest.NoSink(), control,
                 "dev-operator-token", "dev-viewer-token");
         try {
             session.handle(WsLab.auth("dev-operator-token").getBytes(StandardCharsets.UTF_8));

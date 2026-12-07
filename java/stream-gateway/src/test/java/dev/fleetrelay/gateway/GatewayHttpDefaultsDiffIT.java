@@ -441,7 +441,9 @@ class GatewayHttpDefaultsDiffIT {
         Path javaBin = Path.of(System.getProperty("java.home"), "bin", "java");
         Path jar = Path.of("target", "stream-gateway.jar").toAbsolutePath();
         Path script = Path.of("target", "http-defaults-launch.sh").toAbsolutePath();
-        Files.writeString(script, "#!/bin/sh\nexec '" + javaBin + "' ${FLEETRELAY_JAVA_OPTS-} -jar '" + jar + "'\n");
+        Files.writeString(script, "#!/bin/sh\nexec '" + javaBin + "' "
+                + dev.fleetrelay.gateway.support.ThreadModelOpts.shellWord()
+                + "${FLEETRELAY_JAVA_OPTS-} -jar '" + jar + "'\n");
         Files.setPosixFilePermissions(script, Set.of(
                 PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));
         return script;

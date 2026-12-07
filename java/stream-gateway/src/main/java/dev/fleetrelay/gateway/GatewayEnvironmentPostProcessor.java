@@ -30,6 +30,17 @@ public final class GatewayEnvironmentPostProcessor implements EnvironmentPostPro
      * Tests load the post-processor from {@code target/classes} and do not call {@code main}.
      */
     public static void bind(ConfigurableEnvironment environment) {
+        // First read of fleetrelay.threads: an unknown value throws here, inside SpringApplication.run, before any
+        // listener binds (GatewayApplication.startupExit turns it into exit 1).
+        bind(environment, GatewayThreads.mode());
+    }
+
+    /**
+     * The map for an explicit thread model. Default mode puts exactly the map above; platform mode differs only in
+     * {@code spring.threads.virtual.enabled=false}, which turns Boot's virtual Tomcat executor off so the platform
+     * pool of {@link GatewayTomcatThreads} is the request executor.
+     */
+    static void bind(ConfigurableEnvironment environment, ThreadModel threads) {
         GoConfigView view = GoConfigView.from(GatewayEnvironment.config());
         Map<String, Object> values = new HashMap<>();
         ListenAddress http = view.http();
@@ -46,7 +57,7 @@ public final class GatewayEnvironmentPostProcessor implements EnvironmentPostPro
         values.put("spring.grpc.server.reflection.enabled", "false");
         values.put("spring.grpc.server.health.enabled", "false");
         values.put("spring.grpc.server.shutdown-grace-period", "-1s");
-        values.put("spring.threads.virtual.enabled", "true");
+        values.put("spring.threads.virtual.enabled", threads.isVirtual() ? "true" : "false");
         values.put("server.shutdown", "immediate");
         // Phase 2 left Boot's error JSON, the multipart resolver and Boot's connector defaults on.
         // The switch keeps them. These two properties are the ones Boot writes onto the connector after a

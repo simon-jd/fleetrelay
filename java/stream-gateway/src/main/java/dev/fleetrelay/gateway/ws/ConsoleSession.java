@@ -6,6 +6,8 @@ import dev.fleetrelay.core.json.GoJson;
 import dev.fleetrelay.core.model.Command;
 import dev.fleetrelay.core.model.Device;
 import dev.fleetrelay.core.model.Lease;
+import dev.fleetrelay.gateway.GatewayThreads;
+import dev.fleetrelay.gateway.ThreadModel;
 import dev.fleetrelay.gateway.connect.ControlClient.ControlCallException;
 import dev.fleetrelay.gateway.delivery.DeliveryLoop;
 import dev.fleetrelay.relay.Outbound;
@@ -14,6 +16,7 @@ import dev.fleetrelay.runtime.Ctx;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -28,6 +31,11 @@ import org.slf4j.LoggerFactory;
  * the status watchers. Phases move forward only (OPEN, CLOSING, ABORTING, ENDED) by compare-and-set. Once the phase
  * is not OPEN, inbound frames are dropped, no control-api call starts, the session {@link Ctx} is cancelled and no
  * queued frame is sent.
+ *
+ * <p>Thread model ({@link GatewayThreads}): in the default mode the writer is a virtual thread and each watcher a
+ * virtual thread of a per-session executor, as always. In platform mode the writer is a platform thread from the
+ * gateway's session permit budget, and each watcher is a {@link WatchTask} on the gateway's shared tick scheduler and
+ * GET pool, so watchers hold no thread of their own.
  */
 public class ConsoleSession {
 
@@ -52,7 +60,12 @@ public class ConsoleSession {
     private final Ctx ctx = Ctx.background().withCancel();
     private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.OPEN);
     private final InboundAssembler assembler = new InboundAssembler();
+    private final GatewayThreads threads;
+    /** Default mode: one virtual thread per watcher. Null in platform mode. */
     private final ExecutorService watchers;
+    /** Platform mode: the live watcher tasks; closed (no new task) once the session has ended. */
+    private final java.util.Set<WatchTask> watchTasks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private boolean watchTasksClosed;
     private final java.util.Set<Thread> watcherThreads = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final SessionWriter writer;
     private volatile Thread writerThread;
@@ -65,14 +78,22 @@ public class ConsoleSession {
     private volatile String role = "";
     private volatile boolean subscribed;
 
+    /** A session in the default thread model (virtual writer and watchers). */
     ConsoleSession(String id, SessionSink sink, ConsoleControl control, String operatorToken, String viewerToken) {
+        this(id, sink, control, operatorToken, viewerToken, new GatewayThreads(ThreadModel.VIRTUAL, null));
+    }
+
+    ConsoleSession(String id, SessionSink sink, ConsoleControl control, String operatorToken, String viewerToken,
+            GatewayThreads threads) {
         this.id = id;
         this.sink = sink;
         this.control = control;
         this.operatorToken = operatorToken;
         this.viewerToken = viewerToken;
-        this.watchers = Executors.newThreadPerTaskExecutor(
-                Thread.ofVirtual().name("ws-watch-" + id + "-", 1).factory());
+        this.threads = threads;
+        this.watchers = threads.model().isVirtual()
+                ? Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("ws-watch-" + id + "-", 1).factory())
+                : null;
         this.writer = new SessionWriter(this, sink, outbound);
     }
 
@@ -80,8 +101,18 @@ public class ConsoleSession {
         return id;
     }
 
+    /**
+     * Starts the writer. Platform mode: a session thread of the gateway's budget; no permit left or a failed start
+     * throws {@link dev.fleetrelay.gateway.ThreadLimitException}, which the handler turns into its fault path.
+     */
     void start() {
-        writerThread = Thread.ofVirtual().name("ws-writer-" + id).start(writer::run);
+        if (threads.model().isVirtual()) {
+            writerThread = Thread.ofVirtual().name("ws-writer-" + id).start(writer::run);
+            return;
+        }
+        GatewayThreads.SessionThread thread = threads.sessionThread("ws-writer-" + id, writer::run);
+        thread.start();
+        writerThread = thread.thread();
     }
 
     // ------------------------------------------------------------------ inbound (container thread)
@@ -264,6 +295,10 @@ public class ConsoleSession {
         if (phase.get() != Phase.OPEN) {
             return;
         }
+        if (!threads.model().isVirtual()) {
+            startWatchTask(token, command);
+            return;
+        }
         WatchLoop loop = new WatchLoop(this, control, ctx, token, command);
         try {
             watchers.execute(() -> {
@@ -282,6 +317,26 @@ public class ConsoleSession {
         } catch (RejectedExecutionException closed) {
             // The session ended while the command was being created.
         }
+    }
+
+    /** Platform mode: the watcher as a task on the gateway's shared pools; ignored once the session has ended. */
+    private void startWatchTask(String token, Command command) {
+        WatchTask task = new WatchTask(this::pushStrict, control, ctx, token, command, threads.watchTick(),
+                threads.watchGets(), finished -> {
+                    watchTasks.remove(finished);
+                    java.util.function.Consumer<WatchDrop> hook = ConsoleHooks.onWatcherDrop;
+                    if (hook != null && finished.droppedNanos() != 0) {
+                        hook.accept(new WatchDrop(command.id(), finished.droppedNanos(), System.nanoTime()));
+                    }
+                });
+        synchronized (watchTasks) {
+            if (watchTasksClosed) {
+                // The session ended while the command was being created.
+                return;
+            }
+            watchTasks.add(task);
+        }
+        task.start();
     }
 
     // ------------------------------------------------------------------ phase transitions
@@ -334,7 +389,18 @@ public class ConsoleSession {
     private void end() {
         phase.set(Phase.ENDED);
         ctx.cancel();
-        watchers.shutdownNow();
+        if (watchers != null) {
+            watchers.shutdownNow();
+            return;
+        }
+        List<WatchTask> live;
+        synchronized (watchTasks) {
+            watchTasksClosed = true;
+            live = new ArrayList<>(watchTasks);
+        }
+        for (WatchTask task : live) {
+            task.cancel();
+        }
     }
 
     Phase phase() {
@@ -355,12 +421,24 @@ public class ConsoleSession {
         return writerThread;
     }
 
-    /** Live watcher threads (each removes itself when it returns). */
+    /** Live watcher threads (each removes itself when it returns); always empty in platform mode. */
     List<Thread> watcherThreads() {
         return List.copyOf(watcherThreads);
     }
 
+    /** Platform mode: the live watcher tasks; always empty in the default mode. */
+    List<WatchTask> watchTasks() {
+        return List.copyOf(watchTasks);
+    }
 
+    /** Live watchers: watcher threads (default mode) plus watcher tasks (platform mode). */
+    int liveWatchers() {
+        return watcherThreads.size() + watchTasks.size();
+    }
+
+    GatewayThreads threads() {
+        return threads;
+    }
 
     SessionSink sink() {
         return sink;

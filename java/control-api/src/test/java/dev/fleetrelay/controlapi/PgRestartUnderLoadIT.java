@@ -200,7 +200,10 @@ class PgRestartUnderLoadIT {
                 .withCreateContainerCmdModifier(cmd -> {
                     cmd.withName("frj-p320-api-" + impl + "-" + suffix);
                     if (java) {
-                        cmd.withEntrypoint("java", "-jar", "/app/app.jar");
+                        List<String> entrypoint = new java.util.ArrayList<>(List.of("java"));
+                        entrypoint.addAll(TestThreads.childJvmArgs());
+                        entrypoint.addAll(List.of("-jar", "/app/app.jar"));
+                        cmd.withEntrypoint(entrypoint.toArray(String[]::new));
                     } else {
                         cmd.withEntrypoint("/app/control-api");
                     }

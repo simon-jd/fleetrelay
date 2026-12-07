@@ -8,6 +8,7 @@ import dev.fleetrelay.runtime.GoSignal;
 import dev.fleetrelay.store.DispatcherLeadership;
 import dev.fleetrelay.store.PostgresStore;
 import dev.fleetrelay.store.StartupHandoff;
+import dev.fleetrelay.store.StoreThreads;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,6 +52,8 @@ public class DispatcherApplication {
         try {
             String databaseUrl;
             try {
+                // fleetrelay.threads: an unknown value is a configuration error, before any connection or listener.
+                StoreThreads.mode();
                 databaseUrl = config.required("DATABASE_URL");
             } catch (IllegalStateException e) {
                 return 2;

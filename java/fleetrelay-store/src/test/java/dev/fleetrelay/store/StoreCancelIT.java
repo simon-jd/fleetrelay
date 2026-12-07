@@ -16,7 +16,11 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/** Interrupting the virtual thread inside a lock wait rolls the transaction back and keeps the flag set. */
+/**
+ * Interrupting the caller inside a lock wait rolls the transaction back and keeps the flag set. The caller is a
+ * virtual thread in the default thread model and a platform thread in platform mode ({@link TestThreads}), where the
+ * store's interrupt bridge ends the call.
+ */
 class StoreCancelIT {
 
     private PostgresTestSupport pg;
@@ -43,7 +47,7 @@ class StoreCancelIT {
                 }
                 AtomicReference<Throwable> error = new AtomicReference<>();
                 AtomicBoolean interrupted = new AtomicBoolean();
-                Thread call = Thread.ofVirtual().start(() -> {
+                Thread call = TestThreads.callerThread().start(() -> {
                     try {
                         store.registerSession(new Device(deviceId, "", "sim", List.of("PAUSE_TASK"), null, null),
                                 "gw-a", Instant.now());

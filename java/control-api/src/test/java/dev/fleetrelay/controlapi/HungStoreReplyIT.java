@@ -72,7 +72,8 @@ class HungStoreReplyIT {
         Files.createDirectories(dir);
         launcher = dir.resolve("control-api-hung-store").toAbsolutePath();
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Files.writeString(launcher, "#!/bin/sh\nexec \"" + java + "\" ${FLEETRELAY_JAVA_OPTS-} -jar \"" + jar
+        Files.writeString(launcher, "#!/bin/sh\nexec \"" + java + "\" " + TestThreads.childJvmOptions()
+                + "${FLEETRELAY_JAVA_OPTS-} -jar \"" + jar
                 + "\"\n");
         Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwxr-xr-x"));
     }

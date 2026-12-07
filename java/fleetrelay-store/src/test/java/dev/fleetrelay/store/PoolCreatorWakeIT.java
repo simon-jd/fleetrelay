@@ -173,7 +173,7 @@ class PoolCreatorWakeIT {
 
     private static Thread borrow(HikariDataSource ds, int i, long[] served, AtomicInteger held, AtomicInteger peak,
             List<Throwable> failures) {
-        return Thread.ofVirtual().name("borrow-" + (i + 1)).start(() -> {
+        return TestThreads.callerThread().name("borrow-" + (i + 1)).start(() -> {
             try (Connection c = ds.getConnection()) {
                 served[i] = System.nanoTime();
                 peak.accumulateAndGet(held.incrementAndGet(), Math::max);

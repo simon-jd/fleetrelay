@@ -1,5 +1,7 @@
 package dev.fleetrelay.gateway.ws;
 
+import dev.fleetrelay.gateway.GatewayThreads;
+import dev.fleetrelay.gateway.ThreadModel;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -24,11 +26,19 @@ public final class ConsoleHandler extends AbstractWebSocketHandler {
     private final ConsoleControl control;
     private final String operatorToken;
     private final String viewerToken;
+    private final GatewayThreads threads;
 
+    /** A handler in the default thread model. */
     public ConsoleHandler(ConsoleControl control, String operatorToken, String viewerToken) {
+        this(control, operatorToken, viewerToken, new GatewayThreads(ThreadModel.VIRTUAL, null));
+    }
+
+    /** {@code threads} is the gateway's thread model; each session's writer and watchers follow it. */
+    public ConsoleHandler(ConsoleControl control, String operatorToken, String viewerToken, GatewayThreads threads) {
         this.control = control;
         this.operatorToken = operatorToken;
         this.viewerToken = viewerToken;
+        this.threads = threads;
     }
 
     @Override
@@ -47,7 +57,7 @@ public final class ConsoleHandler extends AbstractWebSocketHandler {
             }
             ConsoleControl client = ConsoleHooks.control != null ? ConsoleHooks.control : control;
             String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-            console = new ConsoleSession(id, sink, client, operatorToken, viewerToken);
+            console = new ConsoleSession(id, sink, client, operatorToken, viewerToken, threads);
             session.getAttributes().put(ConsoleSession.ATTRIBUTE, console);
             ConsoleHooks.LIVE.put(id, console);
             console.start();

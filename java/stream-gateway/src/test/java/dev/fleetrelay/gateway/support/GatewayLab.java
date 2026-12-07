@@ -84,6 +84,13 @@ public class GatewayLab implements ApplicationContextInitializer<ConfigurableApp
         props.put("server.address", "127.0.0.1");
         props.put("spring.grpc.server.address", "127.0.0.1:" + handle.grpcPort);
         props.put("fleetrelay.case", caseName + "-" + handle.gatewayId);
+        // Boot 4 reads EnvironmentPostProcessors only from spring.factories, so the gateway's property map reaches a test
+        // context only through these ports. main applies the map from an initializer; in platform mode its one
+        // difference, spring.threads.virtual.enabled=false, is mirrored here so Boot's virtual Tomcat executor is off
+        // as in the process. Default mode: unchanged.
+        if (!dev.fleetrelay.gateway.GatewayThreads.mode().isVirtual()) {
+            props.put("spring.threads.virtual.enabled", "false");
+        }
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("fleetrelay-test-ports", props));
         context.addApplicationListener((ContextClosedEvent event) -> {
             if (handle.root != null) {

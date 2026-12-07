@@ -6,6 +6,7 @@ import dev.fleetrelay.testsupport.FreePort;
 import dev.fleetrelay.testsupport.FreezingTcpProxy;
 import dev.fleetrelay.testsupport.ManagedProcess;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
@@ -24,7 +25,7 @@ class DispatcherProcessIT {
         Map<String, String> env = base();
         env.put("DATABASE_URL", "postgres://127.0.0.1:1/none?connect_timeout=1&sslmode=disable");
         env.put("REDIS_ADDR", "127.0.0.1:1");
-        ManagedProcess process = ManagedProcess.start(Support.launcher(), env);
+        ManagedProcess process = ManagedProcess.start(Support.launcher(), Support.forwardThreads(env));
         try {
             int code = Support.awaitExit(process, Duration.ofSeconds(15));
             assertThat(code).isEqualTo(1);
@@ -38,7 +39,7 @@ class DispatcherProcessIT {
     void missingDatabaseUrlExits2() throws Exception {
         Map<String, String> env = base();
         env.put("DATABASE_URL", "");
-        ManagedProcess process = ManagedProcess.start(Support.launcher(), env);
+        ManagedProcess process = ManagedProcess.start(Support.launcher(), Support.forwardThreads(env));
         try {
             int code = Support.awaitExit(process, Duration.ofSeconds(10));
             assertThat(code).isEqualTo(2);
@@ -51,7 +52,7 @@ class DispatcherProcessIT {
     void sigtermExits0() throws Exception {
         try (PrivateDb db = PrivateDb.open(); PrivateRedis redis = PrivateRedis.start()) {
             int port = FreePort.ephemeral();
-            ManagedProcess process = ManagedProcess.start(Support.launcher(), env(db.dsn, redis.address, port));
+            ManagedProcess process = ManagedProcess.start(Support.launcher(), Support.forwardThreads(env(db.dsn, redis.address, port)));
             try {
                 process.awaitHttp200(url(port, "/healthz"), Duration.ofSeconds(20));
                 int code = process.stop(Duration.ofSeconds(8));
@@ -66,7 +67,7 @@ class DispatcherProcessIT {
     void leadershipLossExits0() throws Exception {
         try (PrivateDb db = PrivateDb.open(); PrivateRedis redis = PrivateRedis.start()) {
             int port = FreePort.ephemeral();
-            ManagedProcess process = ManagedProcess.start(Support.launcher(), env(db.dsn, redis.address, port));
+            ManagedProcess process = ManagedProcess.start(Support.launcher(), Support.forwardThreads(env(db.dsn, redis.address, port)));
             try {
                 process.awaitHttp200(url(port, "/healthz"), Duration.ofSeconds(20));
                 int pid = db.jdbc.sql("""
@@ -92,7 +93,7 @@ class DispatcherProcessIT {
     void healthReadyAndMetricsMatchTheContract() throws Exception {
         try (PrivateDb db = PrivateDb.open(); PrivateRedis redis = PrivateRedis.start()) {
             int port = FreePort.ephemeral();
-            ManagedProcess process = ManagedProcess.start(Support.launcher(), env(db.dsn, redis.address, port));
+            ManagedProcess process = ManagedProcess.start(Support.launcher(), Support.forwardThreads(env(db.dsn, redis.address, port)));
             try {
                 process.awaitHttp200(url(port, "/healthz"), Duration.ofSeconds(20));
                 HttpResponse<String> health = Support.get(url(port, "/healthz").toString(), Duration.ofSeconds(5));
@@ -138,7 +139,7 @@ class DispatcherProcessIT {
                 FreezingTcpProxy proxy = FreezingTcpProxy.open(upstream(db.dsn))) {
             int port = FreePort.ephemeral();
             String via = Support.retarget(db.dsn, "127.0.0.1", proxy.listenAddress().getPort());
-            ManagedProcess process = ManagedProcess.start(Support.launcher(), env(via, redis.address, port));
+            ManagedProcess process = ManagedProcess.start(Support.launcher(), Support.forwardThreads(env(via, redis.address, port)));
             try {
                 process.awaitHttp200(url(port, "/readyz"), Duration.ofSeconds(20));
                 proxy.freeze();
@@ -156,6 +157,38 @@ class DispatcherProcessIT {
                 if (process.alive()) {
                     process.stop(Duration.ofSeconds(5));
                 }
+                process.close();
+            }
+        }
+    }
+
+    /**
+     * An unknown {@code fleetrelay.threads} value refuses to start with the configuration-error status 2, before any
+     * PostgreSQL connection, lock or listener (P5-3): the port stays free. That it never reaches PostgreSQL rests on
+     * {@code DispatcherApplication} reading the thread model before {@code DATABASE_URL}; the lock query below runs
+     * after the exit, when a session lock would already be gone, so it only checks that nothing is left behind.
+     */
+    @Test
+    void unknownThreadModelRefusesToStart() throws Exception {
+        try (PrivateDb db = PrivateDb.open(); PrivateRedis redis = PrivateRedis.start()) {
+            int port = FreePort.ephemeral();
+            Map<String, String> env = env(db.dsn, redis.address, port);
+            env.put("FLEETRELAY_JAVA_OPTS", "-Dfleetrelay.threads=bogus");
+            ManagedProcess process = ManagedProcess.start(Support.launcher(), env);
+            try {
+                int code = Support.awaitExit(process, Duration.ofSeconds(20));
+                assertThat(code).as(Support.tail(process)).isEqualTo(2);
+                try (ServerSocket free = new ServerSocket()) {
+                    free.bind(new InetSocketAddress("127.0.0.1", port));
+                }
+                long locks = db.jdbc.sql("""
+                        SELECT count(*) FROM pg_locks
+                        WHERE locktype='advisory' AND objsubid=1
+                          AND classid = (hashtext('fleetrelay-dispatcher-v1')::bigint >> 32)::int
+                          AND objid = hashtext('fleetrelay-dispatcher-v1')
+                        """).query(Long.class).single();
+                assertThat(locks).isZero();
+            } finally {
                 process.close();
             }
         }
@@ -182,7 +215,7 @@ class DispatcherProcessIT {
             env.put("PGPASSWORD", userInfo[1]);
             env.put("REDIS_ADDR", redis.address);
             env.put("METRICS_ADDR", "127.0.0.1:" + port);
-            ManagedProcess process = ManagedProcess.start(Support.launcher(), env);
+            ManagedProcess process = ManagedProcess.start(Support.launcher(), Support.forwardThreads(env));
             try {
                 process.awaitHttp200(url(port, "/readyz"), Duration.ofSeconds(20));
             } finally {

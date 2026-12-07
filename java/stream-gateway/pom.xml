@@ -104,6 +104,38 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
+        <!--
+          The default execution runs every IT with the property unset (virtual threads, the default). The second
+          execution runs the *PlatformIT subclasses with fleetrelay.threads=platform; its verify goal reads its own
+          summary file, so a platform-mode failure also fails verify.
+        -->
+        <executions>
+          <execution>
+            <id>default</id>
+            <configuration>
+              <excludes>
+                <exclude>**/*$*</exclude>
+                <exclude>**/*PlatformIT.java</exclude>
+              </excludes>
+            </configuration>
+          </execution>
+          <execution>
+            <id>platform-threads</id>
+            <goals>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
+            </goals>
+            <configuration>
+              <includes>
+                <include>**/*PlatformIT.java</include>
+              </includes>
+              <summaryFile>${project.build.directory}/failsafe-reports/failsafe-summary-platform-threads.xml</summaryFile>
+              <systemPropertyVariables>
+                <fleetrelay.threads>platform</fleetrelay.threads>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
     </plugins>
   </build>

@@ -49,7 +49,8 @@ class ControlApiProcessIT {
         Files.createDirectories(dir);
         javaLauncher = dir.resolve("control-api").toAbsolutePath();
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Files.writeString(javaLauncher, "#!/bin/sh\nexec \"" + java + "\" ${FLEETRELAY_JAVA_OPTS-} -jar \"" + jar
+        Files.writeString(javaLauncher, "#!/bin/sh\nexec \"" + java + "\" " + TestThreads.childJvmOptions()
+                + "${FLEETRELAY_JAVA_OPTS-} -jar \"" + jar
                 + "\"\n");
         Files.setPosixFilePermissions(javaLauncher, PosixFilePermissions.fromString("rwxr-xr-x"));
         goBinary = GoBinaries.resolve().resolve("control-api");
@@ -290,6 +291,34 @@ class ControlApiProcessIT {
                             .isEqualTo(503);
                 }
             }
+        }
+    }
+
+    /**
+     * P5-3: an unknown {@code fleetrelay.threads} refuses to start before any listener binds or any store or Redis
+     * call (here a durable configuration whose PostgreSQL and Redis do not exist): exit 1, the JVM's own
+     * uncaught-exception text on stderr, nothing on stdout (no slog line, not even {@code control-api listening}), and
+     * the configured port stays free. The platform subclass runs it too; the test's own option comes last and wins.
+     */
+    @Test
+    void unknownThreadModelRefusesToStart() throws Exception {
+        int port = FreePort.ephemeral();
+        Map<String, String> env = env("127.0.0.1:" + port);
+        env.put("DATABASE_URL", "postgres://u:p@127.0.0.1:" + FreePort.ephemeral() + "/db?sslmode=disable");
+        env.put("REDIS_ADDR", "127.0.0.1:" + FreePort.ephemeral());
+        env.put("FLEETRELAY_JAVA_OPTS", "-Dfleetrelay.threads=bogus");
+        long started = System.nanoTime();
+        try (Split p = Split.start(javaLauncher, env)) {
+            assertThat(p.awaitExit()).isEqualTo(1);
+            long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+            evidence("unknownThreadModelRefusesToStart\texit=1\tms=" + millis);
+            assertThat(Files.readString(p.stdout())).isEmpty();
+            assertThat(Files.readString(p.stderr()))
+                    .contains("java.lang.IllegalStateException: fleetrelay.threads must be virtual or platform, "
+                            + "got \"bogus\"");
+        }
+        try (ServerSocket free = new ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"))) {
+            assertThat(free.getLocalPort()).isEqualTo(port);
         }
     }
 

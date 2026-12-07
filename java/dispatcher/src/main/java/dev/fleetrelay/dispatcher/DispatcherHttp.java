@@ -9,6 +9,8 @@ import dev.fleetrelay.runtime.GoMuxFilter;
 import dev.fleetrelay.runtime.GoServerRules;
 import dev.fleetrelay.runtime.GoTomcatDefaults;
 import dev.fleetrelay.store.OutboxStats;
+import dev.fleetrelay.store.StoreThreads;
+import dev.fleetrelay.store.ThreadModel;
 import jakarta.servlet.AsyncContext;
 import jakarta.servlet.AsyncEvent;
 import jakarta.servlet.AsyncListener;
@@ -25,6 +27,9 @@ import java.util.EnumSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.apache.catalina.connector.Request;
 import org.apache.catalina.connector.Response;
@@ -43,13 +48,31 @@ public final class DispatcherHttp extends HttpServlet {
 
     private final DispatchStore store;
     private final RedisOps redis;
+    /** Platform mode: the pool that runs the /readyz and /metrics workers; {@code null} in the default mode. */
+    private final ExecutorService probes;
 
     DispatcherHttp(DispatchStore store, RedisOps redis) {
+        this(store, redis, null);
+    }
+
+    DispatcherHttp(DispatchStore store, RedisOps redis, ExecutorService probes) {
         this.store = store;
         this.redis = redis;
+        this.probes = probes;
     }
 
     static Server start(ListenAddress address, DispatchStore store, RedisOps redis) {
+        return start(address, store, redis, StoreThreads.mode());
+    }
+
+    /**
+     * Default mode: Tomcat's external executor is a virtual thread per task and each /readyz or /metrics worker is a
+     * new virtual thread, as before. Platform mode ({@code fleetrelay.threads=platform}): Tomcat's executor is a fixed
+     * pool of {@value StoreThreads#DISPATCHER_HTTP_THREADS} daemon threads ({@code dispatcher-http-N}) and the workers
+     * run on a separate fixed pool of {@value StoreThreads#DISPATCHER_PROBE_THREADS} ({@code dispatcher-probe-N});
+     * both queue when busy and start all their threads here.
+     */
+    static Server start(ListenAddress address, DispatchStore store, RedisOps redis, ThreadModel mode) {
         TomcatServletWebServerFactory factory = new TomcatServletWebServerFactory();
         factory.setPort(address.port());
         if (!address.host().isEmpty()) {
@@ -62,7 +85,12 @@ public final class DispatcherHttp extends HttpServlet {
         factory.setRegisterDefaultServlet(false);
         factory.addContextValves(new ChainGate());
         factory.addContextCustomizers(GoTomcatDefaults::quietErrorPage);
-        ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+        ExecutorService executor = mode.isVirtual()
+                ? Executors.newVirtualThreadPerTaskExecutor()
+                : fixedPool(StoreThreads.DISPATCHER_HTTP_THREADS, "dispatcher-http-");
+        ExecutorService probes = mode.isVirtual()
+                ? null
+                : fixedPool(StoreThreads.DISPATCHER_PROBE_THREADS, "dispatcher-probe-");
         factory.addConnectorCustomizers(connector -> {
             if (connector.getProtocolHandler() instanceof AbstractProtocol<?> protocol) {
                 protocol.setExecutor(executor);
@@ -74,7 +102,7 @@ public final class DispatcherHttp extends HttpServlet {
                 .handle("GET /readyz")
                 .handle("GET /metrics")
                 .build();
-        DispatcherHttp servlet = new DispatcherHttp(store, redis);
+        DispatcherHttp servlet = new DispatcherHttp(store, redis, probes);
         WebServer web = factory.getWebServer(context -> {
             GoServerRules.install(context);
             var filter = context.addFilter("gomux", new GoMuxFilter(mux, GoTomcatDefaults.keepHeadLength()));
@@ -86,7 +114,25 @@ public final class DispatcherHttp extends HttpServlet {
             registration.addMapping("/");
         });
         web.start();
-        return new Server(web, executor);
+        return new Server(web, executor, probes);
+    }
+
+    /** Platform mode: a fixed pool of prestarted daemon threads named {@code <prefix>N} with an unbounded queue. */
+    static ThreadPoolExecutor fixedPool(int size, String prefix) {
+        ThreadFactory factory = Thread.ofPlatform().daemon().name(prefix, 0).factory();
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(size, size, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(), factory);
+        pool.prestartAllCoreThreads();
+        return pool;
+    }
+
+    /** Runs a /readyz or /metrics worker: a new virtual thread named {@code name}, or the probe pool in platform mode. */
+    void worker(String name, Runnable body) {
+        if (probes == null) {
+            Thread.ofVirtual().name(name).start(body);
+        } else {
+            probes.execute(body);
+        }
     }
 
     @Override
@@ -102,7 +148,7 @@ public final class DispatcherHttp extends HttpServlet {
     private void ready(HttpServletRequest request, HttpServletResponse response) {
         Ctx ctx = openRequest(request);
         CountDownLatch chain = armChain(request);
-        Thread.ofVirtual().name("readyz").start(() -> {
+        worker("readyz", () -> {
             boolean ok = false;
             try {
                 ctx.call(() -> {
@@ -135,7 +181,7 @@ public final class DispatcherHttp extends HttpServlet {
     private void metrics(HttpServletRequest request, HttpServletResponse response) {
         Ctx requestCtx = openRequest(request);
         CountDownLatch chain = armChain(request);
-        Thread.ofVirtual().name("metrics").start(() -> {
+        worker("metrics", () -> {
             Ctx ctx = requestCtx.withTimeout(Duration.ofSeconds(1));
             OutboxStats stats = null;
             try {
@@ -261,14 +307,26 @@ public final class DispatcherHttp extends HttpServlet {
     static final class Server {
         private final WebServer web;
         private final ExecutorService executor;
+        private final ExecutorService probes;
 
-        private Server(WebServer web, ExecutorService executor) {
+        private Server(WebServer web, ExecutorService executor, ExecutorService probes) {
             this.web = web;
             this.executor = executor;
+            this.probes = probes;
         }
 
         int port() {
             return web.getPort();
+        }
+
+        /** Tomcat's external executor (test visibility). */
+        ExecutorService executor() {
+            return executor;
+        }
+
+        /** The /readyz and /metrics worker pool in platform mode, {@code null} in the default mode (test visibility). */
+        ExecutorService probes() {
+            return probes;
         }
 
         void shutdown() {
@@ -285,6 +343,10 @@ public final class DispatcherHttp extends HttpServlet {
                 // Go's Shutdown returns when the budget elapses. The process still exits.
             } finally {
                 ctx.cancel();
+                if (probes != null) {
+                    // Platform mode: no wait and no interrupt, as the default mode's unawaited virtual workers.
+                    probes.shutdown();
+                }
                 executor.close();
             }
         }

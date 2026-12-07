@@ -1,6 +1,7 @@
 package dev.fleetrelay.gateway.ws;
 
 import dev.fleetrelay.gateway.GatewayEnvironment;
+import dev.fleetrelay.gateway.GatewayThreads;
 import dev.fleetrelay.gateway.connect.ControlClient;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
@@ -20,8 +21,9 @@ import org.springframework.context.annotation.Configuration;
 public class ConsoleWebSocketConfig {
 
     @Bean
-    ConsoleHandler consoleHandler(ControlClient control, GatewayEnvironment environment) {
-        return new ConsoleHandler(ConsoleControl.of(control), environment.operatorToken(), environment.viewerToken());
+    ConsoleHandler consoleHandler(ControlClient control, GatewayEnvironment environment, GatewayThreads threads) {
+        return new ConsoleHandler(ConsoleControl.of(control), environment.operatorToken(), environment.viewerToken(),
+                threads);
     }
 
     @Bean

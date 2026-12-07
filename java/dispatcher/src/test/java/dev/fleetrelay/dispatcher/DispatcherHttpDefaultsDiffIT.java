@@ -118,9 +118,9 @@ class DispatcherHttpDefaultsDiffIT {
         try {
             Child go = start(GoBinaries.resolve().resolve("dispatcher"), env(goPort, database()), null);
             children.add(go);
-            Child fin = start(Support.launcher(), env(finalPort, database()), null);
+            Child fin = start(Support.launcher(), env(finalPort, database()), Support.withThreadOpts(null));
             children.add(fin);
-            Child phase2 = start(Support.launcher(), env(phase2Port, database()), PHASE2_OPTS);
+            Child phase2 = start(Support.launcher(), env(phase2Port, database()), Support.withThreadOpts(PHASE2_OPTS));
             children.add(phase2);
             awaitHealth(go, goPort);
             awaitHealth(fin, finalPort);

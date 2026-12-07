@@ -152,7 +152,7 @@ class DispatcherStartupSignalIT {
         env.put("DATABASE_URL", url);
         env.put("REDIS_ADDR", "127.0.0.1:9");
         env.put("METRICS_ADDR", "127.0.0.1:" + FreePort.ephemeral());
-        env.put("FLEETRELAY_JAVA_OPTS", binary == Binary.JAVA ? javaOpts : "");
+        env.put("FLEETRELAY_JAVA_OPTS", binary == Binary.JAVA ? Support.withThreadOpts(javaOpts) : "");
         return ManagedProcess.start(binary.path(), env);
     }
 

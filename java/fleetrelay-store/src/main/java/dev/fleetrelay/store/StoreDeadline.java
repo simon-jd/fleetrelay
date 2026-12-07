@@ -32,6 +32,15 @@ import org.postgresql.jdbc.PgConnection;
  * pool on detach, before it is returned; a borrow that completes after the call fired goes back unused and fails with
  * {@link SQLTimeoutException}. Attach, detach and expire share the call's lock, so the watchdog never touches a
  * connection the call has already returned.
+ *
+ * <p>Interrupt bridge, platform thread model only ({@code fleetrelay.threads=platform}, {@link StoreThreads}): a
+ * cancelled call is an interrupted caller, and interrupting a virtual caller blocked in socket I/O closes the socket,
+ * but interrupting a platform caller does not. So a call made on a platform thread in platform mode is registered;
+ * while any call is registered, one periodic task on this watchdog's timer checks the registered callers every
+ * {@link #BRIDGE_PERIOD} and expires the call of an interrupted caller through the same close-then-abort path as the
+ * deadline, marked as an interrupt: the call then fails with {@link OperationCancelledException} and the caller keeps
+ * its interrupt flag, as on a virtual thread. The task is cancelled when the last registered call ends. In the
+ * default mode, and for a virtual caller in platform mode, nothing is registered or scheduled.
  */
 final class StoreDeadline implements AutoCloseable {
 
@@ -72,6 +81,9 @@ final class StoreDeadline implements AutoCloseable {
         };
     }
 
+    /** How often the interrupt bridge checks the registered platform callers. */
+    static final Duration BRIDGE_PERIOD = Duration.ofMillis(10);
+
     private static final ScopedValue<Call> CURRENT = ScopedValue.newInstance();
 
     /** The call bound on this thread, or null ({@code ScopedValue.orElse} rejects a null default). */
@@ -84,14 +96,24 @@ final class StoreDeadline implements AutoCloseable {
     private final Pool pool;
     private final ScheduledThreadPoolExecutor timer;
     private final Set<Call> active = ConcurrentHashMap.newKeySet();
+    private final ThreadModel threads;
+    private final Set<Call> bridged = ConcurrentHashMap.newKeySet();
+    private final Object bridgeLock = new Object();
+    private ScheduledFuture<?> bridgeTask;
 
     StoreDeadline(Duration bound, Mode mode, Pool pool) {
+        this(bound, mode, pool, StoreThreads.mode());
+    }
+
+    /** {@code threads} decides whether the interrupt bridge registers platform callers. */
+    StoreDeadline(Duration bound, Mode mode, Pool pool, ThreadModel threads) {
         if (!bound.isPositive()) {
             throw new IllegalArgumentException("store call bound must be positive");
         }
         this.bound = bound;
         this.mode = mode;
         this.pool = pool;
+        this.threads = threads;
         this.timer = new ScheduledThreadPoolExecutor(1,
                 Thread.ofPlatform().daemon().name("fleetrelay-store-deadline").factory());
         this.timer.setRemoveOnCancelPolicy(true);
@@ -109,7 +131,8 @@ final class StoreDeadline implements AutoCloseable {
         if (CURRENT.isBound()) {
             return body.get();
         }
-        Call call = new Call();
+        Thread caller = Thread.currentThread();
+        Call call = new Call(caller);
         // Registered before its timer, so fireAll (store close) cannot miss a call that is starting.
         active.add(call);
         ScheduledFuture<?> entry;
@@ -120,12 +143,60 @@ final class StoreDeadline implements AutoCloseable {
             active.remove(call);
             return body.get();
         }
+        boolean bridge = threads == ThreadModel.PLATFORM && !caller.isVirtual();
+        if (bridge) {
+            register(call);
+        }
         try {
             return ScopedValue.where(CURRENT, call).call(body::get);
+        } catch (RuntimeException e) {
+            if (call.interrupted()) {
+                // As on a virtual caller: the interrupt ended the call, and the flag stays set.
+                caller.interrupt();
+                throw e instanceof OperationCancelledException oce ? oce : new OperationCancelledException(e);
+            }
+            throw e;
         } finally {
             call.done();
             entry.cancel(false);
+            if (bridge) {
+                unregister(call);
+            }
             active.remove(call);
+        }
+    }
+
+    private void register(Call call) {
+        synchronized (bridgeLock) {
+            bridged.add(call);
+            if (bridgeTask == null) {
+                long period = BRIDGE_PERIOD.toNanos();
+                try {
+                    bridgeTask = timer.scheduleWithFixedDelay(this::expireInterrupted, period, period,
+                            TimeUnit.NANOSECONDS);
+                } catch (RejectedExecutionException closed) {
+                    // The store is closing; the deadline and fireAll still end the call.
+                }
+            }
+        }
+    }
+
+    private void unregister(Call call) {
+        synchronized (bridgeLock) {
+            bridged.remove(call);
+            if (bridged.isEmpty() && bridgeTask != null) {
+                bridgeTask.cancel(false);
+                bridgeTask = null;
+            }
+        }
+    }
+
+    /** The bridge's periodic task: expires, as interrupts, the calls whose platform caller is interrupted. */
+    private void expireInterrupted() {
+        for (Call call : bridged) {
+            if (call.caller.isInterrupted()) {
+                call.expireAsInterrupt();
+            }
         }
     }
 
@@ -166,9 +237,31 @@ final class StoreDeadline implements AutoCloseable {
         }
     }
 
-    /** Scheduled entries: one per call in flight (test visibility). */
+    /** Scheduled entries: one per call in flight, the interrupt bridge's task not counted (test visibility). */
     int pending() {
-        return timer.getQueue().size();
+        ScheduledFuture<?> task;
+        synchronized (bridgeLock) {
+            task = bridgeTask;
+        }
+        int n = 0;
+        for (Runnable r : timer.getQueue()) {
+            if (r != task) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** Calls registered with the interrupt bridge (test visibility). */
+    int bridged() {
+        return bridged.size();
+    }
+
+    /** True while the interrupt bridge's periodic task is scheduled (test visibility). */
+    boolean bridgeScheduled() {
+        synchronized (bridgeLock) {
+            return bridgeTask != null;
+        }
     }
 
     /** Calls in flight (test visibility). */
@@ -197,7 +290,13 @@ final class StoreDeadline implements AutoCloseable {
     final class Call {
         private final ReentrantLock lock = new ReentrantLock();
         private final List<Attachment> attached = new ArrayList<>(1);
+        private final Thread caller;
         private State state = State.ACTIVE;
+        private boolean byInterrupt;
+
+        Call(Thread caller) {
+            this.caller = caller;
+        }
 
         void attach(Connection c) throws SQLException {
             Socket transport = mode == Mode.ABORT_ONLY ? null : pool.transportOf(c);
@@ -242,6 +341,15 @@ final class StoreDeadline implements AutoCloseable {
 
         /** ACTIVE to FIRED; returns the threads closing the attached connections. */
         List<Thread> expire() {
+            return fire(false);
+        }
+
+        /** The interrupt bridge's expiry: as {@link #expire()}, marked as an interrupt. */
+        List<Thread> expireAsInterrupt() {
+            return fire(true);
+        }
+
+        private List<Thread> fire(boolean interrupt) {
             List<Attachment> victims;
             lock.lock();
             try {
@@ -249,6 +357,7 @@ final class StoreDeadline implements AutoCloseable {
                     return List.of();
                 }
                 state = State.FIRED;
+                byInterrupt = interrupt;
                 for (Attachment a : attached) {
                     a.fired()[0] = true;
                 }
@@ -261,6 +370,16 @@ final class StoreDeadline implements AutoCloseable {
                 killers.add(Thread.ofVirtual().name("fleetrelay-store-expire").start(() -> kill(a)));
             }
             return killers;
+        }
+
+        /** True when the interrupt bridge, not the deadline, fired this call. */
+        boolean interrupted() {
+            lock.lock();
+            try {
+                return byInterrupt;
+            } finally {
+                lock.unlock();
+            }
         }
 
         int attachedCount() {

@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
@@ -110,7 +111,7 @@ final class HalfOpenRig {
         env.put("REDIS_ADDR", redis);
         env.put("METRICS_ADDR", "127.0.0.1:" + metricsPort);
         String opts = System.getenv(JAVA_OPTS_ENV);
-        env.put("FLEETRELAY_JAVA_OPTS", binary == Binary.JAVA && opts != null ? opts : "");
+        env.put("FLEETRELAY_JAVA_OPTS", binary == Binary.JAVA ? Objects.requireNonNullElse(Support.withThreadOpts(opts), "") : "");
         return ManagedProcess.start(binary.path(), env);
     }
 

@@ -65,6 +65,7 @@ class OpenCancelIT {
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             ProcessBuilder builder = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
                     "dev.fleetrelay.store.OpenCancelHarness", dump.toAbsolutePath().toString());
+            builder.command().addAll(1, TestThreads.forwardedProperty());
             if (opt != null) {
                 // The inline child reads the caller's pool local. That walker is in java.base.
                 builder.command().add(1, "--add-opens=java.base/java.lang=ALL-UNNAMED");

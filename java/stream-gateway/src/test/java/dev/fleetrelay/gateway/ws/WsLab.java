@@ -174,7 +174,7 @@ final class WsLab {
         GatewayLab.waitUntil(bound, () -> ConsoleHooks.live().isEmpty(), "no live console sessions");
     }
 
-    /** Joins every session thread; true when all ended within {@code bound}. */
+    /** Joins every session thread and waits for every watcher; true when all ended within {@code bound}. */
     static boolean threadsEnded(ConsoleSession session, Duration bound) throws InterruptedException {
         long deadline = System.nanoTime() + bound.toNanos();
         List<Thread> threads = new ArrayList<>(session.watcherThreads());
@@ -189,6 +189,13 @@ final class WsLab {
             if (t.isAlive()) {
                 return false;
             }
+        }
+        // Platform mode: watchers are tasks, not threads; wait until none is live (always zero in the default mode).
+        while (session.liveWatchers() != 0) {
+            if (deadline - System.nanoTime() <= 0) {
+                return false;
+            }
+            Thread.sleep(5);
         }
         return true;
     }

@@ -58,6 +58,33 @@ final class Support {
         return out.resolve("dispatcher");
     }
 
+    /**
+     * The test JVM's {@code -Dfleetrelay.threads} as a child JVM option, or {@code ""} when the test JVM does not have
+     * it, so a Java child runs in the thread model of the execution that started it (P5-3).
+     */
+    static String threadOpts() {
+        String value = System.getProperty("fleetrelay.threads");
+        return value == null ? "" : "-Dfleetrelay.threads=" + value;
+    }
+
+    /** {@code opts} (may be {@code null} or empty) followed by {@link #threadOpts()}; {@code null} stays {@code null} when there is nothing to forward. */
+    static String withThreadOpts(String opts) {
+        String threads = threadOpts();
+        if (threads.isEmpty()) {
+            return opts;
+        }
+        return opts == null || opts.isEmpty() ? threads : opts + " " + threads;
+    }
+
+    /** Adds {@link #threadOpts()} to a Java child's {@code FLEETRELAY_JAVA_OPTS} when the test JVM has the property. */
+    static Map<String, String> forwardThreads(Map<String, String> env) {
+        String merged = withThreadOpts(env.get("FLEETRELAY_JAVA_OPTS"));
+        if (merged != null) {
+            env.put("FLEETRELAY_JAVA_OPTS", merged);
+        }
+        return env;
+    }
+
     static void sleep(Duration d) {
         try {
             Thread.sleep(d.toMillis());

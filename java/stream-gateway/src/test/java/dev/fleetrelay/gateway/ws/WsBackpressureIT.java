@@ -297,7 +297,7 @@ class WsBackpressureIT {
             assertTrue(WsLab.stub().consoleHits().stream().noneMatch(h -> h.request().method().equals("GET")),
                     "no watcher GET: SUCCEEDED starts no watcher");
             assertEquals(64, session.outbound().reliableHighWater());
-            assertTrue(session.watcherThreads().isEmpty());
+            assertEquals(0, session.liveWatchers());
             WsLab.awaitNoSessions(Duration.ofSeconds(5));
             assertTrue(WsLab.threadsEnded(session, Duration.ofSeconds(1)));
         }
@@ -408,7 +408,7 @@ class WsBackpressureIT {
                                     .filter(h -> h.request().method().equals("GET")).count()
                             + " sends=" + sink.sends.get() + " pendingOnReturn=" + sink.pendingOnReturn.get()
                             + " lastSendAgeMs=" + (System.nanoTime() - session.writer().lastSendDoneNanos()) / 1_000_000
-                            + " received=" + got.size() + " watchers=" + session.watcherThreads().size());
+                            + " received=" + got.size() + " watchers=" + session.liveWatchers());
                 }
                 int postsAtClose = posts();
                 reader.join(Duration.ofSeconds(20));

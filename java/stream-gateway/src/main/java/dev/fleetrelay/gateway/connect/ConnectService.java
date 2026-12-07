@@ -9,6 +9,8 @@ import dev.fleetrelay.core.json.GoTime;
 import dev.fleetrelay.core.model.Device;
 import dev.fleetrelay.core.model.DeviceSession;
 import dev.fleetrelay.gateway.GatewayEnvironment;
+import dev.fleetrelay.gateway.GatewayThreads;
+import dev.fleetrelay.gateway.ThreadLimitException;
 import dev.fleetrelay.gateway.redis.GatewayRedis;
 import dev.fleetrelay.relay.DeviceConnection;
 import dev.fleetrelay.relay.Registry;
@@ -25,7 +27,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -43,12 +48,15 @@ public class ConnectService extends DeviceRelayServiceGrpc.DeviceRelayServiceImp
     private final GatewayRedis redis;
     private final Registry registry;
     private final ControlClient control;
+    private final GatewayThreads threads;
 
-    public ConnectService(GatewayEnvironment environment, GatewayRedis redis, Registry registry, ControlClient control) {
+    public ConnectService(GatewayEnvironment environment, GatewayRedis redis, Registry registry, ControlClient control,
+            GatewayThreads threads) {
         this.environment = environment;
         this.redis = redis;
         this.registry = registry;
         this.control = control;
+        this.threads = threads;
     }
 
     @Override
@@ -56,12 +64,44 @@ public class ConnectService extends DeviceRelayServiceGrpc.DeviceRelayServiceImp
         ServerCallStreamObserver<Relay.ConnectResponse> server =
                 (ServerCallStreamObserver<Relay.ConnectResponse>) responseObserver;
         Session session = new Session(server);
+        if (threads.model().isVirtual()) {
+            session.installHandlers();
+            Thread thread = Thread.ofVirtual().name("connect-" + CONNECT_IDS.incrementAndGet()).unstarted(session);
+            session.parked.set(thread);
+            thread.start();
+            return session.inbound;
+        }
+        // Platform mode: one platform thread per stream from the gateway's permit budget. Without a permit (or when
+        // the thread cannot start) the stream is refused before run(): no openSession, registry entry or presence.
+        GatewayThreads.SessionThread thread;
+        try {
+            thread = threads.sessionThread("connect-" + CONNECT_IDS.incrementAndGet(), session);
+        } catch (ThreadLimitException rejected) {
+            return session.reject();
+        }
         session.installHandlers();
-        Thread thread = Thread.ofVirtual().name("connect-" + CONNECT_IDS.incrementAndGet()).unstarted(session);
-        session.parked.set(thread);
-        thread.start();
+        session.parked.set(thread.thread());
+        try {
+            thread.start();
+        } catch (ThreadLimitException rejected) {
+            return session.reject();
+        }
         return session.inbound;
     }
+
+    private static final StreamObserver<Relay.ConnectRequest> REJECTED_INBOUND = new StreamObserver<>() {
+        @Override
+        public void onNext(Relay.ConnectRequest value) {
+        }
+
+        @Override
+        public void onError(Throwable error) {
+        }
+
+        @Override
+        public void onCompleted() {
+        }
+    };
 
     private final class Session implements Runnable {
         private final ServerCallStreamObserver<Relay.ConnectResponse> server;
@@ -121,6 +161,20 @@ public class ConnectService extends DeviceRelayServiceGrpc.DeviceRelayServiceImp
                 ConnectHooks.currentServer = production;
                 this.outbound = production;
             }
+        }
+
+        /** Platform mode only: the stream got no session thread. */
+        private StreamObserver<Relay.ConnectRequest> reject() {
+            if (finished.compareAndSet(false, true)) {
+                try {
+                    server.onError(Status.RESOURCE_EXHAUSTED.withDescription("stream thread limit reached")
+                            .asRuntimeException());
+                } catch (RuntimeException ignored) {
+                    // The call may already be closed.
+                }
+            }
+            streamCtx.cancel();
+            return REJECTED_INBOUND;
         }
 
         private void installHandlers() {
@@ -205,7 +259,7 @@ public class ConnectService extends DeviceRelayServiceGrpc.DeviceRelayServiceImp
             while ((queued = early.poll()) != null) {
                 handleInbound(queued);
             }
-            Pulse ticker = new Pulse(parked, Duration.ofSeconds(5));
+            Pulse ticker = new Pulse(parked, Duration.ofSeconds(5), threads);
             try {
                 sendLoop(ticker);
             } finally {
@@ -486,38 +540,66 @@ public class ConnectService extends DeviceRelayServiceGrpc.DeviceRelayServiceImp
         CTX, REPLACED, RECV, CMD, TICK
     }
 
-    /** One-slot ticker. The first fire is one period after start. A fire into a full slot is dropped. */
-    private static final class Pulse {
+    /**
+     * One-slot ticker. The first fire is one period after start. A fire into a full slot is dropped. Default mode: one
+     * virtual {@code connect-heartbeat} thread per stream. Platform mode: a fixed-delay task on the gateway's shared
+     * heartbeat scheduler; when that scheduler is already shut down the stream runs without a ticker.
+     */
+    static final class Pulse {
         private final AtomicBoolean pending = new AtomicBoolean();
         private final AtomicBoolean stopped = new AtomicBoolean();
         private final Thread thread;
+        private final ScheduledFuture<?> scheduled;
 
-        private Pulse(AtomicReference<Thread> parked, Duration period) {
+        Pulse(AtomicReference<Thread> parked, Duration period, GatewayThreads threads) {
             long nanos = period.toNanos();
-            thread = Thread.ofVirtual().name("connect-heartbeat").start(() -> {
-                while (!stopped.get()) {
-                    LockSupport.parkNanos(nanos);
+            if (threads.model().isVirtual()) {
+                scheduled = null;
+                thread = Thread.ofVirtual().name("connect-heartbeat").start(() -> {
+                    while (!stopped.get()) {
+                        LockSupport.parkNanos(nanos);
+                        if (stopped.get()) {
+                            return;
+                        }
+                        pending.set(true);
+                        LockSupport.unpark(parked.get());
+                    }
+                });
+                return;
+            }
+            thread = null;
+            ScheduledFuture<?> future;
+            try {
+                future = threads.heartbeat().scheduleWithFixedDelay(() -> {
                     if (stopped.get()) {
                         return;
                     }
                     pending.set(true);
                     LockSupport.unpark(parked.get());
-                }
-            });
+                }, nanos, nanos, TimeUnit.NANOSECONDS);
+            } catch (RejectedExecutionException shutDown) {
+                future = null;
+            }
+            scheduled = future;
         }
 
-        private boolean poll() {
+        boolean poll() {
             return pending.get() && !stopped.get();
         }
 
-        private boolean take() {
+        boolean take() {
             return pending.compareAndSet(true, false);
         }
 
-        private void stop() {
+        void stop() {
             stopped.set(true);
             pending.set(false);
-            LockSupport.unpark(thread);
+            if (thread != null) {
+                LockSupport.unpark(thread);
+            }
+            if (scheduled != null) {
+                scheduled.cancel(false);
+            }
         }
     }
 
