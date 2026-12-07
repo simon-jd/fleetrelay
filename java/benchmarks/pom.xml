@@ -11,6 +11,189 @@
 
   <artifactId>benchmarks</artifactId>
   <name>benchmarks</name>
-  <!-- Placeholder from phase 0.3; filled in phases 5/6 (jmh-core / jmh-generator-annprocess are managed by the parent). -->
-  <description>JMH micro-benchmarks.</description>
+  <description>
+    JMH micro-benchmarks of production classes. `mvn verify` compiles them, runs the smoke test and builds
+    target/benchmarks.jar (executable, org.openjdk.jmh.Main); java/benchmarks/run runs that jar.
+  </description>
+
+  <dependencies>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-contract</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-runtime</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>fleetrelay-relay</artifactId>
+    </dependency>
+    <!-- GoPayloadStruct reads with Jackson 3 and builds protobuf Structs; both also come with fleetrelay-contract. -->
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.google.protobuf</groupId>
+      <artifactId>protobuf-java</artifactId>
+    </dependency>
+    <!--
+      JsonFormat, for StructBench's library reference row only (no service serialises a Struct to JSON). The version
+      comes from the parent's protobuf-bom import.
+    -->
+    <dependency>
+      <groupId>com.google.protobuf</groupId>
+      <artifactId>protobuf-java-util</artifactId>
+    </dependency>
+    <!-- fleetrelay-runtime has the servlet API as provided; the benchmark jar runs outside a container. -->
+    <dependency>
+      <groupId>jakarta.servlet</groupId>
+      <artifactId>jakarta.servlet-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.openjdk.jmh</groupId>
+      <artifactId>jmh-core</artifactId>
+    </dependency>
+    <!--
+      The two application modules, with every transitive dependency excluded (the fleetrelay-it pattern): for reactor
+      order and as the source of the unpacked classes. Test scope keeps them out of the benchmark jar.
+    -->
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>stream-gateway</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>dev.fleetrelay</groupId>
+      <artifactId>device-sim</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.platform</groupId>
+      <artifactId>junit-platform-launcher</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <!--
+        The boot-jar classes the benchmarks call (GoPayloadStruct, GoStructText, CommandDigest and their nested
+        classes) are unpacked from each module's executable jar (BOOT-INF/classes, the classes the image ships) into
+        this module's output directory before compiling. The benchmark sources in the same packages compile against
+        them, and the benchmark jar carries them unchanged; ProductionClassesTest compares every unpacked class byte
+        for byte with the jar entry. This needs the application modules packaged, which every reactor build that
+        reaches `package` has (`verify`, `package`, `-pl benchmarks -am package`); a reactor `compile` or `test`
+        stops here.
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>unpack-app-classes</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>unpack-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeGroupIds>dev.fleetrelay</includeGroupIds>
+              <includeArtifactIds>stream-gateway,device-sim</includeArtifactIds>
+              <includes>BOOT-INF/classes/dev/fleetrelay/gateway/delivery/GoPayloadStruct.class,BOOT-INF/classes/dev/fleetrelay/gateway/delivery/GoPayloadStruct$*.class,BOOT-INF/classes/dev/fleetrelay/gateway/connect/GoStructText.class,BOOT-INF/classes/dev/fleetrelay/gateway/connect/GoStructText$*.class,BOOT-INF/classes/dev/fleetrelay/devicesim/CommandDigest.class,BOOT-INF/classes/dev/fleetrelay/devicesim/CommandDigest$*.class</includes>
+              <outputDirectory>${project.build.outputDirectory}</outputDirectory>
+              <fileMappers>
+                <org.codehaus.plexus.components.io.filemappers.RegExpFileMapper>
+                  <pattern>^BOOT-INF/classes/(.*)$</pattern>
+                  <replacement>$1</replacement>
+                </org.codehaus.plexus.components.io.filemappers.RegExpFileMapper>
+              </fileMappers>
+              <overWriteSnapshots>true</overWriteSnapshots>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration>
+          <!-- JDK 23+ does not run processors found only on the classpath. -->
+          <annotationProcessorPaths>
+            <path>
+              <groupId>org.openjdk.jmh</groupId>
+              <artifactId>jmh-generator-annprocess</artifactId>
+              <version>${jmh.version}</version>
+            </path>
+          </annotationProcessorPaths>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <benchmarks.outputDirectory>${project.build.outputDirectory}</benchmarks.outputDirectory>
+            <benchmarks.sourceDirectory>${project.build.sourceDirectory}</benchmarks.sourceDirectory>
+            <benchmarks.jar.stream-gateway>${project.basedir}/../stream-gateway/target/stream-gateway.jar</benchmarks.jar.stream-gateway>
+            <benchmarks.jar.device-sim>${project.basedir}/../device-sim/target/device-sim.jar</benchmarks.jar.device-sim>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+      <!-- Same override as jcstress-tests: the parent's shade execution is for Spring applications. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.1</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <configuration>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <filters combine.self="override">
+                <filter>
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                  </excludes>
+                </filter>
+              </filters>
+              <transformers combine.self="override">
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>org.openjdk.jmh.Main</mainClass>
+                  <manifestEntries>
+                    <Multi-Release>true</Multi-Release>
+                  </manifestEntries>
+                </transformer>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+              </transformers>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
 </project>

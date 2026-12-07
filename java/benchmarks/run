@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""Run the JMH benchmark jar of java/benchmarks as a frozen instrument.
+
+Usage (from the repository root):
+  java/benchmarks/run --label LABEL --params PARAMS.json (--a REV [--b REV] | --worktree)
+                      [--prereg PREREG.json] [--out DIR] [--ledger PATH] [--lock PATH] [--lock-timeout S]
+
+The jar is built from a recorded commit: for each of --a and --b (default: --b is --a, an A/A run) the runner exports
+the commit's java/ and api/ trees with `git archive`, runs `java/scripts/mvn -B -q -pl benchmarks -am package
+-DskipTests` there and records the jar's SHA-256. When --b is given, A and B are built separately even when they name
+the same commit (an A/A range from two separately built jars of one commit, run.json `separate_builds: true`); without
+--b, B runs A's jar (one jar, `separate_builds: false`). Both commits must hold the same java/benchmarks/ tree, so A and B
+run the same benchmark set against different production code. The jar's classes from the two application modules are
+compared byte for byte with BOOT-INF/classes of those modules' jars built from the same commit; a difference fails the
+attempt.
+
+--worktree is an A/A run of the working tree, for an instrument's self-test before its sources are committed: the
+files git lists under java/ and api/ (cached and untracked, not ignored: the files the code fingerprint covers) are
+copied and built once, A and B run that one jar, and the attempt fails when the code fingerprint after the copy
+differs from the one recorded when the attempt started. A label that is counted (perfkit.counted_label, or
+labkit.manifest_required where labkit has it) is refused with --worktree: a counted run always builds from commits.
+
+--prereg names the measuring package's prereg.json; its SHA-256 is recorded when the attempt starts (run.json
+`prereg`, `prereg_sha256`), so a checker can bind every counted attempt to the published preregistration.
+
+PARAMS.json (preregistered; every key required unless marked optional, unknown keys refused):
+  include            JMH include patterns (regular expressions over benchmark names); the baseline control is
+                     always added
+  forks, warmup_iterations, warmup_time, iterations, time
+                     JMH -f, -wi, -w, -i, -r (times like "500ms", "1s", "2m")
+  jvm_options        options for the forked benchmark JVMs (-jvmArgs) and for the PrintFlagsFinal record; no option
+                     may contain whitespace
+  cpuset             a name in CPUSETS; the JMH JVM and its forks run with that affinity (taskset)
+  timeout_s          bound on one JMH run, seconds
+  pairs, first       pair k runs `first` then the other variant when k is even, the reverse when k is odd
+  fold_factor        an average time below fold_factor x the baseline's is reported as folded
+  expect_folded      benchmark names (suffix match) that must be reported folded, e.g. the negative control
+  jmh_params         optional {name: [values]} passed as -p name=v1,v2
+
+Attempts use labkit (runner "perf", run file run.json, default directory build/perf/<label>/, the attempt ledger, the
+host lab lock for the whole run). A label that needs the quiet-window manifest (perfkit's counted labels, and
+labkit.manifest_required where labkit has it) is refused without FRJ_PERF_MANIFEST; with the manifest set, the runner
+appends its own line before anything is built. The runner pins itself to perfkit.RUNNER_CPUS.
+
+Each JMH run writes runs/<NN>-<A|B>/: host-state-before.txt, flags.txt (PrintFlagsFinal with the run's options and
+cpuset), jmh.json (JMH's JSON result), jmh.log (JMH's own output), host-state-after.txt. summary.json lists every
+result row, the fold check and the Outbound regime check per run. Exit 0 when every run passed both checks, 1 when a
+build identity, a JMH run or a check failed, 2 on a setup or harness error (labkit's codes).
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "java" / "scripts"))
+sys.path.insert(0, str(ROOT / "java" / "perf"))
+import harness  # noqa: E402
+import labkit  # noqa: E402
+import perfkit  # noqa: E402
+
+SetupError = labkit.SetupError
+CheckFailed = labkit.CheckFailed
+
+RUNNER = "perf"
+
+# Named CPU sets, from the host plan in docs/java-port/phase4/P4-1.md ("Stack file and cpuset plans"). No lab stack
+# runs during a JMH run, so the sets the lab gives its services and load generators are free:
+#   performance  logical CPUs 0-15, the eight performance cores with both hardware threads (plan `lab` puts the
+#                application services, PostgreSQL and Redis there; 14-15 are unused);
+#   efficiency   CPUs 16-27, twelve efficiency cores of one thread each (the device simulators and the load
+#                generators). CPUs 28-31 stay with the runner, the samplers and the quiet-window monitor.
+CPUSETS = {
+    "performance": "0-15",
+    "efficiency": "16-27",
+}
+# The largest JMH group is 8 producers and 1 consumer; a set smaller than that would oversubscribe it.
+MAX_BENCHMARK_THREADS = 9
+
+BASELINE = "dev.fleetrelay.benchmarks.Controls.baseline"
+BASELINE_PATTERN = r"^dev\.fleetrelay\.benchmarks\.Controls\.baseline$"
+OUTBOUND = "dev.fleetrelay.benchmarks.OutboundBench."
+# Regime thresholds (OutboundBench javadoc). Reliable: share of pushes that overflowed. Telemetry: puts per non-empty
+# drain. Near empty, a parked consumer that is descheduled can let a burst of pushes overflow, so a small overflow
+# share is allowed; the observed values are in the package doc and the self-test evidence.
+RELIABLE_EMPTY_MAX_DROP = 0.10
+RELIABLE_FULL_MIN_DROP = 0.5
+TELEMETRY_EMPTY_MAX_PUTS_PER_DRAIN = 1.5
+TELEMETRY_FULL_MIN_PUTS_PER_DRAIN = 4.0
+
+# The source name of a --worktree run (both variants).
+WORKTREE = "worktree"
+
+# Classes of the application modules that the benchmark jar carries (unpacked from their boot jars).
+APPLICATION_CLASSES = {
+    "stream-gateway": ("dev/fleetrelay/gateway/delivery/GoPayloadStruct", "dev/fleetrelay/gateway/connect/GoStructText"),
+    "device-sim": ("dev/fleetrelay/devicesim/CommandDigest",),
+}
+BUILD_PATHS = ("java", "api")
+BUILD_COMMAND = ("java/scripts/mvn", "-B", "-q", "-pl", "benchmarks", "-am", "package", "-DskipTests")
+
+TIME_RE = re.compile(r"^[1-9][0-9]*(ms|s|m)$")
+REQUIRED = {
+    "include": list,
+    "forks": int,
+    "warmup_iterations": int,
+    "warmup_time": str,
+    "iterations": int,
+    "time": str,
+    "jvm_options": list,
+    "cpuset": str,
+    "timeout_s": int,
+    "pairs": int,
+    "first": str,
+    "fold_factor": (int, float),
+    "expect_folded": list,
+}
+OPTIONAL = {"jmh_params": dict}
+UNIT_NS = {"ns/op": 1.0, "us/op": 1e3, "ms/op": 1e6, "s/op": 1e9}
+
+
+# --- parameters --------------------------------------------------------------------------------------------------
+
+def validate_params(params):
+    """Check a parsed PARAMS.json; return it. SetupError names the first problem."""
+    if not isinstance(params, dict):
+        raise SetupError("params must be a JSON object")
+    unknown = sorted(set(params) - set(REQUIRED) - set(OPTIONAL))
+    if unknown:
+        raise SetupError(f"unknown params keys: {', '.join(unknown)}")
+    for key, kind in REQUIRED.items():
+        if key not in params:
+            raise SetupError(f"params key {key} is missing")
+        value = params[key]
+        if isinstance(value, bool) or not isinstance(value, kind):
+            raise SetupError(f"params key {key} has the wrong type")
+    for key, kind in OPTIONAL.items():
+        if key in params and not isinstance(params[key], kind):
+            raise SetupError(f"params key {key} has the wrong type")
+    if not params["include"] or not all(isinstance(p, str) and p for p in params["include"]):
+        raise SetupError("include must be a non-empty list of patterns")
+    for pattern in params["include"]:
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise SetupError(f"include pattern {pattern!r}: {exc}")
+    if params["forks"] < 1 or params["iterations"] < 1 or params["warmup_iterations"] < 0:
+        raise SetupError("forks and iterations must be at least 1, warmup_iterations at least 0")
+    for key in ("warmup_time", "time"):
+        if not TIME_RE.match(params[key]):
+            raise SetupError(f"{key} must look like 500ms, 1s or 2m")
+    for option in params["jvm_options"]:
+        if not isinstance(option, str) or not option.startswith("-") or re.search(r"\s", option):
+            raise SetupError(f"jvm option {option!r} must start with - and hold no whitespace")
+    if params["cpuset"] not in CPUSETS:
+        raise SetupError(f"unknown cpuset {params['cpuset']}; known: {', '.join(sorted(CPUSETS))}")
+    if params["timeout_s"] < 1:
+        raise SetupError("timeout_s must be positive")
+    if params["pairs"] < 1:
+        raise SetupError("pairs must be at least 1")
+    if params["first"] not in ("A", "B"):
+        raise SetupError("first must be A or B")
+    if not params["fold_factor"] > 1:
+        raise SetupError("fold_factor must be greater than 1")
+    if not all(isinstance(name, str) and name for name in params["expect_folded"]):
+        raise SetupError("expect_folded must list benchmark names")
+    for name, values in params.get("jmh_params", {}).items():
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+            raise SetupError(f"jmh_params name {name!r}")
+        if (not isinstance(values, list) or not values
+                or not all(isinstance(v, str) and v and "," not in v and not re.search(r"\s", v) for v in values)):
+            raise SetupError(f"jmh_params {name} must be a non-empty list of values without commas or spaces")
+    return params
+
+
+def load_params(path):
+    try:
+        data = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise SetupError(f"params file is unreadable: {exc}")
+    return validate_params(data)
+
+
+def cpuset_cpus(name):
+    """The CPUs of a named set; refuses a set too small for the largest benchmark group."""
+    cpus = perfkit.cpu_set(CPUSETS[name])
+    if len(cpus) < MAX_BENCHMARK_THREADS:
+        raise SetupError(f"cpuset {name} has {len(cpus)} CPUs; the largest group needs {MAX_BENCHMARK_THREADS}")
+    if cpus & set(perfkit.RUNNER_CPUS):
+        raise SetupError(f"cpuset {name} overlaps the runner's CPUs")
+    return cpus
+
+
+def run_order(pairs, first):
+    """[(pair, position, variant)]: pair k runs `first` then the other when k is even, the reverse when k is odd."""
+    other = "B" if first == "A" else "A"
+    order = []
+    for k in range(pairs):
+        sequence = (first, other) if k % 2 == 0 else (other, first)
+        for position, variant in enumerate(sequence):
+            order.append((k, position, variant))
+    return order
+
+
+def counted(label):
+    """A label whose runs are counted measurements: they need the quiet-window manifest and build from commits."""
+    required = getattr(labkit, "manifest_required", None)
+    return bool(perfkit.counted_label(label) or (required is not None and required(label)))
+
+
+def manifest_path(label, env):
+    """The manifest to append to, or None. Refused (SetupError) when the label needs one and none is set."""
+    path = perfkit.resolve_manifest(label, None, env)
+    required = getattr(labkit, "manifest_required", None)
+    if required is not None and required(label) and not path:
+        raise SetupError("FRJ_PERF_MANIFEST is unset")
+    return path
+
+
+# --- JMH command and results --------------------------------------------------------------------------------------
+
+def jmh_command(java, jar, params, result_json, log_path, cpus_text):
+    command = ["taskset", "-c", cpus_text, java, "-jar", str(jar)]
+    command += list(params["include"]) + [BASELINE_PATTERN]
+    command += ["-f", str(params["forks"]), "-wi", str(params["warmup_iterations"]), "-w", params["warmup_time"],
+                "-i", str(params["iterations"]), "-r", params["time"], "-jvm", java,
+                "-rf", "json", "-rff", str(result_json), "-o", str(log_path), "-foe", "true"]
+    if params["jvm_options"]:
+        command += ["-jvmArgs", " ".join(params["jvm_options"])]
+    for name, values in sorted(params.get("jmh_params", {}).items()):
+        command += ["-p", f"{name}={','.join(values)}"]
+    return command
+
+
+def flags_command(java, params, cpus_text):
+    return ["taskset", "-c", cpus_text, java] + list(params["jvm_options"]) + ["-XX:+PrintFlagsFinal", "-version"]
+
+
+def parse_results(path):
+    """JMH's JSON result as flat rows: benchmark, mode, params, score, error, unit and secondary scores."""
+    try:
+        data = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise CheckFailed(f"JMH result {path} is unreadable: {exc}")
+    if not isinstance(data, list):
+        raise CheckFailed(f"JMH result {path} is not a list")
+    rows = []
+    for item in data:
+        primary = item.get("primaryMetric") or {}
+        rows.append({
+            "benchmark": item.get("benchmark"),
+            "mode": item.get("mode"),
+            "threads": item.get("threads"),
+            "forks": item.get("forks"),
+            "params": item.get("params") or {},
+            "score": primary.get("score"),
+            "error": primary.get("scoreError"),
+            "unit": primary.get("scoreUnit"),
+            "secondary": {name: (metric or {}).get("score")
+                          for name, metric in sorted((item.get("secondaryMetrics") or {}).items())},
+        })
+    return rows
+
+
+def _ns(row):
+    factor = UNIT_NS.get(row["unit"])
+    if factor is None or row["score"] is None:
+        return None
+    return float(row["score"]) * factor
+
+
+def _matches(name, entries):
+    return any(name == entry or name.endswith("." + entry) for entry in entries)
+
+
+def fold_check(rows, factor, expect_folded):
+    """Average times below factor x the baseline's. Returns (folded names, problems)."""
+    baseline = [row for row in rows if row["benchmark"] == BASELINE and row["mode"] == "avgt"]
+    if len(baseline) != 1 or _ns(baseline[0]) is None:
+        return [], ["the baseline control has no single average-time result"]
+    floor = _ns(baseline[0]) * factor
+    folded, problems = [], []
+    for row in rows:
+        if row["mode"] != "avgt" or row["benchmark"] == BASELINE:
+            continue
+        ns = _ns(row)
+        if ns is None:
+            problems.append(f"{row['benchmark']}: unit {row['unit']} is not a time per operation")
+            continue
+        name = row["benchmark"]
+        if ns < floor:
+            folded.append(name)
+            if not _matches(name, expect_folded):
+                problems.append(f"{name} {row['params']}: {ns:.3f} ns/op is below {factor} x the baseline")
+    for entry in expect_folded:
+        if not any(_matches(name, [entry]) for name in folded):
+            problems.append(f"negative control {entry} was not reported folded")
+    return sorted(set(folded)), problems
+
+
+def regime_check(rows):
+    """The Outbound regime each group ran in, from its auxiliary counters. Returns problems."""
+    problems = []
+    for row in rows:
+        name = row["benchmark"] or ""
+        if not name.startswith(OUTBOUND):
+            continue
+        regime = row["params"].get("regime")
+        s = row["secondary"]
+        group = name[len(OUTBOUND):]
+        if group.startswith("reliable_"):
+            dropped, pushed = s.get("dropped"), s.get("pushed")
+            if dropped is None or pushed is None or not dropped + pushed > 0:
+                problems.append(f"{group} {regime}: no push counters")
+                continue
+            share = dropped / (dropped + pushed)
+            if regime == "empty" and share > RELIABLE_EMPTY_MAX_DROP:
+                problems.append(f"{group} empty: {share:.2%} of pushes overflowed, the queue was not near empty")
+            elif regime == "full" and share < RELIABLE_FULL_MIN_DROP:
+                problems.append(f"{group} full: {share:.2%} of pushes overflowed, the queue was not near full")
+        elif group.startswith("telemetry_"):
+            empty, drains, puts = s.get("emptyDrains"), s.get("drains"), s.get("puts")
+            if empty is None or drains is None or puts is None or not drains > 0:
+                problems.append(f"{group} {regime}: no drain counters")
+                continue
+            per_drain = puts / drains
+            if regime == "empty" and (per_drain > TELEMETRY_EMPTY_MAX_PUTS_PER_DRAIN or not empty > 0):
+                problems.append(f"{group} empty: {per_drain:.2f} puts per drain, {empty:g} empty drains;"
+                                " the consumer did not keep up")
+            elif regime == "full" and per_drain < TELEMETRY_FULL_MIN_PUTS_PER_DRAIN:
+                problems.append(f"{group} full: {per_drain:.2f} puts per drain, the map was not kept full")
+    return problems
+
+
+# --- builds -------------------------------------------------------------------------------------------------------
+
+def git(root, *args, check=True):
+    proc = subprocess.run(["git", "-C", str(root)] + list(args), capture_output=True)
+    if check and proc.returncode != 0:
+        raise SetupError(f"git {' '.join(args)} failed: {proc.stderr.decode(errors='replace').strip()}")
+    return proc
+
+
+def resolve_rev(root, rev):
+    return git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").stdout.decode().strip()
+
+
+def same_benchmark_sources(root, a, b):
+    """Both commits hold the same java/benchmarks/ tree."""
+    left = git(root, "rev-parse", f"{a}:java/benchmarks").stdout.decode().strip()
+    right = git(root, "rev-parse", f"{b}:java/benchmarks").stdout.decode().strip()
+    return left == right
+
+
+def export_tree(root, sha, dest):
+    """The commit's java/ and api/ trees under dest, with their file modes."""
+    proc = git(root, "archive", "--format=tar", sha, *BUILD_PATHS)
+    dest.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as archive:
+        archive.extractall(dest, filter="tar")
+
+
+def worktree_paths(root):
+    """The paths under BUILD_PATHS that git lists in the working tree (cached and untracked, not ignored)."""
+    proc = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *BUILD_PATHS)
+    names = {name.decode("utf-8", "surrogateescape") for name in proc.stdout.split(b"\0") if name}
+    return sorted(names)
+
+
+def export_worktree(root, dest):
+    """Copy the working tree's BUILD_PATHS files (worktree_paths) to dest with their modes; deleted files are skipped.
+
+    Returns the SHA-256 over the sorted "<path> <SHA-256>" lines of what was copied (link targets for links)."""
+    root = pathlib.Path(root)
+    dest.mkdir(parents=True)
+    lines = []
+    for name in worktree_paths(root):
+        source, target = root / name, dest / name
+        if source.is_symlink():
+            link = os.readlink(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(link, target)
+            digest = hashlib.sha256(link.encode("utf-8", "surrogateescape")).hexdigest()
+        elif source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            digest = labkit.sha256_file(target)
+        else:
+            continue
+        lines.append(f"{name} {digest}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def jar_classes(jar, prefix=""):
+    """{relative class path: bytes} of every APPLICATION_CLASSES class (nested ones too) under prefix in a jar."""
+    bases = [base for group in APPLICATION_CLASSES.values() for base in group]
+    found = {}
+    with zipfile.ZipFile(jar) as zf:
+        for name in zf.namelist():
+            if not name.startswith(prefix):
+                continue
+            rel_name = name[len(prefix):]
+            for base in bases:
+                if rel_name == base + ".class" or (rel_name.startswith(base + "$") and rel_name.endswith(".class")):
+                    found[rel_name] = zf.read(name)
+    return found
+
+
+def identity_check(bench_jar, app_jars):
+    """Compare the benchmark jar's application classes with BOOT-INF/classes of the application jars.
+
+    app_jars maps a module of APPLICATION_CLASSES to its jar. Returns (record, problems); the record holds each
+    class's SHA-256.
+    """
+    expected = {}
+    for module, jar in sorted(app_jars.items()):
+        for name, data in jar_classes(jar, "BOOT-INF/classes/").items():
+            if any(name.startswith(base) for base in APPLICATION_CLASSES[module]):
+                expected[name] = data
+    carried = jar_classes(bench_jar)
+    problems = []
+    for name in sorted(set(expected) | set(carried)):
+        if name not in carried:
+            problems.append(f"{name} is missing from the benchmark jar")
+        elif name not in expected:
+            problems.append(f"{name} in the benchmark jar is not in the application jar")
+        elif carried[name] != expected[name]:
+            problems.append(f"{name} differs from the application jar")
+    for module, bases in APPLICATION_CLASSES.items():
+        for base in bases:
+            if base + ".class" not in expected:
+                problems.append(f"{base} is not in the {module} jar")
+    record = {name: hashlib.sha256(data).hexdigest() for name, data in sorted(carried.items())}
+    return record, problems
+
+
+def build_keys(revs, separate):
+    """The build directory name of each variant: one per variant when separate, else one per commit."""
+    return {v: (f"{v}-{sha}" if separate else sha) for v, sha in revs.items()}
+
+
+def build_jar(root, sha, work, log_path, attempt=None, key=None):
+    """Export the commit (or the working tree when sha is WORKTREE) into work/<key> (key defaults to sha), build the
+    benchmark jar there; return {jar, apps} paths, and for the working tree the SHA-256 of the copied files
+    (export_worktree) under "source_sha256". A directory that already exists is reused without building."""
+    tree = work / (key or sha)
+    source_sha256 = None
+    if not tree.exists():
+        if sha == WORKTREE:
+            source_sha256 = export_worktree(root, tree)
+        else:
+            export_tree(root, sha, tree)
+        code = labkit.run_logged(list(BUILD_COMMAND), log_path, tree, timeout=3600, attempt=attempt)
+        if code != 0:
+            raise CheckFailed(f"benchmark build of {sha} exited {code}")
+    jar = tree / "java" / "benchmarks" / "target" / "benchmarks.jar"
+    apps = {module: tree / "java" / module / "target" / f"{module}.jar" for module in APPLICATION_CLASSES}
+    for path in [jar] + list(apps.values()):
+        if not path.is_file():
+            raise CheckFailed(f"build of {sha} left no {path.relative_to(tree)}")
+    built = {"jar": jar, "apps": apps}
+    if source_sha256 is not None:
+        built["source_sha256"] = source_sha256
+    return built
+
+
+# --- the attempt --------------------------------------------------------------------------------------------------
+
+def affinity_of(cpus_text, capture=labkit.capture):
+    """The CPUs a taskset child is allowed to run on, read from its own /proc status."""
+    code, out, err = capture(["taskset", "-c", cpus_text, "cat", "/proc/self/status"])
+    if code != 0:
+        raise SetupError(f"taskset -c {cpus_text} failed: {err.strip()}")
+    for line in out.splitlines():
+        if line.startswith("Cpus_allowed_list:"):
+            return perfkit.cpu_set(line.split(":", 1)[1].strip())
+    raise SetupError("no Cpus_allowed_list in /proc/self/status")
+
+
+class Plan:
+    """Everything decided before the attempt starts."""
+
+    def __init__(self, args, env):
+        self.label = args.label
+        self.params_path = pathlib.Path(args.params)
+        self.params = load_params(self.params_path)
+        self.params_sha256 = labkit.sha256_file(self.params_path)
+        self.prereg_path = pathlib.Path(args.prereg) if getattr(args, "prereg", None) else None
+        if self.prereg_path is not None and not self.prereg_path.is_file():
+            raise SetupError(f"prereg file {args.prereg} does not exist")
+        self.prereg_sha256 = labkit.sha256_file(self.prereg_path) if self.prereg_path is not None else None
+        self.cpus = cpuset_cpus(self.params["cpuset"])
+        self.cpus_text = ",".join(str(c) for c in sorted(self.cpus))
+        if getattr(args, "worktree", False):
+            if args.a or args.b:
+                raise SetupError("--worktree runs the working tree against itself; it takes no --a or --b")
+            if counted(self.label):
+                raise SetupError(f"{self.label} is a counted label; a counted run builds from commits, not --worktree")
+            self.revs = {"A": WORKTREE, "B": WORKTREE}
+            self.separate = False
+        else:
+            if not args.a:
+                raise SetupError("give --a (and optionally --b), or --worktree")
+            self.revs = {"A": resolve_rev(ROOT, args.a), "B": resolve_rev(ROOT, args.b or args.a)}
+            for variant, sha in self.revs.items():
+                if not sha:
+                    raise SetupError(f"--{variant.lower()} does not name a commit")
+            self.separate = bool(args.b)
+            if not same_benchmark_sources(ROOT, self.revs["A"], self.revs["B"]):
+                raise SetupError("A and B hold different java/benchmarks/ trees; they would not run the same "
+                                 "benchmarks")
+        self.manifest = manifest_path(self.label, env)
+        self.order = run_order(self.params["pairs"], self.params["first"])
+        self.keys = build_keys(self.revs, self.separate)
+        self.work = ROOT / "build" / "jmh-work" / self.label
+
+    def record(self):
+        return {
+            "kind": "jmh",
+            "params": labkit.rel(ROOT, self.params_path),
+            "params_sha256": self.params_sha256,
+            **({"prereg": labkit.rel(ROOT, self.prereg_path), "prereg_sha256": self.prereg_sha256}
+               if self.prereg_path is not None else {}),
+            "parameters": self.params,
+            "revs": dict(self.revs),
+            "separate_builds": self.separate,
+            "cpuset": {"name": self.params["cpuset"], "cpus": sorted(self.cpus)},
+            "order": [{"pair": k, "position": p, "variant": v} for k, p, v in self.order],
+            "build_command": list(BUILD_COMMAND),
+        }
+
+
+def body(plan, attempt):
+    out = attempt.out
+    if plan.manifest:
+        with attempt.stage("manifest"):
+            perfkit.manifest_append(plan.manifest, plan.label, None, os.getpid())
+            attempt.record["manifest"] = True
+    with attempt.stage("java"):
+        java = harness.resolve_java()
+        code, stdout, stderr = labkit.capture([java, "-version"], attempt=attempt)
+        if code != 0:
+            raise SetupError(f"java -version exited {code}")
+        attempt.record["java_version"] = (stderr or stdout).strip().splitlines()
+    builds = {}
+    for variant in ("A", "B"):
+        sha = plan.revs[variant]
+        log = out / f"build-{variant}.log"
+        with attempt.stage(f"build-{variant}", log):
+            built = build_jar(ROOT, sha, plan.work, log, attempt, key=plan.keys[variant])
+            identity, problems = identity_check(built["jar"], built["apps"])
+            builds[variant] = built
+            record = attempt.record.setdefault("builds", {})[variant] = {
+                "rev": sha,
+                "jar_sha256": labkit.sha256_file(built["jar"]),
+                "application_classes": identity,
+            }
+            if sha == WORKTREE:
+                if "source_sha256" in built:
+                    record["source_sha256"] = built["source_sha256"]
+                record["fingerprint_after_export"] = labkit.fingerprint(ROOT)
+            attempt.save()
+            if problems:
+                raise CheckFailed(f"build {variant}: " + "; ".join(problems))
+            if sha == WORKTREE and record["fingerprint_after_export"] != attempt.record.get("fingerprint"):
+                raise CheckFailed(f"build {variant}: the working tree changed after the attempt started (code "
+                                  "fingerprint differs)")
+    with attempt.stage("pin"):
+        perfkit.pin_runner(attempt)
+    with attempt.stage("affinity"):
+        got = affinity_of(plan.cpus_text)
+        attempt.record["affinity_check"] = sorted(got)
+        if got != plan.cpus:
+            raise SetupError(f"taskset gave CPUs {sorted(got)}, not {sorted(plan.cpus)}")
+    all_problems = []
+    summary = {"runs": []}
+    for index, (pair, position, variant) in enumerate(plan.order):
+        run_dir = out / "runs" / f"{index:02d}-{variant}"
+        run_dir.mkdir(parents=True)
+        entry = {"index": index, "pair": pair, "position": position, "variant": variant,
+                 "rev": plan.revs[variant], "dir": attempt.relative_output(run_dir)}
+        attempt.record.setdefault("runs", []).append(entry)
+        with attempt.stage(f"run-{index:02d}-{variant}", run_dir / "jmh.log"):
+            if labkit.save_host_state(ROOT, plan.label, run_dir / "host-state-before.txt") not in (0, None):
+                raise SetupError("host-state before exited non-zero")
+            entry["start"] = labkit.utc_now()
+            flags = labkit.run_logged(flags_command(java, plan.params, plan.cpus_text), run_dir / "flags.txt",
+                                      ROOT, timeout=120, attempt=attempt)
+            if flags != 0:
+                raise CheckFailed(f"PrintFlagsFinal exited {flags}")
+            command = jmh_command(java, builds[variant]["jar"], plan.params, run_dir / "jmh.json",
+                                  run_dir / "jmh.log", plan.cpus_text)
+            entry["command"] = [labkit.rel(ROOT, part) if str(part).startswith("/") else str(part)
+                                for part in command]
+            code = labkit.run_logged(command, run_dir / "jmh.stdout.txt", ROOT, timeout=plan.params["timeout_s"],
+                                     attempt=attempt)
+            entry["end"] = labkit.utc_now()
+            entry["exit_code"] = code
+            if labkit.save_host_state(ROOT, plan.label, run_dir / "host-state-after.txt") not in (0, None):
+                raise SetupError("host-state after exited non-zero")
+            if code != 0:
+                raise CheckFailed(f"JMH run {index} ({variant}) exited {code}")
+            rows = parse_results(run_dir / "jmh.json")
+            folded, problems = fold_check(rows, plan.params["fold_factor"], plan.params["expect_folded"])
+            problems += regime_check(rows)
+            entry.update(results=len(rows), folded=folded, problems=problems)
+            summary["runs"].append({"index": index, "variant": variant, "rows": rows, "folded": folded,
+                                    "problems": problems})
+            labkit.write_json(out / "summary.json", summary)
+            attempt.save()
+            all_problems += [f"run {index} ({variant}): {p}" for p in problems]
+    if all_problems:
+        raise CheckFailed("; ".join(all_problems))
+    return 0
+
+
+def cleanup(plan, attempt):
+    """Remove the build trees (they hold jars and target/ directories, never evidence)."""
+    if plan.work.exists():
+        shutil.rmtree(plan.work)
+    return [f"{plan.work} still exists"] if plan.work.exists() else []
+
+
+def main(argv=None, env=None):
+    env = os.environ if env is None else env
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--label", required=True)
+    parser.add_argument("--params", required=True)
+    parser.add_argument("--prereg", help="the measuring package's prereg.json; its SHA-256 goes into run.json")
+    parser.add_argument("--a", help="commit of variant A")
+    parser.add_argument("--b", help="commit of variant B (default: A)")
+    parser.add_argument("--worktree", action="store_true",
+                        help="A/A run of the working tree's java/ and api/ files (not for counted labels)")
+    parser.add_argument("--out")
+    parser.add_argument("--ledger")
+    parser.add_argument("--lock")
+    parser.add_argument("--lock-timeout", type=float, default=3600)
+    args = parser.parse_args(argv)
+    try:
+        if not harness.LABEL_RE.match(args.label):
+            raise SetupError(f"label must match {harness.LABEL_RE.pattern}, got {args.label!r}")
+        plan = Plan(args, env)
+        if plan.work.exists():
+            raise SetupError(f"{labkit.rel(ROOT, plan.work)} exists; remove it or use a new label")
+        ledger = labkit.resolve_ledger(args.label, args.ledger, env)
+    except SetupError as exc:
+        print(f"run: {exc}", file=sys.stderr)
+        return 2
+    out = pathlib.Path(args.out) if args.out else labkit.default_out(ROOT, RUNNER, args.label)
+    attempt = labkit.Attempt(RUNNER, args.label, out, ROOT, ledger, extra=plan.record())
+    return labkit.run_attempt(attempt, lambda a: body(plan, a), lambda a: cleanup(plan, a),
+                              lock=labkit.lock_path(args.lock, env), lock_timeout=args.lock_timeout)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
