@@ -1,0 +1,147 @@
+{
+  "package": "P4-7",
+  "design_file": "Written into the evidence directory before the first p4-7-cal- attempt and never edited afterwards. window/window.json records its SHA-256 (design_sha256) and the UTC time it was written (design_written_utc); calibration/sweep-prereg.json, calibration/aa-prereg.json and prereg.json each carry the same SHA-256 as design_sha256. check.py requires the four to agree and the file to predate the first run. window/window.json also records check_py_sha256, the SHA-256 of the check.py that enforces these rules at the moment design.json is written; the three preregistrations carry the same value. The published check.py is that file, or the window log holds a note 'check.py <recorded 12 hex> -> <published 12 hex>: <reason>' and P4-7.md lists the change under Deviations; check.py verifies both and reports the two digests.",
+  "experiment": "Java only. control-api request throughput with StoreBound on every store route (variant A, before) and with StoreBound only where P4-6 keeps it (variant B, after). Reported apart from the Go-against-Java results; no Go figure is produced.",
+  "variants": {
+    "A": "before: the Java control-api image built from before_commit, the java-track commit immediately before P4-6 landed (for a merge commit, its first parent)",
+    "B": "after: the Java control-api image built from after_commit, the commit P4-6 landed as",
+    "other_services": "dispatcher, stream-gateway and the four device simulators use the after_commit image records in both variants and in every calibration run; the device simulators are the Go image of after_commit (P4-7 AM1 item 1); the REST mode does not use them",
+    "variant_key": "image_set: prereg.json kind java-only, variant A images/images-before.json, variant B images/images-after.json, both repository-relative; the two files differ in exactly the control-api Java record, and the two control-api image ids differ",
+    "images": "both builds by java/perf/images from this package's worktree, checked out detached and clean at before_commit (control-api Java only) and at after_commit (every image); tags fleetrelay-perf-<service>:<side>-<12-char commit>; images/build-before/ and images/build-after/ hold the raw build records; both builds and the assembly run before the host marker is written and before anything is written into the evidence directory, so the worktree is clean at each checkout",
+    "commits": "git diff --name-only before_commit after_commit lies inside P4-6's allowed paths; the code fingerprint of after_commit's tree equals the fingerprint every run records (only docs/ may differ between after_commit and the measured tree)"
+  },
+  "stack": "P4-1's lab stack with the full PostgreSQL store; every service at the lab limits and cpusets except control-api's CPU setting (settings); one measurement stack at a time under the lab lock.",
+  "workload": "P4-3's REST throughput mode with reads (load generator --rest-throughput --rest-read): K closed-loop clients, each submitting one command (POST /v1/commands) and then reading it back (GET /v1/commands/{id}) as soon as the previous response arrives; the load generator holds K device sessions, which acknowledge each command after the 25 ms adapter delay. One request in the statistic is one successful submit-then-read cycle.",
+  "routes": "POST /v1/commands keeps StoreBound in both variants. GET /v1/commands/{id} and the gateways' POST /v1/commands/{id}/dispatched and /ack are bounded only in variant A. The result is the cost of StoreBound on the routes P4-6 unwrapped, under this mix.",
+  "method_limits": [
+    "acknowledgement cap: each device session acknowledges one command per 25 ms, so the gateway-side dispatched/ack traffic is at most 40 x K per second in both variants while the clients submit faster; the undelivered backlog grows through every run and check.py reports each run's first-half and second-half steady throughput",
+    "direction of the acknowledgement-backlog effect: the backlog grows with the submit rate above 40 x K per second, so the faster variant builds the larger backlog and loses more throughput in the second half of its run; the method therefore pulls the difference between the variants towards zero, a measured cost is a conservative figure, and 'within noise' does not mean 'no cost'. check.py lists each run's second-half over first-half throughput (descriptive, part of no rule)",
+    "the stack's health checks poll the services' /readyz every 2 s in both variants and in every run",
+    "the requests-per-second figure counts successful cycles; errors are reported per run beside it and are not added to it"
+  ],
+  "settings": {
+    "c1": "control-api cpus 1, cpuset plan lab (logical CPUs 0-1); prereg cell overrides {}",
+    "c2": "control-api cpus 2, cpuset plan control-api-2cpu (sibling pairs 0-1 and 14-15); prereg cell overrides {control_api_cpus: 2, cpuset_plan: control-api-2cpu}"
+  },
+  "durations": {
+    "sweep": {
+      "duration_seconds": 120,
+      "warmup_seconds": 60
+    },
+    "aa": {
+      "duration_seconds": 180,
+      "warmup_seconds": 60
+    },
+    "counted": {
+      "duration_seconds": 180,
+      "warmup_seconds": 60
+    },
+    "warmup": "the load generator's REST warm-up is its default 60 s (summary.json parameters.warmup_seconds); every cell preregisters warmup_seconds 60 and check.py requires the summary's value to equal it; duration_seconds is the whole run, warm-up included"
+  },
+  "per_run": {
+    "steady_rps": "successful cycles in the rest.hlog intervals whose start is at or after warmup_seconds, divided by (end of the last interval - warmup_seconds); computed with the copied checker.py's histogram reader",
+    "halves": "the same figure for the first and the second half of the steady window (reported, not part of any rule)",
+    "reads": "read requests of a run = rest.successes + the read error kinds of counts.errors (read_http_<status>, read_http_io, read_bad_body): with --rest-read every successful cycle made one successful read; the same count is taken in the steady window from rest.hlog and windows.steady.counts.errors. Every sweep, A/A and counted run must carry --rest-read in its load-generator command line and have more than 0 reads in its steady window, and the load generator source at after_commit must hand the read flag to the REST cycle",
+    "errors": "counts.errors by kind for the whole run and the steady window, reported per run",
+    "control_api_cpu": "control-api cgroup CPU in the steady window as a share of its CPUs (cgroup usage_usec), reported per run"
+  },
+  "sweep": {
+    "purpose": "calibration, not counted: chooses the concurrency K per setting before the A/A pairs",
+    "images": "images-before.json on both letters (prereg kind aa)",
+    "levels": {
+      "c1": [
+        8,
+        16,
+        32,
+        64
+      ],
+      "c2": [
+        16,
+        32,
+        64,
+        128
+      ]
+    },
+    "pairs_per_level": 1,
+    "rule": "per setting, a level qualifies when its pair is valid (validity) and neither run has an error; K = the smallest qualifying level whose mean steady requests/s of its two runs is at least 0.95 x the largest such mean over the setting's qualifying levels; a level whose fourth try is not valid does not qualify (check.py records 'four tries, none valid') and the sweep goes on",
+    "no_level": "no qualifying level in a setting: the window stops (stop rule sweep-empty)",
+    "largest": "when the largest level is chosen, P4-7.md states that control-api may not be saturated at K (control-api CPU share reported per run)"
+  },
+  "aa": {
+    "purpose": "calibration, not counted: the run-to-run spread at K",
+    "images": "images-before.json on both letters (prereg kind aa)",
+    "pairs_per_setting": 3,
+    "first": "A",
+    "spread": "per pair j, a_j = steady_rps(letter B run) / steady_rps(letter A run); spread = max over the three pairs of |a_j - 1|"
+  },
+  "counted": {
+    "pairs_per_setting": 5,
+    "first": "A",
+    "pair_order": "pair k runs A first when k is even and B first when k is odd (perfkit pairs)",
+    "cell_order": "c1 then c2"
+  },
+  "statistic": "per setting: med_A and med_B = the medians of the five A and the five B runs' steady requests/s (the first valid try of each pair); r_k = steady_rps(B run of pair k) / steady_rps(A run of pair k); the ratio range [min r_k, max r_k]; d = med_B / med_A - 1; cost = 1 - med_A / med_B (the share of the after throughput that StoreBound on the unwrapped routes costs)",
+  "decision": {
+    "cost": "every r_k on the same side of 1 (all above or all below) and |d| strictly above the setting's A/A spread; d > 0 is reported as cost in percent, d < 0 in words as more requests/s with the bound, never as a negative cost",
+    "within_noise": "otherwise, with med_A, med_B, the ratio range and the spread, worded as 'within noise: a difference below the A/A spread of <spread> % cannot be resolved by this method'; when |d| is above the spread but the pair ratios lie on both sides of 1, the text adds 'pair ratios on both sides of 1'",
+    "not_measurable": "per setting: c1 (1 CPU) whose A/A spread is strictly above 0.20, c2 (2 CPUs) whose A/A spread is strictly above 0.08, is reported 'not measurable on this host' with all its data; each threshold is the largest phase-2 figure of that setting (about 14-20 % on 1 CPU, about 8 % on 2 CPUs), so a wider spread could hide any plausible cost of that setting; the counted runs of that setting still run and are published",
+    "not_decided": "a setting with a pair that has no valid try after the window stopped is reported 'not decided' with the stop rule and the data that exists",
+    "after_data": "no rule, threshold, level or duration is changed after the first calibration run"
+  },
+  "validity": {
+    "run": "a run is valid when run.json has verdict passed, exit_code 0 and no failure; instrument_verdict within and the copied checker.py finds no problem and nothing beyond the instrument (P4-3 limits: load-generator CPU under 70 % of its CPUs in the steady window, no GC pause above 50 ms); the summary is not void and reached its measured window; no service of the stack was OOM-killed, exited or restarted (services_observed empty); its reads in the steady window are above 0",
+    "pair": "a pair try is valid when both its runs are valid and the quiet-window monitor recorded no hit, gap or missing sample from the first run's start to the second run's end",
+    "integrity": "a run whose prereg SHA-256, cell, parameters, overrides, limits, cpusets, fingerprint, kind, variant, images path, image ids, control-api image in verified_stack, control-api cpuset or cpu.max, or load-generator clients, duration, warm-up or read flag differ from its preregistration is not a measurement of this design: check.py fails on it (it is not repeated away)"
+  },
+  "classification": {
+    "host_interference": "the failure record matches java/scripts/lab_signatures.py (copied as lab_signatures.py): void",
+    "quiet": "the quiet-window monitor voided the pair's span: void",
+    "image": "perfkit refused the stack because an image id differs from the variant's images.json (F18): void",
+    "postgres_start_race": "compose-up.log contains 'the database system is starting up' and migrate exited non-zero: failed",
+    "refused": "perfkit refused the attempt at its flags check before the stack started (for example a preregistration changed after scheduling): failed",
+    "readiness": "a failed run that never reached the load-generator step because the stack did not come up (compose up exited non-zero, a service had no container, or a /readyz did not return 200), not host interference and not the PostgreSQL start race: a variant failing the stack's readiness",
+    "service_event": "any service OOM-killed, exited or restarted during the run: failed (the cause names the services and whether it was a memory kill)",
+    "instrument": "instrument_verdict not within, or the copied checker.py finds a problem or a value beyond the instrument: failed",
+    "other": "any other failed run (runner exit not 0, void summary, unknown error kind, no reads in the steady window): failed"
+  },
+  "repeat": {
+    "rule": "a pair try that is not valid stays in the evidence and in the denominator; the pair is repeated whole with --only-pair k and the next try number (label prefix ...-t<r>-, r = 2, 3, 4), in pair k's own order",
+    "limit": "at most three repeats per pair (four tries)",
+    "first_valid": "the first valid try of a pair is the one used; no try may follow a valid one",
+    "same_for": "sweep, A/A and counted pairs"
+  },
+  "stop": {
+    "readiness": "a readiness failure (classification) stops the window at once: contract Escalate",
+    "postgres-race-twice": "a second PostgreSQL start race in the window stops it (P4-14 is merged, so it did not fix the race): Escalate",
+    "pair-exhausted": "an A/A or counted pair whose fourth try is not valid stops the window; a sweep level whose fourth try is not valid only does not qualify (sweep rule), and the window stops for the sweep only through sweep-empty",
+    "sweep-empty": "a setting with no qualifying sweep level stops the window before the A/A preregistration",
+    "time-budget": "window/window.json time_budget_end (recorded with window_start, once) is the session's 6 h cap minus 30 min for the close, at most 6 h after window_start; no sweep, A/A or counted pair try (first try or repeat) starts when less than 480 s (the longest pair of the dev smoke, two 180 s runs at about 209 s each, plus margin) are left before it; window.py fits lets a pair try start only with at least 540 s left (480 s plus 60 s for the runner's own start before run.json start); when fits refuses the next pair try, the window stops at once (stop rule time-budget, naming the run that ended the last pair try); the stop is valid only when that run ended its pair try (both runs of the try ended, this one last), stop.utc is at most 600 s after it, less than 540 s are left at stop.utc, no gap between two pair tries of the window (end of the one, start of the next) is longer than 900 s, or 1800 s when a preregistration was written in the gap, and the gaps without a preregistration in them add up to at most 1800 s; every setting without five valid counted pairs is 'not decided: the window stopped (time-budget)'",
+    "session_cut": "a window whose session ends before the window recorded a stop and its end (for example the measurement session was stopped before the close) is closed by the next session when it can be. That session first stops the window's quiet monitor and makes sure no runner of the window's manifest still runs, then decides from the published attempts' classes alone, before reading any figure: when a stop was recorded or every counted pair has a valid try, it records window_end, tags_after and the marker deletion (with a window note 'closed by a later session: <cause>'; the marker may have expired by then, but every run must have ended no later than its until) and the window counts as if closed in time, under every rule above. Otherwise (no stop and a counted pair without a valid try) the window is cut: it is never counted, and nothing of it leaves the evidence. The next window (window_number n+1, new labels, rule labels.window) copies this same design.json byte for byte (no rule, threshold, level or duration changes, decision.after_data), writes new preregistrations from its own sweep and A/A runs, and publishes the cut window whole in its own evidence directory: superseded/window-<n>/ holds the cut window's design.json, preregistrations, images and window files and cut.json {window, reason 'window cut by the session's end: <cause>' (the cause is a time and a neutral reason), cut_utc, marker_until, open_pairs, labels: every attempt of window n that began (a line in the default ledger or a run record), not_started: the other labels of window n in its manifest, registered before the lab lock and the attempt's start and never begun}; every attempt of window n is published as superseded/<label>/ (run.json and ledger lines), stays in the denominator and in results.json's attempts with that reason, and enters no figure. check.py fails when a listed attempt is not published, when a not_started label has a published copy or a ledger line, when cut_utc is missing, when the cut window could have been closed (a recorded stop, or its own copies (its prereg.json, quiet rows, images and counted attempts, classified as in the window) give every counted pair a valid try), when the cut window's prereg.json variants differ from its own images, when the marker was deleted after its until without the late close's window note, when a superseded attempt on the preregistered code is not listed by a cut.json, when the cut window's design.json differs, and when check.py changed between the windows without a window note 'check.py <old 12> -> <new 12>: <reason>'. P4-7.md lists every cut window under Deviations",
+    "record": "window/window.json stop = {utc, rule, label} names the rule and the run that triggered it; no run starts after stop.utc; pairs and cells not run are listed as not run, and every setting with a counted pair that has no valid try is not decided",
+    "required": "check.py fails when a stop rule's condition holds and the window went on, and when a recorded stop names a run whose classification does not meet its rule; check.py fails when a pair try started with less than 480 s left before time_budget_end, and on a time-budget stop that does not meet the conditions of stop time-budget"
+  },
+  "sequence": [
+    "builds and image assembly (before the host marker and before the quiet-window monitor starts)",
+    "design.json",
+    "calibration/sweep-prereg.json",
+    "sweep: c1 levels in ascending order, then c2",
+    "calibration/aa-prereg.json (K per setting from the sweep)",
+    "A/A: aa-c1, then aa-c2",
+    "prereg.json (K and the A/A spreads, recomputed by check.py)",
+    "counted: c1, then c2",
+    "repeats of a pair follow its failed try at once"
+  ],
+  "labels": {
+    "sweep": "p4-7-cal-sw-<c1|c2>-k<K>-t<r>-p0-<a|b>, cell sw-<c1|c2>-k<K>",
+    "aa": "p4-7-cal-aa-<c1|c2>-t<r>-p<k>-<a|b>, cell aa-<c1|c2>",
+    "counted": "p4-7-<c1|c2>-t<r>-p<k>-<a|b>, cell <c1|c2>",
+    "letters": "the last letter is the variant (a = A, b = B); for sweep and A/A both letters run images-before.json",
+    "window": "window.json window_number is 1 for the first window and the labels above carry no window number; a window n >= 2 (opened only after window n-1 was cut, stop session_cut) inserts w<n>- after p4-7-cal- or p4-7- (p4-7-cal-w<n>-sw-..., p4-7-cal-w<n>-aa-..., p4-7-w<n>-<c1|c2>-...), so no label is used twice; every run in calibration/runs/ and runs/ carries this window's labels"
+  },
+  "host": {
+    "marker": "the host marker rules (a)-(d) through java/perf/hostyield, until = the expected end + 1 h, rewritten before it expires",
+    "quiet_window": "java/perf/quietwatch --prefix p4-7- for the whole window; one manifest (FRJ_PERF_MANIFEST) for every attempt, calibration included",
+    "shared_tags": "the ids of the shared lab tags are recorded when the window opens and when it closes and must be equal"
+  },
+  "reporting": "the D-30 row of docs/java-port/contract-inventory.md keeps P4-6's text byte for byte except its cost texts: the cost sentence (from 'Cost of the bound' to '(P2-3.md:123).'), which check.py renders from the results (per setting: a cost in percent, within noise with the resolution, not measurable on this host, or not decided) and which states that the phase-2 figures were taken with another method and are not directly comparable; the sentence \"The cost line is phase 2's single observations of `STORE_BOUND` alone; the watchdog's per-call cost on control-api is not observed.\", which becomes \"The store's watchdog runs in both P4-7 variants, so its per-call cost is in both figures and is not separated.\"; and in the status column 'measuring the cost is P4-7', which becomes 'P4-7 measured the cost' when every setting is a cost or within noise, and otherwise 'P4-7 did not settle the cost on <1 CPU|2 CPUs|1 CPU and 2 CPUs> (see the cost sentence)', naming the settings that are not decided or not measurable. Each of the two texts must occur exactly once in after_commit's row (check.py fails otherwise), and no text describing the phase-2 cost line or a pending measurement may remain"
+}
