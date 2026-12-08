@@ -87,7 +87,7 @@ class GoMuxFilterTest {
     void matchedBoomIsProblemDetailAndMissesAreNot() throws Exception {
         ServiceHolder holder = new ServiceHolder(Service.CONTROL, GoHttpGoldenTest.mux(GoHttpGoldenTest.patterns(
                 List.of("internal/controlhttp/server.go"))));
-        GoMuxFilter filter = new GoMuxFilter(holder.mux);
+        RecordingMuxFilter filter = new RecordingMuxFilter(new GoMuxFilter(holder.mux));
         WebServer server = start(holder, filter);
         try {
             long before = filter.entries();
@@ -113,7 +113,7 @@ class GoMuxFilterTest {
     void writerFlushAndCharsetStayOnTheGoHeader() throws Exception {
         ServiceHolder holder = new ServiceHolder(Service.CONTROL, GoHttpGoldenTest.mux(GoHttpGoldenTest.patterns(
                 List.of("internal/controlhttp/server.go"))));
-        GoMuxFilter filter = new GoMuxFilter(holder.mux);
+        RecordingMuxFilter filter = new RecordingMuxFilter(new GoMuxFilter(holder.mux));
         WebServer server = start(holder, filter);
         try {
             RawResponse utf8 = exchange(server.getPort(), "GET", "/healthz", "X-Probe: writer-utf8\r\n");
@@ -185,7 +185,7 @@ class GoMuxFilterTest {
     void outerResponseWrapperKeepsTheGoHeader() throws Exception {
         ServiceHolder holder = new ServiceHolder(Service.CONTROL, GoHttpGoldenTest.mux(GoHttpGoldenTest.patterns(
                 List.of("internal/controlhttp/server.go"))));
-        GoMuxFilter filter = new GoMuxFilter(holder.mux);
+        RecordingMuxFilter filter = new RecordingMuxFilter(new GoMuxFilter(holder.mux));
         WebServer server = start(holder, filter, true);
         try {
             RawResponse missing = exchange(server.getPort(), "GET", "/nope", "");
@@ -203,7 +203,7 @@ class GoMuxFilterTest {
 
     private static void serve(Service service, String golden, List<String> sources) throws Exception {
         ServiceHolder holder = new ServiceHolder(service, GoHttpGoldenTest.mux(GoHttpGoldenTest.patterns(sources)));
-        GoMuxFilter filter = new GoMuxFilter(holder.mux);
+        RecordingMuxFilter filter = new RecordingMuxFilter(new GoMuxFilter(holder.mux));
         WebServer server = start(holder, filter);
         try {
             Set<String> expected = expectedDeviations(service);
@@ -212,7 +212,7 @@ class GoMuxFilterTest {
                 long before = filter.entries();
                 RawResponse response = exchange(server.getPort(), row.method(), row.target(), "");
                 boolean entered = filter.entries() > before;
-                String observed = entered ? filter.observedTarget : null;
+                String observed = entered ? filter.observedTarget() : null;
                 if (!entered || (observed != null && !observed.equals(row.target()))) {
                     recordDeviation(row, response, entered, observed);
                     assertFalse(treeContains(row.target()), row.target());
@@ -458,11 +458,12 @@ class GoMuxFilterTest {
         return -1;
     }
 
-    private static WebServer start(ServiceHolder holder, GoMuxFilter filter) throws Exception {
+    private static WebServer start(ServiceHolder holder, RecordingMuxFilter filter) throws Exception {
         return start(holder, filter, false);
     }
 
-    private static WebServer start(ServiceHolder holder, GoMuxFilter filter, boolean outerWrapper) throws Exception {
+    private static WebServer start(ServiceHolder holder, RecordingMuxFilter filter, boolean outerWrapper)
+            throws Exception {
         AnnotationConfigWebApplicationContext context = new AnnotationConfigWebApplicationContext();
         context.register(WebConfig.class);
         DispatcherServlet servlet = new DispatcherServlet(context);

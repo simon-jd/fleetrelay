@@ -17,7 +17,6 @@ import java.io.PrintWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Locale;
-import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Applies {@link GoMux} in front of the servlet chain for {@code DispatcherType.REQUEST}.
@@ -28,8 +27,6 @@ public final class GoMuxFilter implements Filter {
 
     private final GoMux mux;
     private final boolean headContentLength;
-    private final LongAdder entries = new LongAdder();
-    volatile String observedTarget;
 
     public GoMuxFilter(GoMux mux) {
         this(mux, false);
@@ -44,33 +41,16 @@ public final class GoMuxFilter implements Filter {
         this.headContentLength = headContentLength;
     }
 
-    public long entries() {
-        return entries.sum();
-    }
-
-    public void resetEntries() {
-        entries.reset();
-    }
-
     @Override
     public void init(FilterConfig filterConfig) {}
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
             throws IOException, ServletException {
-        entries.increment();
         HttpServletRequest http = (HttpServletRequest) request;
         HttpServletResponse httpResponse = preserveContentType((HttpServletResponse) response);
-        String uri = http.getRequestURI();
-        String context = http.getContextPath();
-        if (context != null && !context.isEmpty() && uri.startsWith(context)) {
-            uri = uri.substring(context.length());
-            if (uri.isEmpty()) {
-                uri = "/";
-            }
-        }
+        String uri = muxPath(http);
         String query = http.getQueryString();
-        observedTarget = query == null || query.isEmpty() ? uri : uri + "?" + query;
         GoMux.Decision decision = mux.decide(http.getMethod(), uri, query);
         if (decision.kind != GoMux.Kind.MATCH) {
             HttpServletResponse target = "HEAD".equals(http.getMethod())
@@ -102,6 +82,22 @@ public final class GoMuxFilter implements Filter {
         } finally {
             GoHttp.finish(upstream);
         }
+    }
+
+    /**
+     * The path {@link GoMux} routes on: the request URI without a non-empty context path that prefixes it, and
+     * {@code "/"} when that leaves nothing.
+     */
+    static String muxPath(HttpServletRequest http) {
+        String uri = http.getRequestURI();
+        String context = http.getContextPath();
+        if (context != null && !context.isEmpty() && uri.startsWith(context)) {
+            uri = uri.substring(context.length());
+            if (uri.isEmpty()) {
+                uri = "/";
+            }
+        }
+        return uri;
     }
 
     /**

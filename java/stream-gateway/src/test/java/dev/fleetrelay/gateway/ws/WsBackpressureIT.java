@@ -9,12 +9,17 @@ import dev.fleetrelay.gateway.GatewayApplication;
 import dev.fleetrelay.gateway.support.GatewayLab;
 import dev.fleetrelay.gateway.support.HttpStub;
 import dev.fleetrelay.gateway.support.RawWs;
+import dev.fleetrelay.relay.Outbound;
+import dev.fleetrelay.relay.SlowConsumerException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
@@ -76,6 +81,39 @@ class WsBackpressureIT {
         return (int) WsLab.stub().consoleHits().stream().filter(h -> h.request().method().equals("POST")).count();
     }
 
+    /** Test class and thread model, for the recorded readings ({@code fleetrelay.threads} unset is virtual). */
+    private String runLabel() {
+        return "class=" + getClass().getSimpleName()
+                + " threads=" + System.getProperty("fleetrelay.threads", "virtual");
+    }
+
+    /**
+     * The session's reliable queue holds exactly 64: once the session's writer, watchers and read loop have ended
+     * (nothing else polls or pushes), push one-byte frames until the queue rejects one. With the relay-level fact
+     * that a bounded {@link Outbound} never holds more than its capacity, this shows the queue never exceeded 64.
+     */
+    private void assertQueueCapacity64(ConsoleSession session, String where) throws InterruptedException {
+        assertTrue(WsLab.threadsEnded(session, Duration.ofSeconds(1)),
+                where + ": session threads ended before the probe");
+        Outbound queue = session.outbound();
+        int sizeBefore = queue.reliableSize();
+        int accepted = 0;
+        boolean rejected = false;
+        // Bounded so a queue without a limit fails here instead of looping.
+        for (int i = 0; i < 1024 && !rejected; i++) {
+            try {
+                queue.pushReliable(new byte[] {'x'});
+                accepted++;
+            } catch (SlowConsumerException full) {
+                rejected = true;
+            }
+        }
+        System.out.println("P5-5 probe " + runLabel() + " " + where + " sizeBefore=" + sizeBefore
+                + " accepted=" + accepted + " capacity=" + (sizeBefore + accepted) + " rejected=" + rejected);
+        assertTrue(rejected, where + ": the queue rejected a push (sizeBefore=" + sizeBefore + ")");
+        assertEquals(64, sizeBefore + accepted, where + ": queue capacity (sizeBefore=" + sizeBefore + ")");
+    }
+
     @Test
     void a_resumedClientGetsBufferedFramesThen1013() throws Exception {
         try (RawWs ws = RawWs.open(WsLab.port(), 4096)) {
@@ -101,9 +139,9 @@ class WsBackpressureIT {
             assertTrue(data > 0, "buffered frames arrive before the close");
             ws.sendClose(1013, "");
             assertEquals(postsAtClose, posts(), "no control-api call after the overflowing one");
-            assertTrue(session.outbound().reliableHighWater() <= 64);
             WsLab.awaitNoSessions(Duration.ofSeconds(5));
             assertTrue(WsLab.threadsEnded(session, Duration.ofSeconds(1)));
+            assertQueueCapacity64(session, "a");
         }
     }
 
@@ -119,7 +157,7 @@ class WsBackpressureIT {
             assertTrue(System.nanoTime() - overflowAt < Duration.ofSeconds(6).toNanos());
             assertTrue(WsLab.threadsEnded(session, Duration.ofSeconds(1)), "session threads ended");
             assertEquals(postsAtClose, posts());
-            assertTrue(session.outbound().reliableHighWater() <= 64);
+            assertQueueCapacity64(session, "b");
             int frames = 0;
             int messages = 0;
             boolean inMessage = false;
@@ -183,62 +221,84 @@ class WsBackpressureIT {
                 ids.add(id.group(1));
             }
             // Stop reading. Watchers keep pushing big frames until the queue overflows.
-            long stallStart = System.nanoTime();
-            GatewayLab.waitUntil(Duration.ofSeconds(20), () -> stoppedWatchers(big, ids).size() > 0,
-                    "a watcher stopped after a dropped push");
-            Map<String, Long> getsAtStop = new HashMap<>();
-            Thread.sleep(1500);
-            List<String> stopped = stoppedWatchers(big, ids);
-            for (String id : stopped) {
-                getsAtStop.put(id, big.getsFor(id));
-            }
-            assertFalse(stopped.isEmpty());
-            // Every stopped watcher stopped because a push was dropped, and its thread ended within 1 s of the drop.
-            List<ConsoleSession.WatchDrop> drops = List.copyOf(watcherDrops);
-            assertFalse(drops.isEmpty(), "a watcher push overflowed");
-            List<String> dropped = drops.stream().map(ConsoleSession.WatchDrop::commandId).toList();
-            for (String id : stopped) {
-                assertTrue(dropped.contains(id), id + " stopped without a dropped push: " + dropped);
-            }
-            for (ConsoleSession.WatchDrop drop : drops) {
-                assertTrue(drop.exitedNanos() - drop.droppedNanos() < Duration.ofSeconds(1).toNanos(),
-                        drop + " watcher thread ended within 1 s of the drop");
-            }
-            assertEquals(64, session.outbound().reliableHighWater(), "the queue filled before the drop");
-            // Hold past 5 s (close budget) and well short of nothing: the socket stays open with no close.
-            long held = System.nanoTime() - stallStart;
-            if (held < Duration.ofSeconds(8).toNanos()) {
-                Thread.sleep(Duration.ofNanos(Duration.ofSeconds(8).toNanos() - held));
-            }
-            assertTrue(session.open(), "still OPEN after a watcher overflow");
-            assertEquals(-1L, session.sink().asyncSendTimeout());
-            Object blocking = session.sink().property(SessionSink.BLOCKING_SEND_TIMEOUT);
-            assertTrue(blocking instanceof Long, "BLOCKING_SEND_TIMEOUT is a Long: " + blocking);
-            assertEquals(5000L, blocking);
-            assertTrue(session.outbound().reliableHighWater() <= 64);
-            for (String id : stopped) {
-                assertEquals(getsAtStop.get(id), big.getsFor(id), "no further GET for " + id);
-            }
-            // Resume reading: no error frame, and no status for a stopped command from a GET after the stop.
-            AtomicBoolean error = new AtomicBoolean();
-            for (String text : WsLab.drain(ws, Duration.ofSeconds(2))) {
-                if (text.contains("\"type\":\"error\"")) {
-                    error.set(true);
+            // Test-side sampler (replaces the removed high-water mark): the largest queue size seen from the stall to
+            // the drop assertion. The writer cannot complete a send, so the queue fills and then stays full for more
+            // than a second before that assertion; a 1 ms sampler sees it full.
+            AtomicInteger sampledMax = new AtomicInteger();
+            AtomicInteger sampledAtAssert = new AtomicInteger(-1);
+            AtomicBoolean sampling = new AtomicBoolean(true);
+            Thread sampler = Thread.ofVirtual().start(() -> {
+                while (sampling.get()) {
+                    sampledMax.accumulateAndGet(session.outbound().reliableSize(), Math::max);
+                    LockSupport.parkNanos(1_000_000);
                 }
+            });
+            try {
+                long stallStart = System.nanoTime();
+                GatewayLab.waitUntil(Duration.ofSeconds(20), () -> stoppedWatchers(big, ids).size() > 0,
+                        "a watcher stopped after a dropped push");
+                Map<String, Long> getsAtStop = new HashMap<>();
+                Thread.sleep(1500);
+                List<String> stopped = stoppedWatchers(big, ids);
                 for (String id : stopped) {
-                    if (text.contains("\"command_id\":\"" + id + "\"")) {
-                        Matcher n = N.matcher(text);
-                        assertTrue(n.find());
-                        assertTrue(Long.parseLong(n.group(1)) <= getsAtStop.get(id));
+                    getsAtStop.put(id, big.getsFor(id));
+                }
+                assertFalse(stopped.isEmpty());
+                // Every stopped watcher stopped because a push was dropped, and its thread ended within 1 s of the
+                // drop.
+                List<ConsoleSession.WatchDrop> drops = List.copyOf(watcherDrops);
+                assertFalse(drops.isEmpty(), "a watcher push overflowed");
+                List<String> dropped = drops.stream().map(ConsoleSession.WatchDrop::commandId).toList();
+                for (String id : stopped) {
+                    assertTrue(dropped.contains(id), id + " stopped without a dropped push: " + dropped);
+                }
+                for (ConsoleSession.WatchDrop drop : drops) {
+                    assertTrue(drop.exitedNanos() - drop.droppedNanos() < Duration.ofSeconds(1).toNanos(),
+                            drop + " watcher thread ended within 1 s of the drop");
+                }
+                sampledAtAssert.set(sampledMax.get());
+                assertEquals(64, sampledAtAssert.get(), "the queue filled before the drop");
+                // Hold past 5 s (close budget) and well short of nothing: the socket stays open with no close.
+                long held = System.nanoTime() - stallStart;
+                if (held < Duration.ofSeconds(8).toNanos()) {
+                    Thread.sleep(Duration.ofNanos(Duration.ofSeconds(8).toNanos() - held));
+                }
+                assertTrue(session.open(), "still OPEN after a watcher overflow");
+                assertEquals(-1L, session.sink().asyncSendTimeout());
+                Object blocking = session.sink().property(SessionSink.BLOCKING_SEND_TIMEOUT);
+                assertTrue(blocking instanceof Long, "BLOCKING_SEND_TIMEOUT is a Long: " + blocking);
+                assertEquals(5000L, blocking);
+                for (String id : stopped) {
+                    assertEquals(getsAtStop.get(id), big.getsFor(id), "no further GET for " + id);
+                }
+                // Resume reading: no error frame, and no status for a stopped command from a GET after the stop.
+                AtomicBoolean error = new AtomicBoolean();
+                for (String text : WsLab.drain(ws, Duration.ofSeconds(2))) {
+                    if (text.contains("\"type\":\"error\"")) {
+                        error.set(true);
+                    }
+                    for (String id : stopped) {
+                        if (text.contains("\"command_id\":\"" + id + "\"")) {
+                            Matcher n = N.matcher(text);
+                            assertTrue(n.find());
+                            assertTrue(Long.parseLong(n.group(1)) <= getsAtStop.get(id));
+                        }
                     }
                 }
-            }
-            assertFalse(error.get(), "no error frame after a watcher overflow");
-            for (String id : stopped) {
-                assertEquals(getsAtStop.get(id), big.getsFor(id));
+                assertFalse(error.get(), "no error frame after a watcher overflow");
+                for (String id : stopped) {
+                    assertEquals(getsAtStop.get(id), big.getsFor(id));
+                }
+            } finally {
+                sampling.set(false);
+                sampler.join();
+                System.out.println("P5-5 W3(c) " + runLabel() + " sampledAtAssert="
+                        + sampledAtAssert.get() + " sampledMax=" + sampledMax.get());
             }
             ws.sendClose(1000, "");
             assertEquals(1000, ws.message(5000).closeCode());
+            WsLab.awaitNoSessions(Duration.ofSeconds(5));
+            assertQueueCapacity64(session, "c");
         }
     }
 
@@ -263,6 +323,9 @@ class WsBackpressureIT {
     void e_commandCreatePushOverflowCloses1013() throws Exception {
         console.payloadPad = BIG;
         console.createStatus = "SUCCEEDED";
+        // Before every lease or command push (all of them on the read loop here): the POST count and the queue size.
+        List<int[]> strictPushes = Collections.synchronizedList(new ArrayList<>());
+        ConsoleHooks.beforeStrictPush = s -> strictPushes.add(new int[] {posts(), s.outbound().reliableSize()});
         try (RawWs ws = RawWs.open(WsLab.port(), 4096)) {
             ws.sendText(WsLab.auth("dev-operator-token"));
             WsLab.next(ws, 5000);
@@ -296,10 +359,21 @@ class WsBackpressureIT {
             assertEquals(postsAtClose, posts(), "no control-api call after the overflowing one");
             assertTrue(WsLab.stub().consoleHits().stream().noneMatch(h -> h.request().method().equals("GET")),
                     "no watcher GET: SUCCEEDED starts no watcher");
-            assertEquals(64, session.outbound().reliableHighWater());
+            // The last hooked push is the overflowing one (no POST after it), and the queue held 64 when it ran: the
+            // read loop runs the hook and then the push, and only the writer (which can only lower it) runs between.
+            List<int[]> hooked = List.copyOf(strictPushes);
+            assertFalse(hooked.isEmpty(), "the strict-push hook ran");
+            int[] overflowing = hooked.get(hooked.size() - 1);
+            System.out.println("P5-5 W3(e) " + runLabel() + " hookSize=" + overflowing[1]
+                    + " hookPosts=" + overflowing[0] + " postsAtClose=" + postsAtClose + " hooked=" + hooked.size());
+            assertEquals(postsAtClose, overflowing[0], "the last hooked push is the one that overflowed");
+            assertEquals(64, overflowing[1], "the queue was full at the overflowing push");
             assertEquals(0, session.liveWatchers());
             WsLab.awaitNoSessions(Duration.ofSeconds(5));
             assertTrue(WsLab.threadsEnded(session, Duration.ofSeconds(1)));
+            assertQueueCapacity64(session, "e");
+        } finally {
+            ConsoleHooks.beforeStrictPush = null;
         }
     }
 
@@ -364,10 +438,11 @@ class WsBackpressureIT {
                 }
             };
             // A small receive window makes the steady reader, not socket buffering, pace the writer.
+            ConsoleSession session;
             try (RawWs ws = RawWs.open(WsLab.port(), 16384)) {
                 ws.sendText(WsLab.auth("dev-operator-token"));
                 WsLab.next(ws, 5000);
-                ConsoleSession session = WsLab.onlySession();
+                session = WsLab.onlySession();
                 List<RawWs.Message> got = java.util.Collections.synchronizedList(new ArrayList<>());
                 Thread reader = Thread.ofVirtual().start(() -> {
                     try {
@@ -403,7 +478,7 @@ class WsBackpressureIT {
                 if (session.open()) {
                     RecordingSink sink = (RecordingSink) session.sink();
                     throw new AssertionError("no overflow in 10 s: queue=" + session.outbound().reliableSize()
-                            + " highWater=" + session.outbound().reliableHighWater() + " posts=" + posts()
+                            + " posts=" + posts()
                             + " gets=" + WsLab.stub().consoleHits().stream()
                                     .filter(h -> h.request().method().equals("GET")).count()
                             + " sends=" + sink.sends.get() + " pendingOnReturn=" + sink.pendingOnReturn.get()
@@ -421,7 +496,6 @@ class WsBackpressureIT {
                 assertEquals(0, session.writer().interruptsCleared(), "nothing interrupted the writer");
                 assertEquals(postsAtClose, posts());
                 assertEquals(postsAtHook.get(), postsAtClose, "the hooked lease push is the one that overflowed");
-                assertTrue(session.outbound().reliableHighWater() <= 64);
                 ws.sendClose(1013, "");
                 long gap = session.closeRequestedNanos() - session.sendDoneAtCloseNanos();
                 boolean qualifies = session.sendDoneAtCloseNanos() != 0 && gap < Duration.ofMillis(50).toNanos();
@@ -431,6 +505,7 @@ class WsBackpressureIT {
                 outcomes.add(attempts + ":" + (qualifies ? "q" : "n") + "/" + (gap / 1_000_000) + "ms");
             }
             WsLab.awaitNoSessions(Duration.ofSeconds(10));
+            assertQueueCapacity64(session, "d attempt " + attempts);
         }
         System.out.println("W3(d) qualifying=" + qualifying + " attempts=" + attempts + " outcomes=" + outcomes);
         assertEquals(20, qualifying, "qualifying runs in " + attempts + " attempts: " + outcomes);

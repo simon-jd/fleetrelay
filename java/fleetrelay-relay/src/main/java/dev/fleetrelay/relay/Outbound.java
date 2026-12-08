@@ -4,7 +4,6 @@ import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -12,8 +11,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * coalesced per device and topic, and a drain hands the whole map to the caller.
  *
  * <p>Reliable pushes call {@link ArrayBlockingQueue#offer} and never block. A full queue throws
- * {@link SlowConsumerException} with Go's text ({@code select} with {@code default}). Offer and removal share one
- * lock so the high-water mark is the size after a successful offer, before any other thread can remove that item.
+ * {@link SlowConsumerException} with Go's text ({@code select} with {@code default}). Receives use the queue's own
+ * lock and wake-up; a receiver that finds an item ready takes it without waiting.
  *
  * <p>Telemetry puts and drains share one {@link ReentrantLock}, matching Go's {@code sync.Mutex}. Drain swaps in a
  * new {@link ConcurrentHashMap} and returns the previous one. A put cannot land in a map that has already been
@@ -22,9 +21,6 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class Outbound {
 
     private final ArrayBlockingQueue<byte[]> reliable;
-    private final ReentrantLock reliableLock = new ReentrantLock();
-    private final Condition reliableNotEmpty = reliableLock.newCondition();
-    private int reliableHighWater;
     private final ReentrantLock telemetryLock = new ReentrantLock();
     private ConcurrentHashMap<String, byte[]> telemetry = new ConcurrentHashMap<>();
 
@@ -36,86 +32,34 @@ public final class Outbound {
     /** {@code PushReliable}: enqueue a copy of {@code v}, or throw {@link SlowConsumerException} when full. */
     public void pushReliable(byte[] v) {
         byte[] copy = v.clone();
-        reliableLock.lock();
-        try {
-            if (!reliable.offer(copy)) {
-                throw new SlowConsumerException();
-            }
-            int n = reliable.size();
-            if (n > reliableHighWater) {
-                reliableHighWater = n;
-            }
-            reliableNotEmpty.signal();
-        } finally {
-            reliableLock.unlock();
+        if (!reliable.offer(copy)) {
+            throw new SlowConsumerException();
         }
     }
 
-    /** Blocking receive on {@code Reliable()}. */
+    /** Blocking receive on {@code Reliable()}. A ready item is returned even when the caller is interrupted. */
     public byte[] takeReliable() throws InterruptedException {
-        reliableLock.lock();
-        try {
-            byte[] v = reliable.poll();
-            while (v == null) {
-                reliableNotEmpty.await();
-                v = reliable.poll();
-            }
-            return v;
-        } finally {
-            reliableLock.unlock();
-        }
+        byte[] v = reliable.poll();
+        return v != null ? v : reliable.take();
     }
 
     /** Non-blocking receive. {@code null} when the queue is empty. */
     public byte[] pollReliable() {
-        reliableLock.lock();
-        try {
-            return reliable.poll();
-        } finally {
-            reliableLock.unlock();
-        }
+        return reliable.poll();
     }
 
     /** Receive with a timeout. {@code null} when nothing arrived in time. A non-positive timeout does not wait. */
     public byte[] pollReliable(long timeout, TimeUnit unit) throws InterruptedException {
-        reliableLock.lock();
-        try {
-            byte[] v = reliable.poll();
-            if (v != null || timeout <= 0) {
-                return v;
-            }
-            long nanos = unit.toNanos(timeout);
-            while (v == null && nanos > 0) {
-                nanos = reliableNotEmpty.awaitNanos(nanos);
-                v = reliable.poll();
-            }
+        byte[] v = reliable.poll();
+        if (v != null || timeout <= 0) {
             return v;
-        } finally {
-            reliableLock.unlock();
         }
+        return reliable.poll(timeout, unit);
     }
 
     /** {@code len(q.reliable)}. */
     public int reliableSize() {
-        reliableLock.lock();
-        try {
-            return reliable.size();
-        } finally {
-            reliableLock.unlock();
-        }
-    }
-
-    /**
-     * Largest {@code len(q.reliable)} observed in the same critical section as a successful {@code offer}, before a
-     * removal can run. The queue is constructed at its capacity, so this stays at or below that capacity.
-     */
-    public int reliableHighWater() {
-        reliableLock.lock();
-        try {
-            return reliableHighWater;
-        } finally {
-            reliableLock.unlock();
-        }
+        return reliable.size();
     }
 
     /** {@code PutTelemetry}. The latest value for the device and topic wins. */

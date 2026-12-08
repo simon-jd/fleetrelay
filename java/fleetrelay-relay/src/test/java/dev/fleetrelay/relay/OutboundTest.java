@@ -32,7 +32,7 @@ class OutboundTest {
         q.pushReliable(v);
         v[0] = 'z';
         assertThatThrownBy(() -> q.pushReliable(v)).isInstanceOf(SlowConsumerException.class);
-        assertThat(q.reliableHighWater()).isEqualTo(1);
+        assertThat(q.reliableSize()).isEqualTo(1);
         assertThat(new String(q.takeReliable(), UTF_8)).isEqualTo("a");
         assertThat(q.pollReliable(1, TimeUnit.MILLISECONDS)).isNull();
         assertThat(q.pollReliable()).isNull();

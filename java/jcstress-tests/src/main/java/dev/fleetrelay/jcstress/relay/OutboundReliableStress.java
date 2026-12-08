@@ -21,8 +21,8 @@ import org.openjdk.jcstress.infra.results.I_Result;
  *   <li>bit 0 (1): an accepted id is missing, or an offer neither succeeded nor threw
  *   <li>bit 1 (2): an id was delivered twice, delivered after rejection, or is unknown
  *   <li>bit 2 (4): a producer's delivered ids are not in offer order
- *   <li>bit 3 (8): the high-water mark, taken in the same critical section as a successful offer, or the size after
- *       the actors finished, is above capacity
+ *   <li>bit 3 (8): a size above capacity: read by each producer right after each accepted offer, by the consumer
+ *       before each poll, or after the actors finished
  * </ul>
  */
 @JCStressTest
@@ -56,11 +56,18 @@ public class OutboundReliableStress {
     private final int[] takenIds = new int[PER * 2];
     private int taken;
     private boolean overflowTakes;
+    /** Largest {@code reliableSize()} each actor read: producer A, producer B, consumer. */
+    private int maxA;
+    private int maxB;
+    private int maxC;
 
     @Actor
     public void producerA() {
         for (int i = 0; i < PER; i++) {
             acceptA[i] = offer(i + 1);
+            if (acceptA[i] == 1) {
+                maxA = Math.max(maxA, outbound.reliableSize());
+            }
         }
     }
 
@@ -68,12 +75,16 @@ public class OutboundReliableStress {
     public void producerB() {
         for (int i = 0; i < PER; i++) {
             acceptB[i] = offer(PER + i + 1);
+            if (acceptB[i] == 1) {
+                maxB = Math.max(maxB, outbound.reliableSize());
+            }
         }
     }
 
     @Actor
     public void consumer() {
         for (int n = 0; n < PER * 4; n++) {
+            maxC = Math.max(maxC, outbound.reliableSize());
             byte[] v = outbound.pollReliable();
             if (v == null) {
                 continue;
@@ -161,7 +172,7 @@ public class OutboundReliableStress {
                 extra = true;
             }
         }
-        boolean cap = outbound.reliableHighWater() > CAP || finalSize > CAP;
+        boolean cap = Math.max(maxA, Math.max(maxB, maxC)) > CAP || finalSize > CAP;
         int code = 0;
         if (lost) {
             code |= 1;
