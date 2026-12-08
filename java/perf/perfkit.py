@@ -51,14 +51,27 @@ READYZ = {"control-api": 8080, "gateway-a": 8081, "gateway-b": 8081, "dispatcher
 # migrate is a one-shot dependency of the long-running services. `up -d --wait` lists only those,
 # so an exited migrate does not fail --wait. Compose still starts it from depends_on.
 LONG_RUNNING_SERVICES = tuple(service for service in STACK_SERVICES if service != "migrate")
-# dispatcher_mem_limit_mib and gateway_cpus were added by P5-1 (scope 4).
+# dispatcher_mem_limit_mib and gateway_cpus were added by P5-1 (scope 4); pids_limit by P5-15 (scope 1).
 OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan",
-                 "java_opts_append", "dispatcher_mem_limit_mib", "gateway_cpus")
+                 "java_opts_append", "dispatcher_mem_limit_mib", "gateway_cpus", "pids_limit", "jvm_settings",
+                 "thread_prefixes", "expect")
 VARIANT_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan", "image_set",
                 "dispatcher_mem_limit_mib", "gateway_cpus")
 # The flat override keys (not java_opts_append). control_api_mem_limit_mib was added by P4-16 (P4-5 AM1 item 1).
 FLAT_OVERRIDE_KEYS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib", "control_api_cpus", "cpuset_plan",
-                      "dispatcher_mem_limit_mib", "gateway_cpus")
+                      "dispatcher_mem_limit_mib", "gateway_cpus", "pids_limit", "thread_prefixes", "expect",
+                      "jvm_settings")
+# P5-15 scope 1: pids_limit applies one value to every application service (APP_SERVICES) and is checked against
+# HostConfig.PidsLimit and the cgroup's pids.max. Both variants of a comparison carry the same value: it is never a
+# variant key.
+PIDS_LIMIT_MIN, PIDS_LIMIT_MAX = 128, 65536
+NEVER_VARIANT_KEYS = ("pids_limit", "thread_prefixes", "expect", "jvm_settings")
+# P5-15 scope 2: a multi-service JVM option group, java_opts_append[<service>,<service>,...]: two or more distinct
+# application services, named in sorted order without spaces (the one canonical spelling; another order is refused,
+# not reordered). Each variant's value is one string, the whole java_opts_append entry of every named service (as the
+# single-service key java_opts_append.<service> is for its one service), or a mapping naming exactly the group's
+# services with each one's entry (item 2a); java/perf/variants.py expand_java_opts is the one parser.
+GROUP_KEY_PREFIX = "java_opts_append["
 # Fields a prereg.json cell may carry (P4-16). fingerprint and image_ids stay top-level.
 CELL_FIELDS = ("parameters", "overrides", "limits", "cpusets")
 # P5-1 scope 2: a cell may also carry its own comparison (kind, variant key and the two variant values), so one
@@ -441,7 +454,8 @@ def _env_for(service, image_envs, inspect_env, image_tags):
 def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None, control_api_cpus=None,
                   cpuset_plan=None, java_opts_append=None, kind=None, image_set=None, device_side="go",
                   experiment_parameters=None, image_envs=None, inspect_env=None, image_tags=None,
-                  dispatcher_mem_limit_mib=None, gateway_cpus=None, **extra):
+                  dispatcher_mem_limit_mib=None, gateway_cpus=None, pids_limit=None, jvm_settings=None,
+                  thread_prefixes=None, expect=None, **extra):
     """Build the per-run compose override from named parameters. Any other parameter is refused.
 
     device_side defaults to go: device simulators stay the Go image unless a run says otherwise.
@@ -471,6 +485,12 @@ def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None,
         if dispatcher_mem_limit_mib <= 0:
             raise SetupError("dispatcher_mem_limit_mib must be an int greater than 0")
     _check_cpu_plan(control_api_cpus, cpuset_plan, gateway_cpus)
+    if pids_limit is not None:
+        check_pids_limit(pids_limit)
+    if jvm_settings is not None:
+        check_jvm_settings(jvm_settings, java_opts_append)
+    if thread_prefixes is not None or expect is not None:
+        check_jvm_expectations(thread_prefixes, expect)
     if java_opts_append:
         if kind in ("go-vs-java", "aa"):
             raise SetupError(f"{kind} refuses java_opts_append")
@@ -513,6 +533,16 @@ def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None,
             })
         parameters["gateway_cpus"] = gateway_cpus
         parameters["cpuset_plan"] = cpuset_plan
+    if pids_limit is not None:
+        for service in APP_SERVICES:
+            document["services"].setdefault(service, {})["pids_limit"] = pids_limit
+        parameters["pids_limit"] = pids_limit
+    if jvm_settings is not None:
+        parameters["jvm_settings"] = copy.deepcopy(jvm_settings)
+    if thread_prefixes is not None:
+        parameters["thread_prefixes"] = list(thread_prefixes)
+    if expect is not None:
+        parameters["expect"] = copy.deepcopy(expect)
     if java_opts_append:
         parameters["java_opts_append"] = {}
         for service, opts in java_opts_append.items():
@@ -524,6 +554,383 @@ def make_override(*, gateway_mem_limit_mib=None, control_api_mem_limit_mib=None,
             parameters["java_opts_append"][service] = opts
             java_tool_options[service] = {"image": image_value, "appended": opts, "generated": generated}
     return {"document": document, "parameters": parameters, "java_tool_options": java_tool_options}
+
+
+def check_pids_limit(value):
+    """pids_limit (P5-15 scope 1): an int from PIDS_LIMIT_MIN to PIDS_LIMIT_MAX; SetupError otherwise."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SetupError("pids_limit must be an int")
+    if not PIDS_LIMIT_MIN <= value <= PIDS_LIMIT_MAX:
+        raise SetupError(f"pids_limit must be from {PIDS_LIMIT_MIN} to {PIDS_LIMIT_MAX}, got {value}")
+    return value
+
+
+def check_jvm_settings(jvm_settings, java_opts_append, root=None):
+    """jvm_settings (P5-15 item 5a): {service: {"path", "sha256"}}, each a committed .jfc for that service's jfr record.
+
+    SetupError unless every path passes jvmrec.check_settings_file (repository-relative, a file of the repository that
+    git does not ignore, a .jfc jvmrec reads) with that SHA-256 now, and the service's appended options hold the frj recording whose event
+    settings begin with exactly that file's settings (as jvmrec.options_for writes them), so the file run.json names
+    is the file the JVM was given."""
+    if not isinstance(jvm_settings, dict) or not jvm_settings:
+        raise SetupError("jvm_settings must be a mapping of service to {path, sha256}")
+    jvmrec = _jvmrec()
+    for service, entry in sorted(jvm_settings.items()):
+        if not isinstance(entry, dict) or set(entry) != {"path", "sha256"}:
+            raise SetupError(f"jvm_settings for {service} must be {{path, sha256}}")
+        try:
+            checked = jvmrec.check_settings_file(entry["path"], root=root)
+        except ValueError as exc:
+            raise SetupError(f"jvm_settings for {service}: {exc}") from exc
+        if checked["sha256"] != entry["sha256"]:
+            raise SetupError(f"jvm_settings for {service}: {entry['path']} has SHA-256 {checked['sha256']}, "
+                             f"not the {entry['sha256']} named")
+        appended = str((java_opts_append or {}).get(service) or "")
+        token = next((t for t in appended.split() if t.startswith(f"-XX:StartFlightRecording:name={jvmrec.JFR_NAME},")),
+                     None)
+        # A settings file of native-memory and heap events only makes the recording jvmrec's native record.
+        if token is None or not {"jfr", "native"} & set(jvmrec.requested(appended)):
+            raise SetupError(f"jvm_settings for {service} needs that service's jfr record")
+        root_dir = pathlib.Path(root) if root is not None else jvmrec.REPO_ROOT
+        wanted = [f"+{e}#{k}={v}" for e, k, v in jvmrec.jfc_settings(root_dir / entry["path"])]
+        given = [part for part in token.split(",") if part.startswith("+")]
+        if given[:len(wanted)] != wanted:
+            raise SetupError(f"jvm_settings for {service}: the recording's event settings are not {entry['path']}'s")
+
+
+# --- P5-15 item 1a: the container's cgroup namespace and the JVM's started threads --------------------------------
+# A thread's name as /proc/<pid>/task/<tid>/comm holds it is cut to 15 bytes, so a prefix is at most that long.
+THREAD_PREFIX_MAX = 15
+JVM_CHECK_METHOD = (
+    "per Java application service, after the stack is verified and before the measure step: the JVM's host pid "
+    "(docker State.Pid, or, when State.Pid is docker-init (the lab's compose file sets init: true), its child whose "
+    "command line is the service's, found by the phase-4 samplers' find_service_pid; its comm must be java); "
+    "/proc/self/cgroup read by `docker exec <container> cat`, a process in the JVM's cgroup "
+    "and cgroup namespace, so it reads the text the JVM's container support reads (the expectation "
+    "cgroup_root.<service> is compared with this reading); docker inspect's HostConfig.CgroupnsMode beside it; "
+    "/proc/<pid>/cgroup as the host sees it (the host namespace's view, which alone cannot tell a private namespace "
+    "from a shared one); the host's /proc/<pid>/ns/cgroup link against the runner's own /proc/self/ns/cgroup only as "
+    "a fallback when the exec reading is missing (reading another uid's link needs ptrace read access: refused on the "
+    "lab host, where the JVM runs as uid 100); and the JVM's live threads per preregistered name prefix from the "
+    "host's world-readable /proc/<pid>/task/*/comm. Nothing starts in the JVM.")
+
+
+def check_jvm_expectations(thread_prefixes, expect, variants=("A", "B")):
+    """thread_prefixes (a list of distinct thread-name prefixes, 1 to 15 characters without white space) and expect
+    ({"cgroup_root.<service>": text, "threads.<service>.<prefix>": count or {"A": count, "B": count}}) of item 1a.
+    A per-variant count names both variants; a counted prefix is listed in thread_prefixes. SetupError otherwise."""
+    prefixes = list(thread_prefixes or [])
+    if thread_prefixes is not None and (not isinstance(thread_prefixes, list) or not prefixes):
+        raise SetupError("thread_prefixes must be a non-empty list of thread-name prefixes")
+    for prefix in prefixes:
+        if (not isinstance(prefix, str) or not prefix or len(prefix.encode()) > THREAD_PREFIX_MAX
+                or re.search(r"\s", prefix)):
+            raise SetupError(f"thread prefix {prefix!r} must be 1 to {THREAD_PREFIX_MAX} bytes without white space")
+    if len(set(prefixes)) != len(prefixes):
+        raise SetupError("thread_prefixes names a prefix twice")
+    if expect is None:
+        return
+    if not isinstance(expect, dict) or not expect:
+        raise SetupError("expect must be a non-empty mapping")
+    for key, value in expect.items():
+        kind, _, rest = str(key).partition(".")
+        if kind == "cgroup_root":
+            if rest not in APP_SERVICES or not isinstance(value, str) or not value:
+                raise SetupError(f"expect {key}: cgroup_root.<application service> with a text value")
+        elif kind == "threads":
+            service, _, prefix = rest.partition(".")
+            if service not in APP_SERVICES:
+                raise SetupError(f"expect {key}: {service!r} is not an application service")
+            if prefix not in prefixes:
+                raise SetupError(f"expect {key}: prefix {prefix!r} is not in thread_prefixes")
+            counts = value if isinstance(value, dict) else {letter: value for letter in variants}
+            if isinstance(value, dict) and set(value) != set(variants):
+                raise SetupError(f"expect {key}: a per-variant count names exactly {', '.join(variants)}")
+            for count in counts.values():
+                if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                    raise SetupError(f"expect {key}: a thread count is an int >= 0")
+        else:
+            raise SetupError(f"expect {key}: keys are cgroup_root.<service> or threads.<service>.<prefix>")
+
+
+def _readlink(path):
+    try:
+        return os.readlink(path), None
+    except OSError as exc:
+        return None, exc.strerror or str(exc)
+
+
+_SAMPLERS = []
+
+
+def _samplers():
+    """java/perf/samplers.py as a module (loaded once; perfkit starts it as a script elsewhere)."""
+    if not _SAMPLERS:
+        import importlib.util
+        path = pathlib.Path(__file__).resolve().parent / "samplers.py"
+        spec = importlib.util.spec_from_file_location("frj_perf_samplers_for_perfkit", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SAMPLERS.append(module)
+    return _SAMPLERS[0]
+
+
+def find_jvm_pid(state_pid, proc_root="/"):
+    """The host pid of the service process of a container whose docker State.Pid is `state_pid`, by the phase-4
+    samplers' rule (samplers.find_service_pid, reused, not copied, so item 1a and the phase-4 cgroup sampler pick
+    the same process): State.Pid itself unless it is docker-init, then the lowest child of it whose command line is
+    the service's (`java ... -jar /app/app.jar`). None when there is no such child or /proc cannot be read."""
+    try:
+        pid, _words = _samplers().find_service_pid(proc_root, state_pid)
+    except (OSError, LookupError, ValueError):
+        return None
+    return int(pid)
+
+
+def read_jvm_check(service, container_id, prefixes, *, inspect_container=None, read_text=None, listdir=None,
+                   readlink=None, capture=None, proc_root="/"):
+    """The item 1a record of one Java application service (see JVM_CHECK_METHOD)."""
+    inspect_container = inspect_container or docker_inspect_container
+    read_text = read_text or read_host_text
+    listdir = listdir or os.listdir
+    readlink = readlink or _readlink
+    capture = capture or labkit.capture
+    info = inspect_container(container_id)
+    if isinstance(info, list):
+        info = info[0]
+    top = int((info.get("State") or {}).get("Pid") or 0)
+    row = {"container_pid": top, "cgroupns_mode": (info.get("HostConfig") or {}).get("CgroupnsMode")}
+    if top <= 0:
+        row["pid"] = None
+        row["error"] = "the container has no running process"
+        return row
+    pid = find_jvm_pid(top, proc_root)
+    row["pid"] = pid
+    if pid is None:
+        row["error"] = f"no service process (java -jar /app/app.jar) at or under the container's pid {top}"
+        pid = top
+    try:
+        row["comm"] = read_text(f"/proc/{pid}/comm").strip()
+    except OSError as exc:
+        row["comm"] = None
+        row["error"] = f"/proc/{pid}/comm: {exc}"
+    if row["comm"] is not None and row["comm"] != "java" and "error" not in row:
+        row["error"] = f"the service process {pid} is not a java process (comm {row['comm']!r})"
+    ns, ns_error = readlink(f"/proc/{pid}/ns/cgroup")
+    own, own_error = readlink("/proc/self/ns/cgroup")
+    row.update(cgroup_ns=ns, runner_cgroup_ns=own, cgroup_ns_error=ns_error or own_error)
+    code, out, err = capture(["docker", "exec", container_id, "cat", "/proc/self/cgroup"])
+    row["cgroup_inside"] = str(out).strip() if code == 0 else None
+    if code != 0:
+        row["cgroup_inside_error"] = f"docker exec cat exited {code}: {str(err).strip()[:200]}"
+    try:
+        row["cgroup_host"] = read_text(f"/proc/{pid}/cgroup").strip()
+    except OSError as exc:
+        row["cgroup_host"] = None
+        row["cgroup_host_error"] = str(exc)
+    if row["cgroupns_mode"] in ("private", "host") and row["cgroup_inside"] is not None:
+        row["private_cgroup_namespace"] = (row["cgroupns_mode"] == "private"
+                                           and row["cgroup_inside"] != row["cgroup_host"])
+        row["private_by"] = "docker exec cat /proc/self/cgroup and CgroupnsMode"
+    elif ns and own:
+        row["private_cgroup_namespace"] = ns != own
+        row["private_by"] = "namespace link"
+    else:
+        row["private_cgroup_namespace"] = None
+        row["private_by"] = None
+    if "error" in row:
+        # Not the JVM (or not known to be): no thread counts of another process.
+        row["threads_total"] = None
+        row["threads"] = {prefix: None for prefix in prefixes}
+        return row
+    names = []
+    try:
+        for tid in sorted(listdir(f"/proc/{pid}/task"), key=lambda t: int(t) if str(t).isdigit() else 0):
+            try:
+                names.append(read_text(f"/proc/{pid}/task/{tid}/comm").rstrip("\n"))
+            except OSError:
+                continue  # a thread that ended while the list was read
+        row["threads_total"] = len(names)
+        row["threads"] = {prefix: sum(1 for name in names if name.startswith(prefix)) for prefix in prefixes}
+    except OSError as exc:
+        row["threads_total"] = None
+        row["threads"] = {prefix: None for prefix in prefixes}
+        row["threads_error"] = str(exc)
+    return row
+
+
+def unmet_expectations(services, expect, variant):
+    """[(key, expected, observed)] of every item 1a expectation the record does not meet. A per-variant count uses
+    the run's variant; a service the record lacks, or an unreadable value, does not meet its expectation."""
+    unmet = []
+    for key, value in sorted((expect or {}).items()):
+        kind, _, rest = key.partition(".")
+        if kind == "cgroup_root":
+            observed = (services.get(rest) or {}).get("cgroup_inside")
+            if observed != value:
+                unmet.append((key, value, observed))
+        else:
+            service, _, prefix = rest.partition(".")
+            wanted = value.get(variant) if isinstance(value, dict) else value
+            observed = ((services.get(service) or {}).get("threads") or {}).get(prefix)
+            if wanted is None or observed != wanted:
+                unmet.append((key, wanted, observed))
+    return unmet
+
+
+def record_jvm_checks(record, containers, java_services, override_parameters, variant=None, **readers):
+    """Item 1a: fill record["jvm_checks"] for every Java application service and compare it with the preregistered
+    expectations (override_parameters' thread_prefixes and expect). An unmet expectation voids the attempt: the
+    record keeps the observed values, sets void true and void_reason, and CheckFailed is raised."""
+    parameters = override_parameters or {}
+    prefixes = list(parameters.get("thread_prefixes") or [])
+    services = {}
+    checks = {"method": JVM_CHECK_METHOD, "services": services}
+    record["jvm_checks"] = checks
+    for service in java_services:
+        container = containers.get(service)
+        container_id = container.get("container_id") if isinstance(container, dict) else container
+        services[service] = (read_jvm_check(service, container_id, prefixes, **readers) if container_id
+                             else {"error": "no container"})
+    expect = parameters.get("expect")
+    if expect:
+        checks["expect"] = copy.deepcopy(expect)
+        unmet = unmet_expectations(services, expect, variant)
+        checks["unmet"] = [{"key": key, "expected": wanted, "observed": seen} for key, wanted, seen in unmet]
+        if unmet:
+            reason = "; ".join(f"{key}: expected {wanted!r}, observed {seen!r}" for key, wanted, seen in unmet)
+            record["void"] = True
+            record["void_reason"] = f"item 1a expectation not met: {reason}"
+            raise CheckFailed(f"void: {record['void_reason']}")
+    return checks
+
+
+JVM_CHECK_AFTER_METHOD = (
+    "item 1a's reading (the same method) taken once more after the measure step returns and before the JVM records "
+    "are read out and the stack is taken down: a record only, no expectation is judged on it, and a failure to read "
+    "is recorded, never fatal (P5-15 AM4.1). Each Java service's row also has netty_native: the sorted distinct "
+    "paths, as /proc/<pid>/maps prints them, of the mapped files whose file name contains "
+    "netty_transport_native_epoll, read with docker exec cat /proc/<pid>/maps where <pid> is the JVM item 1a found "
+    "translated into the container's pid namespace (the last NSpid field of the host's /proc/<pid>/status); null "
+    "with netty_native_error when it could not be read (P5-15 AM6.1).")
+
+NETTY_EPOLL = "netty_transport_native_epoll"
+
+
+def netty_native_paths(maps_text):
+    """AM6.1: the sorted distinct paths in a /proc/<pid>/maps text whose file name contains NETTY_EPOLL. The path
+    field is kept as the kernel prints it (a deleted extracted copy keeps its " (deleted)" mark)."""
+    paths = set()
+    for line in str(maps_text).splitlines():
+        fields = line.split(None, 5)
+        if len(fields) < 6:
+            continue  # an anonymous mapping
+        path = fields[5].strip()
+        name = path[:-len(" (deleted)")] if path.endswith(" (deleted)") else path
+        if NETTY_EPOLL in name.rsplit("/", 1)[-1]:
+            paths.add(path)
+    return sorted(paths)
+
+
+def namespace_pid(host_pid, read_text):
+    """The pid of host process `host_pid` in its innermost pid namespace (last field of NSpid in its status)."""
+    for line in read_text(f"/proc/{host_pid}/status").splitlines():
+        if line.startswith("NSpid:"):
+            fields = line.split()[1:]
+            if fields and fields[-1].isdigit():
+                return int(fields[-1])
+    raise ValueError("no NSpid line")
+
+
+def read_netty_native(container_id, row, *, read_text=None, capture=None):
+    """AM6.1: (paths, None) or (None, error) for one Java service whose item 1a row is `row`. Never raises."""
+    read_text = read_text or read_host_text
+    capture = capture or labkit.capture
+    pid = row.get("pid")
+    if pid is None or "error" in row:
+        return None, f"no JVM process to read: {row.get('error') or 'no pid'}"
+    try:
+        inner = namespace_pid(pid, read_text)
+    except (OSError, ValueError) as exc:
+        return None, f"/proc/{pid}/status: {exc}"
+    try:
+        code, out, err = capture(["docker", "exec", container_id, "cat", f"/proc/{inner}/maps"])
+    except Exception as exc:  # a record only
+        return None, f"docker exec cat /proc/{inner}/maps: {type(exc).__name__}: {exc}"
+    if code != 0:
+        return None, f"docker exec cat /proc/{inner}/maps exited {code}: {str(err).strip()[:200]}"
+    return netty_native_paths(out), None
+
+
+def record_jvm_checks_after(record, containers, java_services, override_parameters, **readers):
+    """AM4.1: fill record["jvm_checks_after"] with item 1a's cgroup and thread-prefix reading after the measurement,
+    plus AM6.1's netty_native per Java service. Never raises and never voids: an error reading one service is that
+    service's row, any other error the record's."""
+    prefixes = list((override_parameters or {}).get("thread_prefixes") or [])
+    services = {}
+    after = {"method": JVM_CHECK_AFTER_METHOD, "services": services}
+    record["jvm_checks_after"] = after
+    try:
+        for service in java_services:
+            container = containers.get(service)
+            container_id = container.get("container_id") if isinstance(container, dict) else container
+            if not container_id:
+                services[service] = {"error": "no container", "netty_native": None,
+                                     "netty_native_error": "no container"}
+                continue
+            try:
+                row = read_jvm_check(service, container_id, prefixes, **readers)
+            except Exception as exc:  # a record only: a failed reading is kept, the attempt goes on
+                row = {"error": f"{type(exc).__name__}: {exc}"}
+            services[service] = row
+            paths, error = read_netty_native(container_id, row, read_text=readers.get("read_text"),
+                                             capture=readers.get("capture"))
+            row["netty_native"] = paths
+            if error is not None:
+                row["netty_native_error"] = error
+    except Exception as exc:
+        after["error"] = f"{type(exc).__name__}: {exc}"
+    return after
+
+
+def jvm_check_services(image_set, device_side="go"):
+    """The Java application services of a stack (item 1a), in APP_SERVICES order."""
+    return tuple(service for service in APP_SERVICES if service_side(service, image_set, device_side) == "java")
+
+
+def pids_checked_services(override_parameters):
+    """The services whose cgroup pids.max a run checks: every application service when the run sets pids_limit,
+    none otherwise (a run without the override reads exactly what it read before P5-15)."""
+    return APP_SERVICES if (override_parameters or {}).get("pids_limit") is not None else ()
+
+
+ECHO_MARKER = "Picked up JAVA_TOOL_OPTIONS:"
+
+
+def tool_options_echo(container_id, capture=None):
+    """The value the JVM echoed on start ("Picked up JAVA_TOOL_OPTIONS: <value>") in the container's log, or None
+    when the log holds no such line or cannot be read."""
+    capture = capture or labkit.capture
+    code, out, err = capture(["docker", "logs", container_id])
+    if code != 0:
+        return None
+    for text in (err, out):
+        for line in str(text or "").splitlines():
+            if ECHO_MARKER in line:
+                return line.split(ECHO_MARKER, 1)[1].strip()
+    return None
+
+
+def record_tool_options_echo(records, java_tool_options, capture=None):
+    """P5-15: each service that appends options records the JVM's own echo of JAVA_TOOL_OPTIONS from its container
+    log in java_tool_options.<service>.echo (None when the log holds none). An echo that differs from the generated
+    value is CheckFailed: the service runs with other options than the run records."""
+    for service, row in sorted(java_tool_options.items()):
+        container = (records.get(service) or {}).get("container_id") if isinstance(records, dict) else None
+        echo = tool_options_echo(container, capture) if container else None
+        row["echo"] = echo
+        if echo is not None and echo != row.get("generated"):
+            raise CheckFailed(f"{service} JAVA_TOOL_OPTIONS echo differs from the generated value")
 
 
 def write_override(directory, document):
@@ -614,26 +1021,121 @@ def record_order(attempt, n, first):
     return order
 
 
+def _variants():
+    directory = str(pathlib.Path(__file__).resolve().parent)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import variants
+    return variants
+
+
+def group_services(key):
+    """The services of an option-group key java_opts_append[a,b,...] (P5-15 scope 2), or None for any other key.
+
+    One parser for perfkit, the runners and the evidence check scripts: java/perf/variants.py group_services.
+    SetupError for a group key that is not canonical: fewer than two services, a service that is not an application
+    service, a service named twice, white space, or names out of sorted order."""
+    if not isinstance(key, str) or not key.startswith(GROUP_KEY_PREFIX):
+        return None
+    variants = _variants()
+    try:
+        return variants.group_services(key)
+    except variants.VariantError as exc:
+        raise SetupError(f"variant key {exc}") from exc
+
+
+def group_key(services):
+    """The canonical option-group key for a collection of services."""
+    key = f"{GROUP_KEY_PREFIX}{','.join(sorted(services))}]"
+    group_services(key)
+    return key
+
+
+def check_variant_key(key):
+    """SetupError naming why `key` cannot be a variant key; None when it can."""
+    if key in NEVER_VARIANT_KEYS:
+        raise SetupError(f"{key} is never a variant key: both variants of a comparison carry the same value")
+    if group_services(key) is not None:
+        return None
+    if not _variant_key_ok(key):
+        raise SetupError(f"unknown variant key {key}")
+    return None
+
+
 def _variant_key_ok(key):
+    if not isinstance(key, str) or key in NEVER_VARIANT_KEYS:
+        return False
     if key in VARIANT_KEYS:
         return True
+    if key.startswith(GROUP_KEY_PREFIX):
+        try:
+            return group_services(key) is not None
+        except SetupError:
+            return False
     service = key[len("java_opts_append."):] if key.startswith("java_opts_append.") else ""
     return bool(service) and "." not in service
+
+
+def _key_services(key):
+    """The services whose java_opts_append a key sets: the group's services, the one service of
+    java_opts_append.<service>, or () for any other key."""
+    try:
+        group = group_services(key)
+    except SetupError:
+        return ()
+    if group is not None:
+        return group
+    if isinstance(key, str) and key.startswith("java_opts_append."):
+        return (key.split(".", 1)[1],)
+    return ()
+
+
+def expand_java_opts(key, value):
+    """{service: options} a java_opts_append variant key's value appends (java/perf/variants.py expand_java_opts):
+    the single-service key's value as given, a group's string on every named service, or a group mapping's value per
+    service. SetupError for a mapping that names a service outside the group or leaves one out, or a value that is
+    neither a string nor such a mapping."""
+    variants = _variants()
+    try:
+        return variants.expand_java_opts(key, value)
+    except variants.VariantError as exc:
+        raise SetupError(str(exc)) from exc
+
+
+def check_variant_value(key, value):
+    """SetupError when a preregistered variant value cannot be applied (a group value of item 2a that is refused)."""
+    if _key_services(key):
+        expand_java_opts(key, value)
+
+
+def check_group_variants(key, variants):
+    """For a java-only option-group cell: every named service's expanded value differs between variants A and B
+    (a service with one value on both sides belongs outside the group). SetupError otherwise."""
+    if group_services(key) is None:
+        return
+    left, right = expand_java_opts(key, variants.get("A")), expand_java_opts(key, variants.get("B"))
+    same = [service for service in left if json.dumps(left[service]) == json.dumps(right[service])]
+    if same:
+        raise SetupError(f"{same[0]} carries the same value in both variants of {key}")
 
 
 def _assign_override(data, key, value):
     if key in FLAT_OVERRIDE_KEYS:
         data[key] = value
         return
-    if key.startswith("java_opts_append."):
-        service = key.split(".", 1)[1]
+    if _key_services(key):
+        try:
+            per_service = expand_java_opts(key, value)
+        except SetupError as exc:
+            raise CheckFailed(f"overrides differ: {exc}") from exc
         bucket = data.get("java_opts_append")
         if bucket is None:
             bucket = {}
             data["java_opts_append"] = bucket
         if not isinstance(bucket, dict):
             raise CheckFailed("overrides differ")
-        bucket[service] = value
+        for service, opts in per_service.items():
+            bucket[service] = opts
 
 
 def _image_set_entries(prereg):
@@ -665,6 +1167,10 @@ def _with_variant(prereg, run, field):
     key = prereg.get("variant_key")
     if not key:
         return expected
+    try:
+        check_variant_key(key)
+    except SetupError as exc:
+        raise CheckFailed(f"variant_key differs: {exc}") from exc
     variants = prereg.get("variants") or {}
     variant = run.get("variant")
     if variant not in variants:
@@ -674,7 +1180,7 @@ def _with_variant(prereg, run, field):
         if field == "overrides":
             _assign_override(expected, key, value)
         _gateway_cpus_variant(expected, field, value)
-    elif field == "overrides" and (key in FLAT_OVERRIDE_KEYS or key.startswith("java_opts_append.")):
+    elif field == "overrides" and (key in FLAT_OVERRIDE_KEYS or _key_services(key)):
         _assign_override(expected, key, value)
     elif field == "limits" and key == "gateway_mem_limit_mib":
         for service in ("gateway-a", "gateway-b"):
@@ -836,6 +1342,20 @@ def image_set_value(run):
     return side
 
 
+def _same_variant_value(key, a, b):
+    """Variants A and B of `key` are one value: equal as written, or, for an option group (item 2a), the same
+    expanded value on every named service (a string and the mapping that gives every service that string). An A/A
+    cell of a group is such a pair and follows the A/A rules, not AM5.3's rule for compared pairs (P5-15 AM6.2)."""
+    if a == b:
+        return True
+    if group_services(key) is None:
+        return False
+    try:
+        return expand_java_opts(key, a) == expand_java_opts(key, b)
+    except SetupError:
+        return False
+
+
 def derive_kind(variant_a_image_set, variant_b_image_set, prereg=None):
     """Kind from the two variants' image sets. A declared kind that disagrees is refused by check_pair.
 
@@ -855,7 +1375,7 @@ def derive_kind(variant_a_image_set, variant_b_image_set, prereg=None):
         key = prereg.get("variant_key")
         variants = prereg.get("variants")
         if (isinstance(key, str) and _variant_key_ok(key) and isinstance(variants, dict)
-                and "A" in variants and "B" in variants and variants["A"] == variants["B"]):
+                and "A" in variants and "B" in variants and _same_variant_value(key, variants["A"], variants["B"])):
             return "java-aa"
     # The same Java images can also carry a preregistered parameter experiment.
     if left == right and left[0] == "java" and prereg:
@@ -895,6 +1415,11 @@ def _matches_variant_value(run, key, entry):
         if run.get("image_ids") is not None and run.get("image_ids") != entry.get("image_ids"):
             return False
         return True
+    if group_services(key) is not None:
+        try:
+            return _parameter_value(run, key) == expand_java_opts(key, entry)
+        except SetupError:
+            return False
     return _parameter_value(run, key) == entry
 
 
@@ -906,10 +1431,15 @@ def _parameter_value(run, key):
     overrides = run.get("overrides") or {}
     if key in FLAT_OVERRIDE_KEYS:
         return overrides[key] if key in overrides else MISSING
-    if key.startswith("java_opts_append."):
-        service = key.split(".", 1)[1]
+    services = _key_services(key)
+    if services:
         bucket = overrides.get("java_opts_append") or {}
-        return bucket[service] if service in bucket else MISSING
+        if any(service not in bucket for service in services):
+            return MISSING
+        if len(services) == 1 and group_services(key) is None:
+            return bucket[services[0]]
+        # A group's value in a run is per service (item 2a): {service: that service's entry}.
+        return {service: bucket[service] for service in services}
     parameters = run.get("parameters") or {}
     return parameters[key] if key in parameters else MISSING
 
@@ -987,19 +1517,22 @@ def check_pair(run_a, run_b, prereg):
     if kind != "java-only":
         raise SetupError(f"unknown attempt kind {kind}")
     key = prereg.get("variant_key")
-    if not key or not _variant_key_ok(key):
+    if not key:
         raise SetupError(f"unknown variant key {key}")
+    check_variant_key(key)
     variants = prereg.get("variants") or {}
     if not {"A", "B"} <= set(variants):
         raise SetupError("variants must name A and B")
+    check_group_variants(key, variants)
     if {run_a.get("variant"), run_b.get("variant")} != {"A", "B"}:
         raise CheckFailed("variant differs")
     for run in (run_a, run_b):
         if not _matches_variant_value(run, key, variants[run["variant"]]):
             raise CheckFailed(f"{key} differs")
     left, right = _flat(run_a), _flat(run_b)
-    left.pop(key, None)
-    right.pop(key, None)
+    for name in _flat_names(key):
+        left.pop(name, None)
+        right.pop(name, None)
     if key == "gateway_cpus":
         for run, flat in ((run_a, left), (run_b, right)):
             if flat.pop("cpuset_plan", MISSING) != GATEWAY_CPU_PLANS.get(_parameter_value(run, key)):
@@ -1009,10 +1542,20 @@ def check_pair(run_a, run_b, prereg):
         raise CheckFailed(f"{diff} differs")
 
 
+def _flat_names(key):
+    """The _flat entries a variant key explains: one per service of a group or of java_opts_append.<service>, else
+    the key itself."""
+    services = _key_services(key)
+    if services:
+        return [f"java_opts_append.{service}" for service in services]
+    return [key]
+
+
 def _java_aa_rules(run_a, run_b, prereg):
     """java-aa: both halves carry the calibrated variant's value of the variant key (java_opts_append allowed and
     equal), on the same Java image set, and differ in nothing else."""
     key = prereg.get("variant_key")
+    check_variant_key(key)
     variants = prereg.get("variants") or {}
     if {run_a.get("variant"), run_b.get("variant")} != {"A", "B"}:
         raise CheckFailed("variant differs")
@@ -1328,7 +1871,12 @@ def _pids(value):
     return int(value)
 
 
-def verify_container(service, info, expected, read_text, record=None):
+def expected_pids_max(pids_limit):
+    pids = _pids(pids_limit)
+    return "max" if pids <= 0 else str(pids)
+
+
+def verify_container(service, info, expected, read_text, record=None, check_pids_max=False):
     """Raise CheckFailed when this container's inspect or cgroup values differ from expected.
 
     migrate has exited by the time the stack is up (State.Pid 0) and has no cgroup to read.
@@ -1337,6 +1885,8 @@ def verify_container(service, info, expected, read_text, record=None):
     running container, the cgroup's cpuset.cpus.effective, cpu.max and memory.max. When `record` is a dict, each
     value is written into it as soon as it is read, before it is compared, so a refused container leaves the
     values that refused it.
+    P5-15: with check_pids_max (a run that sets the pids_limit override) the cgroup's pids.max is read too and must
+    be the expected pids_limit; without it nothing more is read than before.
     """
     seen = record if isinstance(record, dict) else {}
     host = info.get("HostConfig") or {}
@@ -1376,14 +1926,20 @@ def verify_container(service, info, expected, read_text, record=None):
         raise CheckFailed(f"{service} cpu.max differs")
     if live["memory.max"] != expected_memory_max(expected.get("memory")):
         raise CheckFailed(f"{service} memory.max differs")
+    if check_pids_max:
+        pids_max = read_text(cgroup_dir(pid, read_text) + "/pids.max").strip()
+        seen["cgroup"]["pids.max"] = pids_max
+        if pids_max != expected_pids_max(expected.get("pids_limit")):
+            raise CheckFailed(f"{service} pids.max differs")
     return seen
 
 
-def verify_stack(containers, expected, *, inspect_container, read_text, record=None):
+def verify_stack(containers, expected, *, inspect_container, read_text, record=None, check_pids_max=()):
     """Check every started container before anything is measured. containers maps service to container id.
 
     Returns {service: values read} (verify_container), the record P4-16 writes into run.json as verified_stack.
     When `record` is a dict it is filled while the check runs, so a refusal keeps what was read up to it.
+    check_pids_max (P5-15) names the services whose cgroup pids.max is read and checked as well.
     """
     seen = record if isinstance(record, dict) else {}
     for service, container_id in containers.items():
@@ -1393,7 +1949,10 @@ def verify_stack(containers, expected, *, inspect_container, read_text, record=N
         if isinstance(info, list):
             info = info[0]
         seen[service] = {}
-        verify_container(service, info, expected[service], read_text, record=seen[service])
+        if service in check_pids_max:
+            verify_container(service, info, expected[service], read_text, record=seen[service], check_pids_max=True)
+        else:
+            verify_container(service, info, expected[service], read_text, record=seen[service])
     for service in expected:
         if service not in containers:
             raise CheckFailed(f"{service} differs")
@@ -1496,6 +2055,52 @@ def claim_empty_project(project, attempt):
         attempt.owned_projects.add(project)
 
 
+# P5-15 AM2.1: what the application containers looked like when the stack did not start.
+SETUP_STATE_LOG_TAIL = 400
+SETUP_STATE_FIELDS = ("status", "health", "oom_killed", "exit_code", "restart_count", "oom_lines")
+
+
+def container_setup_state(info, log_text):
+    """One application container's setup_state row: docker inspect's State.Status, State.Health.Status (None
+    without a health check), State.OOMKilled, State.ExitCode and RestartCount, and the number of log-tail lines
+    that name OutOfMemoryError (None when the log was not read)."""
+    state = info.get("State") or {}
+    return {
+        "status": state.get("Status"),
+        "health": (state.get("Health") or {}).get("Status"),
+        "oom_killed": state.get("OOMKilled"),
+        "exit_code": state.get("ExitCode"),
+        "restart_count": info.get("RestartCount"),
+        "oom_lines": None if log_text is None else sum(1 for line in log_text.splitlines()
+                                                       if "OutOfMemoryError" in line),
+    }
+
+
+def record_setup_state(attempt, project, inspect_project, capture=None):
+    """AM2.1: inspect the project's application containers before cleanup and record run.json's setup_state
+    {service: row} (container_setup_state). Never raises: a failure to inspect is recorded as setup_state_error,
+    a log that cannot be read leaves oom_lines None with log_error. The attempt still fails at its step."""
+    capture = capture or labkit.capture
+    states = {}
+    attempt.record["setup_state"] = states
+    try:
+        found = inspect_project(project)
+    except Exception as exc:
+        attempt.record["setup_state_error"] = f"{type(exc).__name__}: {exc}"
+        return states
+    for service in APP_SERVICES:
+        info = found.get(service)
+        if info is None:
+            states[service] = {"error": "no container"}
+            continue
+        code, out, err = capture(["docker", "logs", "--tail", str(SETUP_STATE_LOG_TAIL), info.get("Id") or ""])
+        row = container_setup_state(info, (str(out) + "\n" + str(err)) if code == 0 else None)
+        if code != 0:
+            row["log_error"] = f"docker logs exited {code}: {str(err).strip()[:200]}"
+        states[service] = row
+    return states
+
+
 def up(side, label, *, root, device_side="go", override_path=None, images=None, env=None, attempt=None,
        run_compose=None, inspect_project=None, http_get=None, ready_timeout=180, capture=None,
        stack_file=None, cpuset_plan="lab", clock=time.monotonic, wall_ns=time.time_ns):
@@ -1544,6 +2149,9 @@ def up(side, label, *, root, device_side="go", override_path=None, images=None, 
     else:
         code = _compose_runner_call(run_compose, argv, env)[0]
     if code not in (0, None):
+        if attempt is not None:
+            record_setup_state(attempt, project, inspect_project, capture)
+            attempt.save()
         raise SetupError(f"compose up exited {code}")
     found = inspect_project(project)
     records = {}
@@ -1571,7 +2179,13 @@ def up(side, label, *, root, device_side="go", override_path=None, images=None, 
             if attempt is not None:
                 attempt.record["migrate_exit_code"] = state.get("ExitCode")
         if service in READYZ:
-            wait_readyz(address, READYZ[service], http_get or http_status, timeout_s=ready_timeout)
+            try:
+                wait_readyz(address, READYZ[service], http_get or http_status, timeout_s=ready_timeout)
+            except SetupError:
+                if attempt is not None:
+                    record_setup_state(attempt, project, inspect_project, capture)
+                    attempt.save()
+                raise
             records[service]["ready_monotonic"] = clock()
             records[service]["ready_wall_ns"] = wall_ns()
             records[service]["readyz_port"] = READYZ[service]
@@ -1928,9 +2542,15 @@ def run_pairs(prereg_path, variants, n, first, *, label_prefix, run_measurement=
     prereg_file, digest = read_prereg(path)
     allowed_flags = _experiment_parameters(prereg_file, experiment_parameters)
     prereg = cell_view(prereg_file, cell)
+    if prereg.get("kind") in JAVA_KINDS and prereg.get("variant_key") is not None:
+        check_variant_key(prereg.get("variant_key"))
+        for letter, value in sorted((prereg.get("variants") or {}).items()):
+            check_variant_value(prereg.get("variant_key"), value)
     for letter in ("A", "B"):
         _variant_images_path(variants[letter])
     derived = derive_kind(variants["A"], variants["B"], prereg)
+    if derived == "java-only" and prereg.get("variant_key") is not None:
+        check_group_variants(prereg.get("variant_key"), prereg.get("variants") or {})
     if prereg.get("kind") != derived:
         raise CheckFailed("kind differs")
     schedule = prereg.get("parameters") or {}
@@ -2229,13 +2849,19 @@ def jvm_record_plan(override_parameters):
     appended = (override_parameters or {}).get("java_opts_append")
     if not appended:
         return {}
-    return _jvmrec().plan_for(appended)
+    try:
+        return _jvmrec().plan_for(appended)
+    except ValueError as exc:
+        # P5-15: jdk.NativeMemoryUsage events requested without native memory tracking.
+        raise SetupError(str(exc)) from exc
 
 
-def collect_jvm_records(attempt, plan, records, code=0, collect=None):
+def collect_jvm_records(attempt, plan, records, code=0, collect=None, images=None):
     """Read the planned JVM records before teardown, in the step jvm-records, into <attempt>/jvm/ and run.json's
     jvm_records; the stack's device-sim containers are passed as the clients to stop before an NMT stop. A missing or truncated record fails the attempt (CheckFailed, exit 1); when measure already
-    returned a failing code, the read error is recorded as jvm_records_error and the measure failure stands."""
+    returned a failing code, the read error is recorded as jvm_records_error and the measure failure stands.
+    P5-15 AM5.1: when a service has the classload record, images (the attempt's images.json) gives each service's
+    application class index (jvmrec.class_indexes, the images tool's app_class_index) to the collector."""
     jvmrec = _jvmrec()
     collect = collect or jvmrec.collect
     with attempt.stage("jvm-records"):
@@ -2244,8 +2870,16 @@ def collect_jvm_records(attempt, plan, records, code=0, collect=None):
             clients = [service for service in DEVICE_SERVICES if service in (records or {})]
             # The bounds come from the options actually appended (a cell may preregister other rotation sizes).
             appended = (attempt.record.get("overrides") or {}).get("java_opts_append") or None
+            extra = {}
+            if images is not None and any("classload" in kinds for kinds in plan.values()):
+                services = [service for service, kinds in plan.items() if "classload" in kinds]
+                extra["class_indexes"] = jvmrec.class_indexes(images, services, SERVICE_IMAGE)
             attempt.record["jvm_records"] = collect(attempt.out / "jvm", plan, records, clients=clients,
-                                                    appended=appended)
+                                                    appended=appended, **extra)
+            # P5-15 item 5a: the settings file each jfr record was made with, next to the record.
+            for service, entry in ((attempt.record.get("overrides") or {}).get("jvm_settings") or {}).items():
+                if service in attempt.record["jvm_records"]:
+                    attempt.record["jvm_records"][service]["settings"] = copy.deepcopy(entry)
             attempt.record["jvm_records_dir"] = "jvm"
         except jvmrec.RecordError as exc:
             if code != 0:
@@ -2313,6 +2947,14 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
         raise SetupError("images.json is required")
     if prereg_cell is not None and prereg_path is None:
         raise SetupError("prereg_cell needs prereg_path")
+    # P5-15: an out-of-range pids_limit, native-memory events without NMT and a jvm_settings file that is not the
+    # committed file named (item 5a) are refused before the attempt starts.
+    if (override_kwargs or {}).get("pids_limit") is not None:
+        check_pids_limit(override_kwargs["pids_limit"])
+    if isinstance((override_kwargs or {}).get("java_opts_append"), dict):
+        jvm_record_plan({"java_opts_append": override_kwargs["java_opts_append"]})
+    if (override_kwargs or {}).get("jvm_settings") is not None:
+        check_jvm_settings(override_kwargs["jvm_settings"], override_kwargs.get("java_opts_append"))
     root = pathlib.Path(root) if root is not None else ROOT
     environ = os.environ if env is None else env
     manifest_path = resolve_manifest(label, manifest, environ)
@@ -2459,22 +3101,45 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
         containers = {service: row["container_id"] for service, row in records.items()}
         seen = {}
         current.record["verified_stack"] = seen
+        pids_services = pids_checked_services(made["parameters"])
         try:
-            verify_stack(containers, expected, inspect_container=docker_inspect_container, read_text=read_host_text,
-                         record=seen)
+            if pids_services:
+                verify_stack(containers, expected, inspect_container=docker_inspect_container,
+                             read_text=read_host_text, record=seen, check_pids_max=pids_services)
+            else:
+                verify_stack(containers, expected, inspect_container=docker_inspect_container,
+                             read_text=read_host_text, record=seen)
         finally:
             current.save()
+        if made["java_tool_options"]:
+            try:
+                record_tool_options_echo(records, made["java_tool_options"])
+            finally:
+                current.save()
+        if labkit.later_phase(label):
+            # P5-15 item 1a (phase-5 to phase-7 labels): the cgroup namespace and thread record, before measuring.
+            with current.stage("jvm-checks"):
+                try:
+                    record_jvm_checks(current.record, records, jvm_check_services(side, device_side),
+                                      made["parameters"], variant=variant)
+                finally:
+                    current.save()
         start_samplers(current, records, current.out / "samplers", inspect_container=docker_inspect_container)
         if measure is None:
             code = 0
         else:
             code = measure(current, records)
             code = 0 if code is None else int(code)
+        if labkit.later_phase(label):
+            # P5-15 AM4.1: item 1a read again after the measurement, before the read-out and teardown; record only.
+            record_jvm_checks_after(current.record, records, jvm_check_services(side, device_side), made["parameters"])
+            current.save()
         if jvm_plan:
             # The samplers cover the measurement only: the read-out (docker exec) and the SIGTERM stop for the
             # native-memory summary come after it. stop_samplers is a no-op on cleanup's second call.
             stop_samplers(current)
-            collect_jvm_records(current, jvm_plan, records, code, collect=jvm_collect)
+            collect_jvm_records(current, jvm_plan, records, code, collect=jvm_collect,
+                                images=images if isinstance(images, (str, pathlib.Path)) else None)
         return code
 
     def execute(current):

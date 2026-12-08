@@ -1,0 +1,1781 @@
+{
+  "checks": {
+    "checks": {
+      "control-api": {
+        "cgroup_inside": "0::/",
+        "cgroup_ns_error": "Permission denied",
+        "cgroupns_mode": "private",
+        "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+        "private_cgroup_namespace": true,
+        "threads": {
+          "Finalizer": 1,
+          "grpc-pt-": 0
+        },
+        "threads_total": 27
+      },
+      "dispatcher": {
+        "cgroup_inside": "0::/",
+        "cgroup_ns_error": "Permission denied",
+        "cgroupns_mode": "private",
+        "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+        "private_cgroup_namespace": true,
+        "threads": {
+          "Finalizer": 1,
+          "grpc-pt-": 0
+        },
+        "threads_total": 29
+      },
+      "gateway-a": {
+        "cgroup_inside": "0::/",
+        "cgroup_ns_error": "Permission denied",
+        "cgroupns_mode": "private",
+        "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+        "private_cgroup_namespace": true,
+        "threads": {
+          "Finalizer": 1,
+          "grpc-pt-": 0
+        },
+        "threads_total": 31
+      },
+      "gateway-b": {
+        "cgroup_inside": "0::/",
+        "cgroup_ns_error": "Permission denied",
+        "cgroupns_mode": "private",
+        "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+        "private_cgroup_namespace": true,
+        "threads": {
+          "Finalizer": 1,
+          "grpc-pt-": 0
+        },
+        "threads_total": 30
+      }
+    },
+    "checks-void": {
+      "unmet": [
+        {
+          "expected": "0::/elsewhere",
+          "key": "cgroup_root.gateway-a",
+          "observed": "0::/"
+        }
+      ],
+      "void_reason": "item 1a expectation not met: cgroup_root.gateway-a: expected '0::/elsewhere', observed '0::/'"
+    },
+    "checks_netty_native": {
+      "control-api": {
+        "netty_native": [
+          "/app/native/libnetty_transport_native_epoll_x86_64.so"
+        ],
+        "netty_native_error": null
+      },
+      "dispatcher": {
+        "netty_native": [
+          "/app/native/libnetty_transport_native_epoll_x86_64.so"
+        ],
+        "netty_native_error": null
+      },
+      "gateway-a": {
+        "netty_native": [
+          "/app/native/libnetty_transport_native_epoll_x86_64.so"
+        ],
+        "netty_native_error": null
+      },
+      "gateway-b": {
+        "netty_native": [
+          "/app/native/libnetty_transport_native_epoll_x86_64.so"
+        ],
+        "netty_native_error": null
+      }
+    }
+  },
+  "classload": {
+    "control-api": {
+      "aot_linked_classes": false,
+      "app_archive_mapped": false,
+      "archives": [
+        {
+          "jdk_default": true,
+          "layer": "static",
+          "mapped": true,
+          "path": "/opt/java/openjdk/lib/server/classes.jsa",
+          "tag": "cds"
+        }
+      ],
+      "classes": 10859,
+      "sources": {
+        "app_jar": 5991,
+        "archive": 1456,
+        "jrt": 1649,
+        "other": 1763
+      }
+    },
+    "gateway-a": {
+      "aot_linked_classes": false,
+      "app_archive_mapped": false,
+      "archives": [
+        {
+          "jdk_default": true,
+          "layer": "static",
+          "mapped": true,
+          "path": "/opt/java/openjdk/lib/server/classes.jsa",
+          "tag": "cds"
+        }
+      ],
+      "classes": 11438,
+      "sources": {
+        "app_jar": 6668,
+        "archive": 1454,
+        "jrt": 1534,
+        "other": 1782
+      }
+    }
+  },
+  "commands": {
+    "distinct": 41,
+    "steps": 41
+  },
+  "failover": {
+    "ack_ms": {
+      "count": 4,
+      "max": 3983.865,
+      "p50": 3981.531,
+      "p90": 3983.865,
+      "p99": 3983.865
+    },
+    "affected": 4,
+    "killed_exit_code": 137,
+    "reconnect_ms": {
+      "count": 4,
+      "max": 1186.333,
+      "p50": 1184.744,
+      "p90": 1186.333,
+      "p99": 1186.333
+    }
+  },
+  "group": {
+    "grp": {
+      "check_pair": true,
+      "kind": "java-only",
+      "services": {
+        "control-api": {
+          "A": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-Dfrj.selftest.unnamed=true",
+            "echo_matches": true,
+            "generated_sha256": "838f568c3720853a41e50f298d6bf8ea0ba0523fd799214615d8a5c57918b639"
+          },
+          "B": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-Dfrj.selftest.unnamed=true",
+            "echo_matches": true,
+            "generated_sha256": "86192df191a9476cd7b3de573108b0129c810ff770a77662263fb1f1f0b1674d"
+          },
+          "final_flags_equal": true
+        },
+        "gateway-a": {
+          "A": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-XX:+UseSerialGC",
+            "echo_matches": true,
+            "generated_sha256": "541913e02305f0159a287809bbcbc270581052a564e35d50ec191359d85ec0ea"
+          },
+          "B": {
+            "UseG1GC": true,
+            "UseSerialGC": false,
+            "appended": "-XX:+UseG1GC",
+            "echo_matches": true,
+            "generated_sha256": "30e60a52ca530d03f96a94daa72d42b2bc5081ed91fd46bd0fee91e6597e8f04"
+          },
+          "final_flags_equal": false
+        },
+        "gateway-b": {
+          "A": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-XX:+UseSerialGC",
+            "echo_matches": true,
+            "generated_sha256": "eae24e828f0c8634d596dff78535dfa043e182d6dbce5d7de1f8e04ce3d2a2c3"
+          },
+          "B": {
+            "UseG1GC": true,
+            "UseSerialGC": false,
+            "appended": "-XX:+UseG1GC",
+            "echo_matches": true,
+            "generated_sha256": "ea40898f1891616331b9e1abae33f06b7b04c0c7af549f243b1abbbe1e45525e"
+          },
+          "final_flags_equal": false
+        }
+      },
+      "variants_keyed_paths": 6
+    },
+    "grp-aa": {
+      "check_pair": true,
+      "kind": "java-aa",
+      "services": {
+        "control-api": {
+          "A": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-Dfrj.selftest.unnamed=true",
+            "echo_matches": true,
+            "generated_sha256": "1ea6029cf241e6a65dfffb7f9edd045ca5f924164172fe91bfa45389e156a72d"
+          },
+          "B": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-Dfrj.selftest.unnamed=true",
+            "echo_matches": true,
+            "generated_sha256": "f50ed59fda0857b63dbe53e1dedd31e5bb757d094b2eab5565a3b9a57741f82b"
+          },
+          "final_flags_equal": true
+        },
+        "gateway-a": {
+          "A": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-XX:+UseSerialGC",
+            "echo_matches": true,
+            "generated_sha256": "970749c7fcf83cde756ee31b56c4982561ac54a67a2bacc9b32f511495c211fc"
+          },
+          "B": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-XX:+UseSerialGC",
+            "echo_matches": true,
+            "generated_sha256": "eaf34dd755531d47549eb70093b7bcade1e9967bfc883892af0e1a99422d6b3b"
+          },
+          "final_flags_equal": true
+        },
+        "gateway-b": {
+          "A": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-XX:+UseSerialGC",
+            "echo_matches": true,
+            "generated_sha256": "7571d7773ab6c701a7415251ab38879320b978dc5ca602119888ef03b36ef523"
+          },
+          "B": {
+            "UseG1GC": false,
+            "UseSerialGC": true,
+            "appended": "-XX:+UseSerialGC",
+            "echo_matches": true,
+            "generated_sha256": "e9a3d8a5f6cc304fc0c4fe580e3f3b407d3b0ba33bcc6c953fc3ae8892d51355"
+          },
+          "final_flags_equal": true
+        }
+      }
+    }
+  },
+  "group3": {
+    "check_pair": true,
+    "echo": {
+      "A control-api": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.g3=1",
+      "A gateway-a": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.g3=1",
+      "A gateway-b": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.g3=1",
+      "B control-api": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.g3=1",
+      "B gateway-a": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.g3=1",
+      "B gateway-b": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.g3=1"
+    },
+    "kind": "java-aa",
+    "plan": {
+      "A": {
+        "control-api": {
+          "cpu.max": "100000 100000",
+          "cpuset": "0-1"
+        },
+        "gateway-a": {
+          "cpu.max": "200000 100000",
+          "cpuset": "4-5,14"
+        },
+        "gateway-b": {
+          "cpu.max": "200000 100000",
+          "cpuset": "6-7,15"
+        }
+      },
+      "B": {
+        "control-api": {
+          "cpu.max": "100000 100000",
+          "cpuset": "0-1"
+        },
+        "gateway-a": {
+          "cpu.max": "200000 100000",
+          "cpuset": "4-5,14"
+        },
+        "gateway-b": {
+          "cpu.max": "200000 100000",
+          "cpuset": "6-7,15"
+        }
+      }
+    }
+  },
+  "group_map": {
+    "check_pair": true,
+    "echo": {
+      "A gateway-a": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.a=1",
+      "A gateway-b": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st.b=1",
+      "B gateway-a": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st=0",
+      "B gateway-b": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfrj.st=0"
+    }
+  },
+  "headerload": {
+    "answered": 0,
+    "connections": 10,
+    "head_bytes": 8192,
+    "held": 10
+  },
+  "image_aa": {
+    "check_pair": true,
+    "p5-15-st-img-aa-p0-a": {
+      "checked": 8,
+      "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+    },
+    "p5-15-st-img-aa-p0-b": {
+      "checked": 8,
+      "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+    }
+  },
+  "native": {
+    "native": {
+      "control-api": {
+        "categories_committed": {
+          "Arena Chunk": {
+            "first": 2185080,
+            "last": 2448,
+            "max": 28090160,
+            "min": 2448
+          },
+          "Class": {
+            "first": 2751542,
+            "last": 8318822,
+            "max": 8318822,
+            "min": 2751542
+          },
+          "Code": {
+            "first": 6827624,
+            "last": 28623400,
+            "max": 28623400,
+            "min": 6827624
+          },
+          "GC": {
+            "first": 229830,
+            "last": 300662,
+            "max": 300662,
+            "min": 229830
+          },
+          "Internal": {
+            "first": 310426,
+            "last": 494395,
+            "max": 494395,
+            "min": 310426
+          },
+          "Java Heap": {
+            "first": 67108864,
+            "last": 82124800,
+            "max": 82124800,
+            "min": 67108864
+          },
+          "Metaspace": {
+            "first": 16253176,
+            "last": 48796984,
+            "max": 48796984,
+            "min": 16253176
+          },
+          "Other": {
+            "first": 28160,
+            "last": 30216,
+            "max": 30216,
+            "min": 28160
+          },
+          "Symbol": {
+            "first": 3997326,
+            "last": 10159422,
+            "max": 10159422,
+            "min": 3997326
+          },
+          "Thread": {
+            "first": 109952,
+            "last": 107816,
+            "max": 109952,
+            "min": 81048
+          },
+          "Thread Stack": {
+            "first": 311296,
+            "last": 442368,
+            "max": 442368,
+            "min": 311296
+          }
+        },
+        "direct_buffers": {
+          "count": {
+            "first": 0,
+            "last": 1,
+            "max": 1,
+            "min": 0
+          },
+          "max_capacity": {
+            "first": 33554432,
+            "last": 33554432,
+            "max": 33554432,
+            "min": 33554432
+          },
+          "memory_used": {
+            "first": 0,
+            "last": 1,
+            "max": 1,
+            "min": 0
+          },
+          "total_capacity": {
+            "first": 0,
+            "last": 0,
+            "max": 0,
+            "min": 0
+          }
+        },
+        "event_counts": {},
+        "exit": {
+          "categories": {
+            "Arena Chunk": {
+              "committed": 1822816,
+              "reserved": 1822816
+            },
+            "Class": {
+              "committed": 8319686,
+              "reserved": 118420166
+            },
+            "Code": {
+              "committed": 28634824,
+              "reserved": 60202696
+            },
+            "GC": {
+              "committed": 300662,
+              "reserved": 460406
+            },
+            "Internal": {
+              "committed": 497627,
+              "reserved": 497627
+            },
+            "Java Heap": {
+              "committed": 82124800,
+              "reserved": 134217728
+            },
+            "Metaspace": {
+              "committed": 48862520,
+              "reserved": 67343672
+            },
+            "Other": {
+              "committed": 30216,
+              "reserved": 30216
+            },
+            "Symbol": {
+              "committed": 10160429,
+              "reserved": 10160429
+            },
+            "Thread": {
+              "committed": 2901288,
+              "reserved": 16885032
+            },
+            "Thread Stack": null
+          },
+          "total": {
+            "committed": 218621152,
+            "reserved": 448570592
+          }
+        },
+        "heap_after_gc": {
+          "count": 35,
+          "max": 34332776,
+          "median": 31352744,
+          "min": 6013536
+        },
+        "jfr_tool": "25.0.5.1",
+        "metaspace": {
+          "count": 35,
+          "max": 55252560,
+          "median": 55100152,
+          "min": 3165536
+        },
+        "samples": {
+          "jdk.DirectBufferStatistics": 56,
+          "jdk.NativeMemoryUsage": 1512,
+          "jdk.NativeMemoryUsageTotal": 56
+        },
+        "total_committed": {
+          "first": 144888290,
+          "last": 214366705,
+          "max": 233545596,
+          "min": 144888290
+        }
+      },
+      "gateway-a": {
+        "categories_committed": {
+          "Arena Chunk": {
+            "first": 4178944,
+            "last": 346408,
+            "max": 19508296,
+            "min": 180776
+          },
+          "Class": {
+            "first": 2691510,
+            "last": 8918686,
+            "max": 8919502,
+            "min": 2691510
+          },
+          "Code": {
+            "first": 7132200,
+            "last": 25836856,
+            "max": 26227600,
+            "min": 7132200
+          },
+          "GC": {
+            "first": 229830,
+            "last": 247414,
+            "max": 247414,
+            "min": 229830
+          },
+          "Internal": {
+            "first": 302464,
+            "last": 507367,
+            "max": 507367,
+            "min": 302464
+          },
+          "Java Heap": {
+            "first": 67108864,
+            "last": 67174400,
+            "max": 67174400,
+            "min": 67108864
+          },
+          "Metaspace": {
+            "first": 14208776,
+            "last": 52202840,
+            "max": 52202840,
+            "min": 14208776
+          },
+          "Other": {
+            "first": 10240,
+            "last": 173576,
+            "max": 173576,
+            "min": 10240
+          },
+          "Symbol": {
+            "first": 3668610,
+            "last": 10920991,
+            "max": 10920991,
+            "min": 3668610
+          },
+          "Thread": {
+            "first": 49824,
+            "last": 123112,
+            "max": 123112,
+            "min": 49824
+          },
+          "Thread Stack": {
+            "first": 196608,
+            "last": 507904,
+            "max": 507904,
+            "min": 196608
+          }
+        },
+        "direct_buffers": {
+          "count": {
+            "first": 0,
+            "last": 1,
+            "max": 1,
+            "min": 0
+          },
+          "max_capacity": {
+            "first": 33554432,
+            "last": 33554432,
+            "max": 33554432,
+            "min": 33554432
+          },
+          "memory_used": {
+            "first": 0,
+            "last": 1,
+            "max": 1,
+            "min": 0
+          },
+          "total_capacity": {
+            "first": 0,
+            "last": 0,
+            "max": 0,
+            "min": 0
+          }
+        },
+        "event_counts": {},
+        "exit": {
+          "categories": {
+            "Arena Chunk": {
+              "committed": 2865360,
+              "reserved": 2865360
+            },
+            "Class": {
+              "committed": 8928502,
+              "reserved": 118439158
+            },
+            "Code": {
+              "committed": 25929480,
+              "reserved": 58820360
+            },
+            "GC": {
+              "committed": 247414,
+              "reserved": 460406
+            },
+            "Internal": {
+              "committed": 502121,
+              "reserved": 502121
+            },
+            "Java Heap": {
+              "committed": 67174400,
+              "reserved": 134217728
+            },
+            "Metaspace": {
+              "committed": 52596056,
+              "reserved": 67341656
+            },
+            "Other": {
+              "committed": 161288,
+              "reserved": 161288
+            },
+            "Symbol": {
+              "committed": 10947870,
+              "reserved": 10947870
+            },
+            "Thread": {
+              "committed": 2272488,
+              "reserved": 14769384
+            },
+            "Thread Stack": null
+          },
+          "total": {
+            "committed": 209055791,
+            "reserved": 449519663
+          }
+        },
+        "heap_after_gc": {
+          "count": 27,
+          "max": 26818304,
+          "median": 24075872,
+          "min": 6260736
+        },
+        "jfr_tool": "25.0.5.1",
+        "metaspace": {
+          "count": 27,
+          "max": 59161840,
+          "median": 50913032,
+          "min": 3005480
+        },
+        "samples": {
+          "jdk.DirectBufferStatistics": 51,
+          "jdk.NativeMemoryUsage": 1377,
+          "jdk.NativeMemoryUsageTotal": 51
+        },
+        "total_committed": {
+          "first": 134820787,
+          "last": 202580885,
+          "max": 212803467,
+          "min": 134820787
+        }
+      }
+    },
+    "native-unsafe": {
+      "control-api": {
+        "categories_committed": {
+          "Arena Chunk": {
+            "first": 5514648,
+            "last": 101712,
+            "max": 25305304,
+            "min": 101712
+          },
+          "Class": {
+            "first": 2616654,
+            "last": 8323854,
+            "max": 8323854,
+            "min": 2616654
+          },
+          "Code": {
+            "first": 6588976,
+            "last": 28301816,
+            "max": 28301816,
+            "min": 6588976
+          },
+          "GC": {
+            "first": 229830,
+            "last": 284278,
+            "max": 284278,
+            "min": 229830
+          },
+          "Internal": {
+            "first": 311345,
+            "last": 496579,
+            "max": 496579,
+            "min": 311345
+          },
+          "Java Heap": {
+            "first": 67108864,
+            "last": 77914112,
+            "max": 77914112,
+            "min": 67108864
+          },
+          "Metaspace": {
+            "first": 15663352,
+            "last": 48862520,
+            "max": 48862520,
+            "min": 15663352
+          },
+          "Other": {
+            "first": 28160,
+            "last": 30216,
+            "max": 30216,
+            "min": 28160
+          },
+          "Symbol": {
+            "first": 3858671,
+            "last": 10161307,
+            "max": 10161307,
+            "min": 3858671
+          },
+          "Thread": {
+            "first": 109952,
+            "last": 107816,
+            "max": 109952,
+            "min": 81048
+          },
+          "Thread Stack": {
+            "first": 311296,
+            "last": 442368,
+            "max": 442368,
+            "min": 311296
+          }
+        },
+        "direct_buffers": {
+          "count": {
+            "first": 0,
+            "last": 1,
+            "max": 1,
+            "min": 0
+          },
+          "max_capacity": {
+            "first": 33554432,
+            "last": 33554432,
+            "max": 33554432,
+            "min": 33554432
+          },
+          "memory_used": {
+            "first": 0,
+            "last": 1,
+            "max": 1,
+            "min": 0
+          },
+          "total_capacity": {
+            "first": 0,
+            "last": 0,
+            "max": 0,
+            "min": 0
+          }
+        },
+        "event_counts": {},
+        "exit": {
+          "categories": {
+            "Arena Chunk": {
+              "committed": 334720,
+              "reserved": 334720
+            },
+            "Class": {
+              "committed": 8324430,
+              "reserved": 118424910
+            },
+            "Code": {
+              "committed": 28307184,
+              "reserved": 60075760
+            },
+            "GC": {
+              "committed": 284278,
+              "reserved": 460406
+            },
+            "Internal": {
+              "committed": 499793,
+              "reserved": 499793
+            },
+            "Java Heap": {
+              "committed": 77914112,
+              "reserved": 134217728
+            },
+            "Metaspace": {
+              "committed": 48928056,
+              "reserved": 67343672
+            },
+            "Other": {
+              "committed": 30216,
+              "reserved": 30216
+            },
+            "Symbol": {
+              "committed": 10162282,
+              "reserved": 10162282
+            },
+            "Thread": {
+              "committed": 2905384,
+              "reserved": 16885032
+            },
+            "Thread Stack": null
+          },
+          "total": {
+            "committed": 212685865,
+            "reserved": 446993449
+          }
+        },
+        "heap_after_gc": {
+          "count": 37,
+          "max": 31685232,
+          "median": 29403200,
+          "min": 6010264
+        },
+        "jfr_tool": "25.0.5.1",
+        "metaspace": {
+          "count": 37,
+          "max": 55305072,
+          "median": 55186264,
+          "min": 3176032
+        },
+        "samples": {
+          "jdk.DirectBufferStatistics": 56,
+          "jdk.NativeMemoryUsage": 1512,
+          "jdk.NativeMemoryUsageTotal": 56
+        },
+        "total_committed": {
+          "first": 146053838,
+          "last": 209992182,
+          "max": 237716495,
+          "min": 146053838
+        }
+      },
+      "gateway-a": {
+        "categories_committed": {
+          "Arena Chunk": {
+            "first": 7472232,
+            "last": 134536,
+            "max": 24584760,
+            "min": 19944
+          },
+          "Class": {
+            "first": 2692318,
+            "last": 8663734,
+            "max": 8663734,
+            "min": 2692318
+          },
+          "Code": {
+            "first": 7497392,
+            "last": 25792400,
+            "max": 25792400,
+            "min": 7497392
+          },
+          "GC": {
+            "first": 229830,
+            "last": 247414,
+            "max": 247414,
+            "min": 229830
+          },
+          "Internal": {
+            "first": 304118,
+            "last": 501949,
+            "max": 501949,
+            "min": 304118
+          },
+          "Java Heap": {
+            "first": 67108864,
+            "last": 67174400,
+            "max": 67174400,
+            "min": 67108864
+          },
+          "Metaspace": {
+            "first": 14414320,
+            "last": 51407176,
+            "max": 51407176,
+            "min": 14414320
+          },
+          "Other": {
+            "first": 10240,
+            "last": 4564768,
+            "max": 4564768,
+            "min": 10240
+          },
+          "Symbol": {
+            "first": 3681011,
+            "last": 10734093,
+            "max": 10734093,
+            "min": 3681011
+          },
+          "Thread": {
+            "first": 49824,
+            "last": 123112,
+            "max": 123112,
+            "min": 49824
+          },
+          "Thread Stack": {
+            "first": 196608,
+            "last": 507904,
+            "max": 507904,
+            "min": 196608
+          }
+        },
+        "direct_buffers": {
+          "count": {
+            "first": 0,
+            "last": 25,
+            "max": 25,
+            "min": 0
+          },
+          "max_capacity": {
+            "first": 33554432,
+            "last": 33554432,
+            "max": 33554432,
+            "min": 33554432
+          },
+          "memory_used": {
+            "first": 0,
+            "last": 4456728,
+            "max": 4456728,
+            "min": 0
+          },
+          "total_capacity": {
+            "first": 0,
+            "last": 4456727,
+            "max": 4456727,
+            "min": 0
+          }
+        },
+        "event_counts": {},
+        "exit": {
+          "categories": {
+            "Arena Chunk": {
+              "committed": 1340032,
+              "reserved": 1340032
+            },
+            "Class": {
+              "committed": 8670710,
+              "reserved": 118377974
+            },
+            "Code": {
+              "committed": 26081232,
+              "reserved": 59103184
+            },
+            "GC": {
+              "committed": 247414,
+              "reserved": 460406
+            },
+            "Internal": {
+              "committed": 495974,
+              "reserved": 495974
+            },
+            "Java Heap": {
+              "committed": 67174400,
+              "reserved": 134217728
+            },
+            "Metaspace": {
+              "committed": 51669320,
+              "reserved": 67332424
+            },
+            "Other": {
+              "committed": 4142880,
+              "reserved": 4142880
+            },
+            "Symbol": {
+              "committed": 10793268,
+              "reserved": 10793268
+            },
+            "Thread": {
+              "committed": 2240000,
+              "reserved": 13716992
+            },
+            "Thread Stack": null
+          },
+          "total": {
+            "committed": 210947397,
+            "reserved": 451636549
+          }
+        },
+        "heap_after_gc": {
+          "count": 26,
+          "max": 26589336,
+          "median": 22891208,
+          "min": 6260832
+        },
+        "jfr_tool": "25.0.5.1",
+        "metaspace": {
+          "count": 26,
+          "max": 58183008,
+          "median": 46335640,
+          "min": 2989264
+        },
+        "samples": {
+          "jdk.DirectBufferStatistics": 51,
+          "jdk.NativeMemoryUsage": 1377,
+          "jdk.NativeMemoryUsageTotal": 51
+        },
+        "total_committed": {
+          "first": 135138726,
+          "last": 205455895,
+          "max": 214909449,
+          "min": 135138726
+        }
+      }
+    }
+  },
+  "negative": {
+    "neg-grp-mixed": {
+      "exit_code": 1,
+      "failure": {
+        "at": "2026-12-07T21:45:44.454630Z",
+        "error": "overrides differs",
+        "output": null,
+        "step": "setup"
+      }
+    },
+    "neg-grp-repeat": {
+      "exit_code": 2,
+      "message": "pairs refused: variant_key differs: variant key 'java_opts_append[gateway-a,gateway-a]': a service is named twice"
+    },
+    "neg-grp-unknown": {
+      "exit_code": 2,
+      "message": "pairs refused: variant_key differs: variant key 'java_opts_append[gateway-a,gateway-x]': gateway-x is not an application service"
+    },
+    "neg-map-outside": {
+      "exit_code": 2,
+      "message": "pairs refused: overrides differ: the value of java_opts_append[gateway-a,gateway-b] names control-api, which is not in the group"
+    },
+    "neg-native": {
+      "exit_code": 2,
+      "message": "--jvm-record gateway-a: record native needs record nmt: jdk.NativeMemoryUsage and jdk.NativeMemoryUsageTotal are emitted only with -XX:NativeMemoryTracking on"
+    },
+    "neg-pids-high": {
+      "exit_code": 2,
+      "message": "headerload: pids_limit must be from 128 to 65536, got 70000"
+    },
+    "neg-pids-low": {
+      "exit_code": 2,
+      "message": "pids_limit must be an int from 128 to 65536"
+    },
+    "neg-set-ignored": {
+      "exit_code": 2,
+      "message": "--jvm-settings gateway-a: settings path 'build/p515-selftest/ignored.jfc' is not a file of the repository (not tracked, or ignored by git)"
+    },
+    "neg-set-outside": {
+      "exit_code": 2,
+      "message": "--jvm-settings gateway-a: settings path '../outside.jfc' leaves the repository"
+    },
+    "neg-set-sha": {
+      "exit_code": 1,
+      "failure": {
+        "at": "2026-12-07T21:46:19.212651Z",
+        "error": "overrides differs",
+        "output": null,
+        "step": "setup"
+      }
+    }
+  },
+  "overhead": {
+    "native": {
+      "containers": {
+        "control-api": {
+          "cpu_seconds": 9.758,
+          "memory_peak_mib": 218.5
+        },
+        "gateway-a": {
+          "cpu_seconds": 7.204,
+          "memory_peak_mib": 203.9
+        }
+      },
+      "steady_receipt": {
+        "count": 1500,
+        "failure": null,
+        "p50_us": 181247,
+        "p99_us": 255487,
+        "void": false
+      },
+      "tmpfs_used_bytes": {
+        "control-api": 315392,
+        "gateway-a": 311296
+      }
+    },
+    "oh-nmt": {
+      "containers": {
+        "control-api": {
+          "cpu_seconds": 9.58,
+          "memory_peak_mib": 221.8
+        },
+        "gateway-a": {
+          "cpu_seconds": 6.914,
+          "memory_peak_mib": 200.7
+        }
+      },
+      "steady_receipt": {
+        "count": 1500,
+        "failure": null,
+        "p50_us": 178175,
+        "p99_us": 256639,
+        "void": false
+      },
+      "tmpfs_used_bytes": {
+        "control-api": 32768,
+        "gateway-a": 32768
+      }
+    }
+  },
+  "pids": {
+    "control-api": {
+      "PidsLimit": 1200,
+      "pids.max": "1200"
+    },
+    "device-1": {
+      "PidsLimit": 128,
+      "pids.max": null
+    },
+    "device-2": {
+      "PidsLimit": 128,
+      "pids.max": null
+    },
+    "device-3": {
+      "PidsLimit": 128,
+      "pids.max": null
+    },
+    "device-4": {
+      "PidsLimit": 128,
+      "pids.max": null
+    },
+    "dispatcher": {
+      "PidsLimit": 1200,
+      "pids.max": "1200"
+    },
+    "gateway-a": {
+      "PidsLimit": 1200,
+      "pids.max": "1200"
+    },
+    "gateway-b": {
+      "PidsLimit": 1200,
+      "pids.max": "1200"
+    }
+  },
+  "pincontrol": {
+    "neg-pin-off": {
+      "cases": {
+        "class-init": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry-p2": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-park": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        }
+      },
+      "expectations_hold": true,
+      "image_id": "sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7",
+      "java_version": "openjdk version \"21.0.13.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)",
+      "monitor_entry": {
+        "monitor-entry": {
+          "carriers": [
+            1,
+            1,
+            1
+          ],
+          "contenders": 3,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [],
+          "parallelism": 1,
+          "probe_delay_ms": 179.992,
+          "probe_delayed": true
+        },
+        "monitor-entry-p2": {
+          "carriers": [
+            2,
+            2,
+            2
+          ],
+          "contenders": 4,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [
+            "-Djdk.virtualThreadScheduler.parallelism=2",
+            "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+          ],
+          "parallelism": 2,
+          "probe_delay_ms": 180.12,
+          "probe_delayed": true
+        }
+      }
+    },
+    "neg-pin-off-25": {
+      "cases": {
+        "class-init": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry-p2": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-park": {
+          "events": 0,
+          "finding": "not enabled",
+          "holds": true,
+          "reasons": {}
+        }
+      },
+      "expectations_hold": true,
+      "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+      "java_version": "openjdk version \"25.0.5.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)\nOpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS, mixed mode, sharing)",
+      "monitor_entry": {
+        "monitor-entry": {
+          "carriers": [
+            1,
+            1,
+            1
+          ],
+          "contenders": 3,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [],
+          "parallelism": 1,
+          "probe_delay_ms": 1.07,
+          "probe_delayed": false
+        },
+        "monitor-entry-p2": {
+          "carriers": [
+            2,
+            2,
+            2
+          ],
+          "contenders": 4,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [
+            "-Djdk.virtualThreadScheduler.parallelism=2",
+            "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+          ],
+          "parallelism": 2,
+          "probe_delay_ms": 0.813,
+          "probe_delayed": false
+        }
+      }
+    },
+    "pin-21-1ms": {
+      "cases": {
+        "class-init": {
+          "events": 3,
+          "finding": "pinned events recorded",
+          "holds": true,
+          "reasons": {
+            "(not recorded)": 3
+          }
+        },
+        "monitor-entry": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry-p2": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-park": {
+          "events": 3,
+          "finding": "pinned events recorded",
+          "holds": true,
+          "reasons": {
+            "(not recorded)": 3
+          }
+        }
+      },
+      "expectations_hold": true,
+      "image_id": "sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7",
+      "java_version": "openjdk version \"21.0.13.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)",
+      "monitor_entry": {
+        "monitor-entry": {
+          "carriers": [
+            1,
+            1,
+            1
+          ],
+          "contenders": 3,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [],
+          "parallelism": 1,
+          "probe_delay_ms": 180.104,
+          "probe_delayed": true
+        },
+        "monitor-entry-p2": {
+          "carriers": [
+            2,
+            2,
+            2
+          ],
+          "contenders": 4,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [
+            "-Djdk.virtualThreadScheduler.parallelism=2",
+            "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+          ],
+          "parallelism": 2,
+          "probe_delay_ms": 180.065,
+          "probe_delayed": true
+        }
+      }
+    },
+    "pin-21-20ms": {
+      "cases": {
+        "class-init": {
+          "events": 3,
+          "finding": "pinned events recorded",
+          "holds": true,
+          "reasons": {
+            "(not recorded)": 3
+          }
+        },
+        "monitor-entry": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry-p2": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-park": {
+          "events": 3,
+          "finding": "pinned events recorded",
+          "holds": true,
+          "reasons": {
+            "(not recorded)": 3
+          }
+        }
+      },
+      "expectations_hold": true,
+      "image_id": "sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7",
+      "java_version": "openjdk version \"21.0.13.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)",
+      "monitor_entry": {
+        "monitor-entry": {
+          "carriers": [
+            1,
+            1,
+            1
+          ],
+          "contenders": 3,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [],
+          "parallelism": 1,
+          "probe_delay_ms": 179.687,
+          "probe_delayed": true
+        },
+        "monitor-entry-p2": {
+          "carriers": [
+            2,
+            2,
+            2
+          ],
+          "contenders": 4,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [
+            "-Djdk.virtualThreadScheduler.parallelism=2",
+            "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+          ],
+          "parallelism": 2,
+          "probe_delay_ms": 179.876,
+          "probe_delayed": true
+        }
+      }
+    },
+    "pin-25-1ms": {
+      "cases": {
+        "class-init": {
+          "events": 3,
+          "finding": "pinned events recorded",
+          "holds": true,
+          "reasons": {
+            "VM call to PinControl$Init1.<clinit> on stack": 1,
+            "VM call to PinControl$Init2.<clinit> on stack": 1,
+            "VM call to PinControl$Init3.<clinit> on stack": 1
+          }
+        },
+        "monitor-entry": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry-p2": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-park": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        }
+      },
+      "expectations_hold": true,
+      "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+      "java_version": "openjdk version \"25.0.5.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)\nOpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS, mixed mode, sharing)",
+      "monitor_entry": {
+        "monitor-entry": {
+          "carriers": [
+            1,
+            1,
+            1
+          ],
+          "contenders": 3,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [],
+          "parallelism": 1,
+          "probe_delay_ms": 0.967,
+          "probe_delayed": false
+        },
+        "monitor-entry-p2": {
+          "carriers": [
+            2,
+            2,
+            2
+          ],
+          "contenders": 4,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [
+            "-Djdk.virtualThreadScheduler.parallelism=2",
+            "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+          ],
+          "parallelism": 2,
+          "probe_delay_ms": 1.272,
+          "probe_delayed": false
+        }
+      }
+    },
+    "pin-25-20ms": {
+      "cases": {
+        "class-init": {
+          "events": 3,
+          "finding": "pinned events recorded",
+          "holds": true,
+          "reasons": {
+            "VM call to PinControl$Init1.<clinit> on stack": 1,
+            "VM call to PinControl$Init2.<clinit> on stack": 1,
+            "VM call to PinControl$Init3.<clinit> on stack": 1
+          }
+        },
+        "monitor-entry": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-entry-p2": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        },
+        "monitor-park": {
+          "events": 0,
+          "finding": "no pinned event at this threshold",
+          "holds": true,
+          "reasons": {}
+        }
+      },
+      "expectations_hold": true,
+      "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+      "java_version": "openjdk version \"25.0.5.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)\nOpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS, mixed mode, sharing)",
+      "monitor_entry": {
+        "monitor-entry": {
+          "carriers": [
+            1,
+            1,
+            1
+          ],
+          "contenders": 3,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [],
+          "parallelism": 1,
+          "probe_delay_ms": 1.191,
+          "probe_delayed": false
+        },
+        "monitor-entry-p2": {
+          "carriers": [
+            2,
+            2,
+            2
+          ],
+          "contenders": 4,
+          "hold_ms": 200,
+          "holder": "platform-sleep",
+          "jvm_options": [
+            "-Djdk.virtualThreadScheduler.parallelism=2",
+            "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+          ],
+          "parallelism": 2,
+          "probe_delay_ms": 0.78,
+          "probe_delayed": false
+        }
+      }
+    }
+  },
+  "probes": {
+    "host": {
+      "cgroup_inside": "0::/system.slice/docker-5f7e2551f25098e49b46d9200cc5aaf392e70ff3c8b3b8db4a5cb731f6da9962.scope",
+      "cgroupns_mode": "host",
+      "holds": true,
+      "image": "fleetrelay-perf-stream-gateway:java-5ef62b773c90",
+      "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3"
+    },
+    "private": {
+      "cgroup_inside": "0::/",
+      "cgroupns_mode": "private",
+      "holds": true,
+      "image": "fleetrelay-perf-stream-gateway:java-5ef62b773c90",
+      "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3"
+    }
+  },
+  "startup": {
+    "su-aa": [
+      {
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "ready_state": {
+          "gateway-a": [
+            "running",
+            0
+          ]
+        },
+        "repetition": 0,
+        "started_at_to_ready_ms": 5216.5,
+        "variant": "A"
+      },
+      {
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "ready_state": {
+          "gateway-a": [
+            "running",
+            0
+          ]
+        },
+        "repetition": 1,
+        "started_at_to_ready_ms": 4824.8,
+        "variant": "B"
+      }
+    ],
+    "su-first": [
+      {
+        "all_ready_to_succeeded_ms": 608.3,
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "ready_state": {
+          "control-api": [
+            "running",
+            0
+          ],
+          "dispatcher": [
+            "running",
+            0
+          ],
+          "gateway-a": [
+            "running",
+            0
+          ],
+          "gateway-b": [
+            "running",
+            0
+          ]
+        },
+        "repetition": 0,
+        "submit_to_succeeded_ms": 598.4,
+        "variant": "A"
+      },
+      {
+        "all_ready_to_succeeded_ms": 661.2,
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "ready_state": {
+          "control-api": [
+            "running",
+            0
+          ],
+          "dispatcher": [
+            "running",
+            0
+          ],
+          "gateway-a": [
+            "running",
+            0
+          ],
+          "gateway-b": [
+            "running",
+            0
+          ]
+        },
+        "repetition": 1,
+        "submit_to_succeeded_ms": 644.5,
+        "variant": "B"
+      }
+    ],
+    "su-sigterm": [
+      {
+        "exit_code": 0,
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "ready_state": {
+          "gateway-a": [
+            "running",
+            0
+          ]
+        },
+        "repetition": 0,
+        "stop_to_die_ms": 548.2,
+        "variant": "A"
+      },
+      {
+        "exit_code": 0,
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "ready_state": {
+          "gateway-a": [
+            "running",
+            0
+          ]
+        },
+        "repetition": 1,
+        "stop_to_die_ms": 500.5,
+        "variant": "B"
+      }
+    ],
+    "su-silent": [
+      {
+        "exit_code": null,
+        "exited": false,
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "readyz_at_timeout": "TimeoutError",
+        "repetition": 0,
+        "start_to_exit_ms": null,
+        "variant": "A"
+      },
+      {
+        "exit_code": null,
+        "exited": false,
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "readyz_at_timeout": "TimeoutError",
+        "repetition": 1,
+        "start_to_exit_ms": null,
+        "variant": "B"
+      }
+    ],
+    "su-void": {
+      "repetitions": [
+        {
+          "variant": "A",
+          "void": false,
+          "void_reason": null
+        },
+        {
+          "variant": "B",
+          "void": true,
+          "void_reason": "image fleetrelay-perf-stream-gateway:java-5ef62b773c90 id differs from images.json"
+        }
+      ]
+    }
+  },
+  "sweep": {
+    "p5-15-st-neg-sw-s100": {
+      "failure": {
+        "at": "2026-12-07T21:46:24.751949Z",
+        "error": "limits differs",
+        "output": null,
+        "step": "setup"
+      }
+    },
+    "p5-15-st-sw-s100": {
+      "after": {
+        "gateway-a": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        },
+        "gateway-b": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        }
+      },
+      "before": {
+        "gateway-a": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        },
+        "gateway-b": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        }
+      },
+      "threads_total_after": {
+        "gateway-a": 136,
+        "gateway-b": 132
+      }
+    },
+    "p5-15-st-sw-s200": {
+      "after": {
+        "gateway-a": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        },
+        "gateway-b": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        }
+      },
+      "before": {
+        "gateway-a": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        },
+        "gateway-b": {
+          "Finalizer": 1,
+          "grpc-pt-": 66
+        }
+      },
+      "threads_total_after": {
+        "gateway-a": 136,
+        "gateway-b": 132
+      }
+    }
+  }
+}

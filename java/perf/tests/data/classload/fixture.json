@@ -1,0 +1,162 @@
+{
+  "files": {
+    "app-classes.txt": "19fc014a7b1271f4e7976873a7ff6fb1d6132d762006218237d75fa9a73b4d49",
+    "j21-aot-tag.txt": "7ed692da0ebb83c524437d4667920c35d062b3924e3e09e2083cecc3ecb368ee",
+    "j21-cds.log.gz": "5f71a6cd0279a7d2dc5602644d0b0336773adc10a77aedf07189fcc8b9d34e36",
+    "j21-plain.log.gz": "8ebcefb7c34a5206a7986a3a139c4ca9e8287009d78bf725281cc22b462ecb30",
+    "j25-aot.log.gz": "8f851276bc05b6eb6fae961189d761f2b07d8f40d04afcabd421e626a228817d",
+    "j25-cds.log.gz": "e81554915ec7fa56a56f9fc5e7e7082cde12598d602f5df2d53fae390ab3c07a",
+    "j25-plain.log.gz": "25e7f5018a1e5aa59a661a94104f3481e3bd0370ee8ca454d299b8d1eb4a4b21",
+    "malformed.log.gz": "0ef7b5394edc5c5c73675540d49c733508ba107eebd7c3d03448d734d69f04fa",
+    "unexpected-source.log.gz": "7fffbc9920bcd90118982dab31f6fc6b8a2bea06d754aa729cb760dc44503afe"
+  },
+  "images": {
+    "21": {
+      "id": "sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7",
+      "java_version": "openjdk version \"21.0.13.1\" 2026-11-17 LTS",
+      "ref": "eclipse-temurin:21-jre"
+    },
+    "25": {
+      "id": "sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa",
+      "java_version": "openjdk version \"25.0.5.1\" 2026-11-17 LTS",
+      "ref": "eclipse-temurin:25-jre"
+    }
+  },
+  "jar_date": "2026-12-07T00:00:00Z",
+  "jars": {
+    "app.jar": "72c8ba515efb143f19d8319411fd6858f15826849e2993d0838ea4e764d11800",
+    "lib/fixture-lib.jar": "63c3ebc6c5165f08338ddb9b0a1e67efc85e46f88ec3c9516c9172332ed66dea"
+  },
+  "javac": "javac 25.0.5",
+  "release": 21,
+  "scenarios": {
+    "j21-aot-tag": {
+      "argv": [
+        "java",
+        "-XX:ActiveProcessorCount=1",
+        "-XX:MaxRAM=256m",
+        "-Xlog:class+load=info,cds=info,aot=info:file=/out/classload.log:uptime,level,tags:filecount=1,filesize=8m",
+        "-version"
+      ],
+      "exit_code": 1,
+      "image_key": "21",
+      "tags": "class+load=info,cds=info,aot=info"
+    },
+    "j21-cds": {
+      "argv": [
+        "java",
+        "-XX:ActiveProcessorCount=1",
+        "-XX:MaxRAM=256m",
+        "-XX:SharedArchiveFile=/app/cache/app.jsa",
+        "-Xlog:class+load=info,cds=info:file=/out/classload.log:uptime,level,tags:filecount=1,filesize=8m",
+        "-jar",
+        "/app/app.jar"
+      ],
+      "exit_code": 0,
+      "feature": 21,
+      "image_key": "21",
+      "stdout": "class-load fixture 49\n",
+      "tags": "class+load=info,cds=info",
+      "train": {
+        "argv": [
+          "java",
+          "-XX:ActiveProcessorCount=1",
+          "-XX:MaxRAM=256m",
+          "-XX:ArchiveClassesAtExit=/app/cache/app.jsa",
+          "-jar",
+          "/app/app.jar"
+        ],
+        "exit_code": 0
+      }
+    },
+    "j21-plain": {
+      "argv": [
+        "java",
+        "-XX:ActiveProcessorCount=1",
+        "-XX:MaxRAM=256m",
+        "-Xlog:class+load=info,cds=info:file=/out/classload.log:uptime,level,tags:filecount=1,filesize=8m",
+        "-jar",
+        "/app/app.jar"
+      ],
+      "exit_code": 0,
+      "feature": 21,
+      "image_key": "21",
+      "stdout": "class-load fixture 49\n",
+      "tags": "class+load=info,cds=info"
+    },
+    "j25-aot": {
+      "argv": [
+        "java",
+        "-XX:ActiveProcessorCount=1",
+        "-XX:MaxRAM=256m",
+        "-XX:AOTCache=/app/cache/app.aot",
+        "-Xlog:class+load=info,cds=info,aot=info:file=/out/classload.log:uptime,level,tags:filecount=1,filesize=8m",
+        "-jar",
+        "/app/app.jar"
+      ],
+      "exit_code": 0,
+      "feature": 25,
+      "image_key": "25",
+      "stdout": "class-load fixture 49\n",
+      "tags": "class+load=info,cds=info,aot=info",
+      "train": {
+        "argv": [
+          "java",
+          "-XX:ActiveProcessorCount=1",
+          "-XX:MaxRAM=256m",
+          "-XX:AOTCacheOutput=/app/cache/app.aot",
+          "-jar",
+          "/app/app.jar"
+        ],
+        "exit_code": 0
+      }
+    },
+    "j25-cds": {
+      "argv": [
+        "java",
+        "-XX:ActiveProcessorCount=1",
+        "-XX:MaxRAM=256m",
+        "-XX:SharedArchiveFile=/app/cache/app.jsa",
+        "-Xlog:class+load=info,cds=info,aot=info:file=/out/classload.log:uptime,level,tags:filecount=1,filesize=8m",
+        "-jar",
+        "/app/app.jar"
+      ],
+      "exit_code": 0,
+      "feature": 25,
+      "image_key": "25",
+      "stdout": "class-load fixture 49\n",
+      "tags": "class+load=info,cds=info,aot=info",
+      "train": {
+        "argv": [
+          "java",
+          "-XX:ActiveProcessorCount=1",
+          "-XX:MaxRAM=256m",
+          "-XX:ArchiveClassesAtExit=/app/cache/app.jsa",
+          "-jar",
+          "/app/app.jar"
+        ],
+        "exit_code": 0
+      }
+    },
+    "j25-plain": {
+      "argv": [
+        "java",
+        "-XX:ActiveProcessorCount=1",
+        "-XX:MaxRAM=256m",
+        "-Xlog:class+load=info,cds=info,aot=info:file=/out/classload.log:uptime,level,tags:filecount=1,filesize=8m",
+        "-jar",
+        "/app/app.jar"
+      ],
+      "exit_code": 0,
+      "feature": 25,
+      "image_key": "25",
+      "stdout": "class-load fixture 49\n",
+      "tags": "class+load=info,cds=info,aot=info"
+    }
+  },
+  "sources": {
+    "src/app/dev/fleetrelay/fixture/ClassLoadFixture.java": "37185c21c89734c51ecb5f16723064333a5a6ffff67039331a1a0735d075fc6b",
+    "src/app/dev/fleetrelay/fixture/Helper.java": "a7b3a68a613be896c43fcbeba3fbf05b54e83bc9a16ee2420ae766f96a70cb5e",
+    "src/lib/org/example/fixturelib/FixtureLib.java": "c2691c89a64c4410299e0fe67d61895b403a1d17f3e21cbe46316ad6646a4a16"
+  }
+}

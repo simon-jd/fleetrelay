@@ -10,11 +10,11 @@ Check helpers for the phase-5 evidence check scripts and the runners (P5-1 Scope
   appends, the images and image ids of an image_set variant). `variant` (the letter) always differs.
 - `differing_paths(a, b)`: every dotted path whose value differs between two JSON values (a path present on one side
   only counts).
-- `check_pair(a, b, key, ignore=())`: VariantError unless the variant key differs and nothing outside
-  `allowed_paths(key)` and `ignore` (per-run fields such as times, project names, attempt ids) differs. With
-  `per_variant` a mapping of run-record fields holding per-variant values, each is compared after removing the
-  allowed paths.
-- `check_runs(a, b, key, ignore=())`: check_pair on two whole run.json records, with PER_RUN added to `ignore`: what
+- `check_pair(a, b, key, ignore=(), values=None)`: VariantError unless the variant key differs and nothing outside
+  `allowed_paths(key)` and `ignore` (per-run fields such as times, project names, attempt ids) differs. For a group
+  key, `values` (the preregistered variants) is required; a single-service key keeps `values` optional.
+- `check_runs(a, b, key, ignore=(), values=None)`: check_pair on two whole run.json records, with PER_RUN added to
+  `ignore`: what
   every attempt has of its own (label, project, times, containers, addresses, sampler pids, the published copy's
   note), the run's results (exit codes, verdicts, the JVM records, a mode's result summary), the containers' values
   verify_stack read (verified_stack; the limits and cpusets it checked are compared through limits and cpusets) and
@@ -25,6 +25,18 @@ Check helpers for the phase-5 evidence check scripts and the runners (P5-1 Scope
 - `check_images_variants(a, b, services)`: for an image_set pair, the two images.json files (P4-17's per-variant
   image sets, P5-2's variant images) were built from one commit and fingerprint, and only the named services'
   entries differ.
+
+P5-15 adds the multi-service option group `java_opts_append[<service>,<service>,...]`: two or more distinct
+application services (control-api, dispatcher, gateway-a, gateway-b) in sorted order, no spaces (`group_services`
+refuses any other spelling). A group's value is one string appended to every named service or a mapping whose keys
+are exactly the named services, each value appended to that service only; `expand_java_opts(key, value)` is the one
+function that parses a group key and expands its value into per-service options (perfkit and the runners call it).
+Its allowed paths are the single-service key's paths for every named service. For a group key `values` (the
+preregistered variants) is required: `check_pair` raises VariantError naming the key when it is omitted, because a
+pair that only swaps the named services' values would otherwise pass. With the values, every named service must
+differ between the two runs and carry its own expanded value of its run's variant. A single-service key keeps
+`values` optional. `pids_limit`, `thread_prefixes`, `expect`
+(item 1a) and `jvm_settings` (item 5a) are never variant keys.
 
 A pair that differs in two keys, or in nothing, is refused. The helpers take parsed JSON and never read files.
 """
@@ -51,16 +63,63 @@ PER_RUN = (
     # results, not configuration
     "exit_code", "verdict", "failure", "failed_step", "cause", "signal", "loadgen_exit_code", "migrate_exit_code",
     "instrument_verdict", "jvm_records", "jvm_records_error", "failover", "headerload",
+    # P5-15: the item 1a record (namespace links, pids, thread counts) and its outcome are this attempt's own, and so
+    # are its reading after the measurement (AM4.1, AM6.1) and the containers' state on a failed start (AM2.1)
+    "jvm_checks", "void", "void_reason", "jvm_checks_after", "setup_state",
 )
+APP_SERVICES = ("control-api", "dispatcher", "gateway-a", "gateway-b")
+GROUP_PREFIX = "java_opts_append["
+NEVER_VARIANT_KEYS = ("pids_limit", "thread_prefixes", "expect", "jvm_settings")
 
 
 class VariantError(Exception):
     """Two variants differ in more than their variant key, or not in it."""
 
 
+def group_services(key):
+    """The services of an option group java_opts_append[a,b,...], or None for any other key. VariantError for a group
+    that is not canonical: fewer than two services, an unknown or repeated service, white space, or not sorted."""
+    if not isinstance(key, str) or not key.startswith(GROUP_PREFIX):
+        return None
+    if not key.endswith("]"):
+        raise VariantError(f"{key!r}: an option group ends with ]")
+    names = key[len(GROUP_PREFIX):-1].split(",")
+    if any(not name or name != name.strip() for name in names):
+        raise VariantError(f"{key!r}: empty name or white space in the group")
+    unknown = [name for name in names if name not in APP_SERVICES]
+    if unknown:
+        raise VariantError(f"{key!r}: {unknown[0]} is not an application service")
+    if len(set(names)) != len(names):
+        raise VariantError(f"{key!r}: a service is named twice")
+    if len(names) < 2:
+        raise VariantError(f"{key!r}: a group names two or more services")
+    if names != sorted(names):
+        raise VariantError(f"{key!r}: name the services in sorted order, "
+                           f"the canonical form is {GROUP_PREFIX}{','.join(sorted(names))}]")
+    return tuple(names)
+
+
+def key_services(key):
+    """The services whose JVM options the key appends: a group's services, the one service of
+    java_opts_append.<service>, or ()."""
+    group = group_services(key)
+    if group is not None:
+        return group
+    if isinstance(key, str) and key.startswith("java_opts_append."):
+        return (key.split(".", 1)[1],)
+    return ()
+
+
 def variant_key_ok(key):
+    if key in NEVER_VARIANT_KEYS:
+        return False
     if key in SCALAR_KEYS or key == "image_set":
         return True
+    if isinstance(key, str) and key.startswith(GROUP_PREFIX):
+        try:
+            return group_services(key) is not None
+        except VariantError:
+            return False
     if isinstance(key, str) and key.startswith("java_opts_append."):
         service = key[len("java_opts_append."):]
         return bool(service) and "." not in service and "*" not in service
@@ -69,14 +128,19 @@ def variant_key_ok(key):
 
 def allowed_paths(key):
     """fnmatch patterns of the dotted paths that may differ because of key."""
+    if key in NEVER_VARIANT_KEYS:
+        raise VariantError(f"{key} is never a variant key: both variants carry the same value")
+    group_services(key)
     if not variant_key_ok(key):
         raise VariantError(f"{key!r} is not a variant key")
     patterns = list(ALWAYS_DIFFERENT)
-    if key.startswith("java_opts_append."):
-        service = key.split(".", 1)[1]
-        patterns += [f"overrides.java_opts_append.{service}", f"java_tool_options.{service}",
-                     f"java_tool_options.{service}.*", f"flags.{service}", f"flags.{service}.*",
-                     f"flags.services.{service}", f"parameters.java_opts.{service}", "override_sha256"]
+    services = key_services(key)
+    if services:
+        for service in services:
+            patterns += [f"overrides.java_opts_append.{service}", f"java_tool_options.{service}",
+                         f"java_tool_options.{service}.*", f"flags.{service}", f"flags.{service}.*",
+                         f"flags.services.{service}", f"parameters.java_opts.{service}"]
+        patterns.append("override_sha256")
     elif key == "image_set":
         patterns += ["images", "image_ids", "image_ids.*", "images_file", "images_sha256", "images_ids",
                      "service_image_ids", "flags.services"]
@@ -123,9 +187,15 @@ def _covered(path, patterns):
     return any(fnmatch.fnmatchcase(path, p) or path.startswith(p + ".") for p in patterns)
 
 
-def check_pair(a, b, key, ignore=()):
-    """Return the differing paths the key explains; VariantError for any other difference or none at all."""
+def check_pair(a, b, key, ignore=(), values=None):
+    """Return the differing paths the key explains; VariantError for any other difference or none at all.
+
+    A group key requires `values`, the preregistered variants ({letter: value}). Without them the named services can
+    swap values and still differ, so `values` None raises VariantError naming the key and saying the preregistered
+    values are needed. A single-service key keeps `values` optional."""
     allowed = allowed_paths(key)
+    if group_services(key) is not None and values is None:
+        raise VariantError(f"{key}: the preregistered values are needed")
     paths = differing_paths(a, b)
     extra = [p for p in paths if not _covered(p, allowed) and not _covered(p, ignore)]
     if extra:
@@ -135,12 +205,15 @@ def check_pair(a, b, key, ignore=()):
              and not _covered(p, ignore)]
     if not keyed:
         raise VariantError(f"the two variants do not differ in the variant key {key}")
+    group = group_services(key)
+    if group is not None:
+        _check_group(a, b, key, group, values)
     return keyed
 
 
-def check_runs(a, b, key, ignore=()):
-    """check_pair of two whole run.json records (PER_RUN ignored)."""
-    return check_pair(a, b, key, ignore=tuple(PER_RUN) + tuple(ignore))
+def check_runs(a, b, key, ignore=(), values=None):
+    """check_pair of two whole run.json records (PER_RUN ignored). A group key requires `values`, as check_pair does."""
+    return check_pair(a, b, key, ignore=tuple(PER_RUN) + tuple(ignore), values=values)
 
 
 def check_aa(a, b, ignore=()):
@@ -151,6 +224,65 @@ def check_aa(a, b, ignore=()):
         raise VariantError(f"the A/A halves differ in {extra[:10]}"
                            + (f" and {len(extra) - 10} more" if len(extra) > 10 else ""))
     return []
+
+
+def expand_java_opts(key, value):
+    """{service: options} that a java_opts_append variant key's value appends (P5-15 items 2 and 2a): the one parser
+    of a group key and its value, for perfkit, the runners and the evidence check scripts.
+
+    java_opts_append.<service>: {service: value}, the value as given (P5-1's single-service key, unchanged).
+    java_opts_append[<a>,<b>,...]: a string is appended to every named service; a mapping must name exactly the
+    group's services, each with a string appended to that service only. VariantError for a key that is not a
+    java_opts_append key, a group that is not canonical, a mapping that names a service outside the group or leaves
+    one out, and a value that is neither a string nor such a mapping."""
+    group = group_services(key)
+    if group is None:
+        if isinstance(key, str) and key.startswith("java_opts_append.") and variant_key_ok(key):
+            return {key.split(".", 1)[1]: value}
+        raise VariantError(f"{key!r} is not a java_opts_append key")
+    if isinstance(value, str):
+        return {service: value for service in group}
+    if isinstance(value, dict):
+        outside = sorted(str(name) for name in value if name not in group)
+        if outside:
+            raise VariantError(f"the value of {key} names {outside[0]}, which is not in the group")
+        missing = [service for service in group if service not in value]
+        if missing:
+            raise VariantError(f"the value of {key} leaves out {missing[0]}")
+        wrong = [service for service in group if not isinstance(value[service], str)]
+        if wrong:
+            raise VariantError(f"the value of {key} for {wrong[0]} is not a string")
+        return {service: value[service] for service in group}
+    raise VariantError(f"the value of {key} is a string or a mapping of its services, not {type(value).__name__}")
+
+
+def run_java_opts(run, services):
+    """{service: overrides.java_opts_append.<service>} of a run record; VariantError when one is missing."""
+    bucket = ((run or {}).get("overrides") or {}).get("java_opts_append") if isinstance(run, dict) else None
+    if not isinstance(bucket, dict) or any(service not in bucket for service in services):
+        raise VariantError(f"a run does not set java_opts_append on every service of {sorted(services)}")
+    return {service: bucket[service] for service in services}
+
+
+def _check_group(a, b, key, group, values=None):
+    """Every named service differs between the two runs (so no named service carries the other variant's value or
+    the same value on both sides), and each carries its own expanded value of the run's variant. `values`
+    ({letter: preregistered value}) is required: without it the check cannot tell a swapped pair from a real one."""
+    if values is None:
+        raise VariantError(f"{key}: the preregistered values are needed")
+    left, right = run_java_opts(a, group), run_java_opts(b, group)
+    same = [service for service in group
+            if json.dumps(left[service], sort_keys=True) == json.dumps(right[service], sort_keys=True)]
+    if same:
+        raise VariantError(f"{same[0]} carries the same value in both variants of {key}")
+    for run, seen in ((a, left), (b, right)):
+        letter = run.get("variant") if isinstance(run, dict) else None
+        if letter not in values:
+            raise VariantError(f"a run of {key} records no preregistered variant")
+        wanted = expand_java_opts(key, values[letter])
+        for service in group:
+            if seen[service] != wanted[service]:
+                raise VariantError(f"{service} does not carry variant {letter}'s value of {key}")
 
 
 def check_images_variants(a, b, services):

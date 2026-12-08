@@ -11,7 +11,16 @@ The collector has three parts, each usable on its own:
     jfr  a JFR recording named frj with settings=none and the event settings of a committed .jfc file translated to
          +<event>#<setting>=<value> options, a bounded maxsize, its repository in /tmp/frj-jfr;
     nmt  -XX:NativeMemoryTracking=summary with -XX:+PrintNMTStatistics (diagnostic), so the JVM prints the summary
-         to its standard output when it exits.
+         to its standard output when it exits;
+    native  (P5-15) native memory under load: the JFR events jdk.NativeMemoryUsage (reserved and committed bytes per
+         NMT category), jdk.NativeMemoryUsageTotal and jdk.DirectBufferStatistics (the JDK's direct-buffer pool),
+         from the committed java/perf/jvmrec-native.jfc with a preregistered period, in the same frj recording as
+         jfr. The first two are emitted only with native memory tracking on, so native is refused without nmt (and
+         any settings file that asks for them without nmt is refused too);
+    classload  (P5-15 AM5.1) unified logging of class+load and cds (and aot from Java 24) at info to
+         /tmp/frj-classload.log (java/perf/classload.py); the tag set depends on the Java features of the run's
+         images (`java_features`), so options_for needs classload_features. Class-load logging changes start-up
+         timing: it is for descriptive runs, not for timed start-up cells.
 - Read-out. `read_gc` and `read_jfr` read a record out of the running container with `docker exec` before teardown
   (`docker cp` cannot read a tmpfs mount, and a stopped container's tmpfs is gone); `read_nmt` reads the summary
   from the container log after a SIGTERM stop, taken after the stack's gRPC clients (the device simulators) are
@@ -33,12 +42,18 @@ Command line (the parsers, for evidence check scripts and by hand):
   java/perf/jvmrec.py gc FILE...        GC pauses as JSON (files in any order; rotated files are ordered by uptime)
   java/perf/jvmrec.py safepoints FILE...
   java/perf/jvmrec.py nmt FILE          the last summary in FILE
-  java/perf/jvmrec.py jfr FILE.jfr      runs `jfr print --json` with the build JDK, then the JFR summary
-  java/perf/jvmrec.py options gc,jfr,nmt [--settings FILE.jfc] [--gc-filecount N] [--gc-filesize MIB]
-                                        [--jfr-maxsize MIB]
+  java/perf/jvmrec.py jfr FILE.jfr [--settings FILE.jfc | --options APPENDED]
+                                        runs `jfr print --json` with the build JDK, then the JFR summary; with
+                                        --settings or --options (P5-15) it prints the events the run's settings
+                                        enable and counts those the summary does not cover
+  java/perf/jvmrec.py native FILE.jfr   runs `jfr print --json` for the native-memory events, then their series
+  java/perf/jvmrec.py options gc,jfr,nmt,native,classload [--settings FILE.jfc] [--gc-filecount N]
+                                        [--gc-filesize MIB] [--jfr-maxsize MIB] [--native-period S]
+                                        [--java-feature N ...] (classload: every Java image's feature)
 Exit 0, or 2 on unreadable input. Gzip input (by magic bytes) is decompressed.
 """
 import argparse
+import contextlib
 import datetime as dt
 import gzip
 import hashlib
@@ -53,7 +68,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-RECORD_KINDS = ("gc", "jfr", "nmt")
+RECORD_KINDS = ("gc", "jfr", "nmt", "native", "classload")
 GC_LOG = "/tmp/frj-gc.log"
 GC_DECORATORS = "utctime,uptime,level,tags"
 GC_FILECOUNT = 2
@@ -64,6 +79,21 @@ JFR_MAXSIZE_MIB = 16
 JFR_DUMP = "/tmp/frj-jfr-dump.jfr"
 JFR_START_SLACK_S = 60.0
 DEFAULT_SETTINGS = pathlib.Path(__file__).resolve().parent / "jvmrec-default.jfc"
+# P5-15 scope 5: native memory under load.
+NATIVE_SETTINGS = pathlib.Path(__file__).resolve().parent / "jvmrec-native.jfc"
+NATIVE_PERIOD_S = 1
+NATIVE_PERIOD_RANGE = (1, 60)
+NMT_EVENTS = ("jdk.NativeMemoryUsage", "jdk.NativeMemoryUsageTotal")
+NATIVE_EVENTS = NMT_EVENTS + ("jdk.DirectBufferStatistics",)
+# P5-15 item 5b: heap after GC and metaspace, emitted at each GC (no period); the native-memory settings file enables
+# them too.
+HEAP_EVENTS = ("jdk.GCHeapSummary", "jdk.MetaspaceSummary")
+# The events jfr print reads when a run names no settings (P5-1's fixed list, unchanged).
+DEFAULT_PRINT_EVENTS = ("jdk.GCPhasePause", "jdk.GarbageCollection", "jdk.VirtualThreadPinned", "jdk.ThreadStart",
+                        "jdk.ThreadEnd", "jdk.JavaThreadStatistics")
+# The events parse_jfr / parse_native / the heap summary turn into more than a count.
+SUMMARISED_EVENTS = DEFAULT_PRINT_EVENTS + NATIVE_EVENTS + HEAP_EVENTS
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 NMT_OPTIONS = ["-XX:NativeMemoryTracking=summary", "-XX:+UnlockDiagnosticVMOptions", "-XX:+PrintNMTStatistics"]
 # Categories the phase-5 memory budget names, by the label NMT prints. NIO direct buffers are in Other (mtOther).
 NMT_NAMED = {"java_heap": "Java Heap", "class": "Class", "metaspace": "Metaspace", "thread": "Thread",
@@ -72,6 +102,15 @@ CHUNK_MAGIC = b"FLR\x00"
 CHUNK_HEADER_BYTES = 68
 CHUNK_STATE_OFFSET = 64
 CHUNK_UPDATING = 255
+
+
+def _classload():
+    """java/perf/classload.py next to this file (P5-15 AM5.1)."""
+    directory = str(pathlib.Path(__file__).resolve().parent)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import classload
+    return classload
 
 
 class RecordError(Exception):
@@ -102,9 +141,84 @@ def jfc_settings(path):
     return found
 
 
+def native_settings(period_s=NATIVE_PERIOD_S, settings=None):
+    """[(event, setting, value)] of the committed native-memory settings file with every period set to period_s."""
+    if isinstance(period_s, bool) or not isinstance(period_s, int) or not (
+            NATIVE_PERIOD_RANGE[0] <= period_s <= NATIVE_PERIOD_RANGE[1]):
+        raise ValueError(f"native_period_s must be an integer from {NATIVE_PERIOD_RANGE[0]} to "
+                         f"{NATIVE_PERIOD_RANGE[1]}, got {period_s!r}")
+    found = []
+    for event, key, value in jfc_settings(settings or NATIVE_SETTINGS):
+        if event not in NATIVE_EVENTS + HEAP_EVENTS:
+            raise ValueError(f"{settings or NATIVE_SETTINGS}: {event} is not a native-memory or heap event")
+        found.append((event, key, f"{period_s}s" if key == "period" else value))
+    return found
+
+
+def enabled_events(settings):
+    """The events a list of (event, setting, value) or a .jfc path turns on (enabled=true), in first-seen order."""
+    rows = jfc_settings(settings) if isinstance(settings, (str, pathlib.Path)) else settings
+    found = []
+    for event, key, value in rows:
+        if key == "enabled" and value == "true" and event not in found:
+            found.append(event)
+    return found
+
+
+def _git(root, *args):
+    proc = subprocess.run(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, timeout=60)
+    return proc.returncode, proc.stdout
+
+
+def check_settings_file(path, root=None, git=None):
+    """P5-15 item 5a: a JFR settings file a run may name. Returns {"path": the repository-relative path as given,
+    "sha256": SHA-256 of its bytes}; ValueError when the path is absolute, empty, has white space, a comma or an
+    equals sign, leaves the repository (.. or a symbolic link), is not a regular file, is not a file git takes into
+    the repository (tracked, or untracked and not ignored: a package's own file before its commit), matches git's
+    ignore rules, or is not a .jfc that jfc_settings reads (one token per value, no control).
+
+    root defaults to the repository this file is in; git(root, *args) -> (exit code, stdout) is `git -C root ...`
+    (tests pass their own)."""
+    root = pathlib.Path(root) if root is not None else REPO_ROOT
+    git = git or _git
+    text = str(path or "")
+    if not text or re.search(r"[\s,=]", text):
+        raise ValueError(f"settings path {text!r}: empty, or white space, a comma or = in it")
+    if pathlib.PurePosixPath(text).is_absolute() or text.startswith("~"):
+        raise ValueError(f"settings path {text!r} is not repository-relative")
+    parts = pathlib.PurePosixPath(text).parts
+    if ".." in parts:
+        raise ValueError(f"settings path {text!r} leaves the repository")
+    full = root / text
+    real_root = root.resolve()
+    try:
+        real = full.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"settings path {text!r} does not exist: {exc}") from exc
+    if real_root not in real.parents or full.is_symlink():
+        raise ValueError(f"settings path {text!r} leaves the repository or is a symbolic link")
+    if not real.is_file():
+        raise ValueError(f"settings path {text!r} is not a regular file")
+    code, out = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "--", text)
+    if code != 0 or text not in out.splitlines():
+        raise ValueError(f"settings path {text!r} is not a file of the repository (not tracked, or ignored by git)")
+    code, _out = git(root, "check-ignore", "-q", "--no-index", "--", text)
+    if code == 0:
+        raise ValueError(f"settings path {text!r} is ignored by git")
+    jfc_settings(real)
+    return {"path": text, "sha256": hashlib.sha256(real.read_bytes()).hexdigest()}
+
+
 def options_for(records, settings=None, gc_filecount=GC_FILECOUNT, gc_filesize_mib=GC_FILESIZE_MIB,
-                jfr_maxsize_mib=JFR_MAXSIZE_MIB):
-    """The JVM options (a list of tokens) that make the JVM write the named records."""
+                jfr_maxsize_mib=JFR_MAXSIZE_MIB, native_period_s=NATIVE_PERIOD_S, classload_features=None):
+    """The JVM options (a list of tokens) that make the JVM write the named records.
+
+    jfr and native share one recording (named frj): its event settings are the .jfc's (jfr) followed by the
+    native-memory settings (native). native needs nmt; a settings file that asks for jdk.NativeMemoryUsage or
+    jdk.NativeMemoryUsageTotal without nmt is refused too, and so is an event setting given twice. classload needs
+    classload_features, the Java features of every Java image of the run (java_features): the aot tag is added only
+    when every one is 24 or later (P5-15 AM5.1)."""
     kinds = list(records)
     unknown = [k for k in kinds if k not in RECORD_KINDS]
     if unknown or not kinds or len(set(kinds)) != len(kinds):
@@ -113,6 +227,24 @@ def options_for(records, settings=None, gc_filecount=GC_FILECOUNT, gc_filesize_m
                         ("jfr_maxsize_mib", jfr_maxsize_mib)):
         if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > 64:
             raise ValueError(f"{name} must be an integer from 1 to 64, got {value!r}")
+    recorded = []
+    if "jfr" in kinds:
+        recorded += jfc_settings(settings or DEFAULT_SETTINGS)
+    if "native" in kinds:
+        recorded += native_settings(native_period_s)
+    if "nmt" not in kinds:
+        if "native" in kinds:
+            raise ValueError("record native needs record nmt: jdk.NativeMemoryUsage and jdk.NativeMemoryUsageTotal "
+                             "are emitted only with -XX:NativeMemoryTracking on")
+        asked = sorted({event for event, _key, _value in recorded if event in NMT_EVENTS})
+        if asked:
+            raise ValueError(f"the JFR settings ask for {', '.join(asked)}, which needs record nmt "
+                             "(-XX:NativeMemoryTracking)")
+    seen = set()
+    for event, key, _value in recorded:
+        if (event, key) in seen:
+            raise ValueError(f"the JFR settings give {event}#{key} twice")
+        seen.add((event, key))
     tokens = []
     for kind in RECORD_KINDS:
         if kind not in kinds:
@@ -120,13 +252,18 @@ def options_for(records, settings=None, gc_filecount=GC_FILECOUNT, gc_filesize_m
         if kind == "gc":
             tokens.append(f"-Xlog:gc*=info,safepoint=info:file={GC_LOG}:{GC_DECORATORS}"
                           f":filecount={gc_filecount},filesize={gc_filesize_mib}m")
-        elif kind == "jfr":
-            events = ",".join(f"+{e}#{k}={v}" for e, k, v in jfc_settings(settings or DEFAULT_SETTINGS))
+        elif kind == "jfr" or (kind == "native" and "jfr" not in kinds):
+            events = ",".join(f"+{e}#{k}={v}" for e, k, v in recorded)
             tokens.append(f"-XX:FlightRecorderOptions:repository={JFR_REPOSITORY}")
             tokens.append(f"-XX:StartFlightRecording:name={JFR_NAME},settings=none,maxsize={jfr_maxsize_mib}m,"
                           + events)
-        else:
+        elif kind == "nmt":
             tokens.extend(NMT_OPTIONS)
+        elif kind == "classload":
+            if not classload_features:
+                raise ValueError("record classload needs the Java features of the run's images (classload_features): "
+                                 "its tag set has aot only when every Java image is Java 24 or later")
+            tokens.extend(_classload().options(sorted(set(classload_features))))
     return tokens
 
 
@@ -139,8 +276,10 @@ def bounds(records, gc_filecount=GC_FILECOUNT, gc_filesize_mib=GC_FILESIZE_MIB, 
     out = {}
     if "gc" in records:
         out["gc"] = (gc_filecount + 1) * gc_filesize_mib * 1024 * 1024
-    if "jfr" in records:
+    if "jfr" in records or "native" in records:
         out["jfr"] = jfr_maxsize_mib * 1024 * 1024
+    if "classload" in records:
+        out["classload"] = _classload().bound_bytes()
     return out
 
 
@@ -354,19 +493,107 @@ def store(data, path):
 STOP_GRACE_S = 30
 
 
+def java_features(images_paths, run=docker_runner):
+    """Sorted Java features of every Java record of the images files (P5-15 AM5.1, the classload tag set): the
+    record's runtime.feature (the images tool's variant records), else the image's JAVA_VERSION environment variable
+    (docker image inspect; the eclipse-temurin base sets it). ValueError when a Java image gives none."""
+    features = set()
+    for path in images_paths:
+        for rec in json.loads(pathlib.Path(path).read_text()):
+            if rec.get("side") != "java":
+                continue
+            feature = (rec.get("runtime") or {}).get("feature")
+            if not isinstance(feature, int):
+                code, out, err = run(["docker", "image", "inspect", "--format", "{{json .Config.Env}}", rec["tag"]])
+                if code != 0:
+                    raise ValueError(f"docker image inspect {rec['tag']} exited {code}: {err.strip()}")
+                env = dict(item.split("=", 1) for item in json.loads(out or b"[]") if "=" in item)
+                if "JAVA_VERSION" not in env:
+                    raise ValueError(f"{rec['tag']}: no runtime.feature in the images file and no JAVA_VERSION")
+                feature = _classload().feature_from_version(env["JAVA_VERSION"])
+            features.add(feature)
+    if not features:
+        raise ValueError("no Java image in the images files")
+    return sorted(features)
+
+
+def class_indexes(images_path, services, service_image):
+    """{service: {"path", "sha256", "names"}} for each service whose Java record in the images file names an
+    application class index (the images tool's app_class_index, a file next to the images file); services without
+    one are left out (their classload summary then has no application-class counts). RecordError when a named index
+    is missing or its SHA-256 differs."""
+    base = pathlib.Path(images_path).parent
+    records = {(r.get("service"), r.get("side")): r for r in json.loads(pathlib.Path(images_path).read_text())}
+    out = {}
+    for service in services:
+        index = (records.get((service_image.get(service, service), "java")) or {}).get("app_class_index")
+        if not index:
+            continue
+        path = base / index["path"]
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise RecordError(f"{service}: class index {path.name}: {exc}") from exc
+        if hashlib.sha256(data).hexdigest() != index.get("sha256"):
+            raise RecordError(f"{service}: class index {path.name} differs from the images file's SHA-256")
+        out[service] = {"path": index["path"], "sha256": index["sha256"], "names": _classload().read_index(path)}
+    return out
+
+
+def read_classload(container, run=docker_runner):
+    """{"files": [{"path", "bytes", "data"}], "text"}: the class-load log and its rotated file, oldest first.
+    RecordError when there is no file, a file reads short, or the log lost its first class (rotation)."""
+    cl = _classload()
+    listed = _listing(run, container, cl.files_script(), "classload log")
+    if not listed:
+        raise RecordError(f"classload log: no {cl.LOG} in {container}")
+    files = []
+    for path, size in listed:
+        data = _cat(run, container, path, size, "classload log")
+        files.append({"path": path, "bytes": len(data), "data": data})
+    ordered = cl.order_files([(f["path"], f["data"].decode("utf-8", "replace")) for f in files])
+    text = "".join(t if t.endswith("\n") or i == len(ordered) - 1 else t + "\n" for i, (_, t) in enumerate(ordered))
+    if not cl.has_start(text):
+        raise RecordError("classload log: no java.lang.Object line near the start; the start was rotated away")
+    by_path = {f["path"]: f for f in files}
+    return {"files": [by_path[p] for p, _ in ordered], "text": text}
+
+
+def recording_events(token):
+    """The event names a -XX:StartFlightRecording token turns on (+<event>#enabled=true)."""
+    return {part[1:].split("#", 1)[0] for part in token.split(",")
+            if part.startswith("+") and part.endswith("#enabled=true")}
+
+
 def requested(appended):
     """The record kinds an appended options string asks for, by the exact tokens options_for writes: gc (unified
-    logging to GC_LOG), jfr (the recording named JFR_NAME), nmt (summary tracking and PrintNMTStatistics). Any other
-    option, and a partial set of NMT options, requests nothing. Returns a list in RECORD_KINDS order."""
+    logging to GC_LOG), jfr (the recording named JFR_NAME with an event other than the native-memory ones), nmt
+    (summary tracking and PrintNMTStatistics), native (that recording with a native-memory event, P5-15). Any other
+    option, and a partial set of NMT options, requests nothing. Returns a list in RECORD_KINDS order. ValueError when
+    the recording asks for jdk.NativeMemoryUsage or jdk.NativeMemoryUsageTotal and no -XX:NativeMemoryTracking
+    option turns tracking on (the JVM would emit none of them)."""
     tokens = str(appended or "").split()
     found = set()
     for token in tokens:
         if token.startswith("-Xlog:") and f":file={GC_LOG}:" in token:
             found.add("gc")
         if token.startswith(f"-XX:StartFlightRecording:name={JFR_NAME},"):
-            found.add("jfr")
+            events = recording_events(token)
+            native_file = set(NATIVE_EVENTS + HEAP_EVENTS)
+            if events & set(NATIVE_EVENTS):
+                found.add("native")
+            # A recording of native-memory events (and the heap events the native settings file adds) only is the
+            # native record; any other event, or a recording with no native-memory event, is the jfr record.
+            if events - native_file or not events & set(NATIVE_EVENTS):
+                found.add("jfr")
+            tracking = [t for t in tokens if t.startswith("-XX:NativeMemoryTracking=")]
+            if events & set(NMT_EVENTS) and (not tracking or tracking[-1] == "-XX:NativeMemoryTracking=off"):
+                raise ValueError("the JFR recording asks for " + ", ".join(sorted(events & set(NMT_EVENTS)))
+                                 + " without -XX:NativeMemoryTracking (record native needs record nmt)")
     if all(option in tokens for option in NMT_OPTIONS):
         found.add("nmt")
+    if any(_classload().parse_token(token) for token in tokens):
+        found.add("classload")
     return [kind for kind in RECORD_KINDS if kind in found]
 
 
@@ -387,12 +614,18 @@ def bounds_for(appended):
             if not match:
                 raise ValueError(f"gc: no filecount/filesize in {token!r}")
             sizes.update(gc_filecount=int(match.group(1)), gc_filesize_mib=int(match.group(2)))
-        if "jfr" in kinds and token.startswith(f"-XX:StartFlightRecording:name={JFR_NAME},"):
+        recording = "jfr" in kinds or "native" in kinds
+        if recording and token.startswith(f"-XX:StartFlightRecording:name={JFR_NAME},"):
             match = SIZE_TOKENS[1][1].search(token + ",")
             if not match:
                 raise ValueError(f"jfr: no maxsize in {token!r}")
             sizes["jfr_maxsize_mib"] = int(match.group(1))
-    return bounds(kinds, **sizes)
+    out = bounds(kinds, **sizes)
+    for token in str(appended or "").split():
+        parsed = _classload().parse_token(token) if "classload" in kinds else None
+        if parsed:
+            out["classload"] = _classload().bound_bytes(parsed["filecount"], parsed["filesize_mib"])
+    return out
 
 
 def plan_for(java_opts_append):
@@ -462,7 +695,19 @@ def stop_clients(clients, containers, run=docker_runner, grace_s=STOP_GRACE_S, c
     return rows
 
 
-def collect(out_dir, plan, containers, run=docker_runner, grace_s=STOP_GRACE_S, clock=None, clients=(), appended=None):
+@contextlib.contextmanager
+def _naming(service):
+    """P5-15 AM2.2: a RecordError raised while one service's records are read names that service first."""
+    try:
+        yield
+    except RecordError as exc:
+        if str(exc).startswith(f"{service}: "):
+            raise
+        raise RecordError(f"{service}: {exc}") from exc
+
+
+def collect(out_dir, plan, containers, run=docker_runner, grace_s=STOP_GRACE_S, clock=None, clients=(), appended=None,
+            class_indexes=None):
     """Read every planned record out of the running containers and store it under out_dir; return run.json's
     jvm_records entry {service: {...}}.
 
@@ -476,7 +721,9 @@ def collect(out_dir, plan, containers, run=docker_runner, grace_s=STOP_GRACE_S, 
     stored gzip-compressed (store) with its SHA-256 and sizes. A requested record that is missing or truncated
     raises RecordError; so does a service the plan names without a container. appended ({service: the appended
     options string}, as run.json's overrides.java_opts_append) gives each entry's bounds from the sizes actually
-    appended (bounds_for); without it the bounds are those of the default sizes."""
+    appended (bounds_for); without it the bounds are those of the default sizes. classload (P5-15 AM5.1) is read like
+    the GC log and stored with its tag set (from the appended token), the class index used ({path, sha256}, from
+    class_indexes: {service: a class_indexes() entry}) and classload.summarize's summary."""
     import time
     clock = clock or time.monotonic
     out_dir = pathlib.Path(out_dir)
@@ -490,17 +737,29 @@ def collect(out_dir, plan, containers, run=docker_runner, grace_s=STOP_GRACE_S, 
         entry = {"container": (record or {}).get("name") if isinstance(record, dict) else None,
                  "records": list(kinds),
                  "bounds": bounds_for(appended[service]) if appended and appended.get(service) else bounds(kinds)}
-        entry["tmpfs_used_bytes"] = tmpfs_used(container, run=run)
-        if "gc" in kinds:
-            gc = read_gc(container, run=run)
-            entry["gc"] = store(gc["text"], out_dir / f"{service}-gc.log.gz")
-            entry["gc"]["files"] = [{"path": f["path"], "bytes": f["bytes"]} for f in gc["files"]]
-        if "jfr" in kinds:
-            started = docker_time(record.get("started_at")) if isinstance(record, dict) else None
-            jfr = read_jfr(container, run=run, started_at=started)
-            entry["jfr"] = store(jfr["data"], out_dir / f"{service}.jfr.gz")
-            entry["jfr"].update({key: jfr[key] for key in ("method", "chunks", "sealed", "first_chunk_after_start_s")
-                                 if key in jfr})
+        with _naming(service):
+            entry["tmpfs_used_bytes"] = tmpfs_used(container, run=run)
+            if "gc" in kinds:
+                gc = read_gc(container, run=run)
+                entry["gc"] = store(gc["text"], out_dir / f"{service}-gc.log.gz")
+                entry["gc"]["files"] = [{"path": f["path"], "bytes": f["bytes"]} for f in gc["files"]]
+            if "jfr" in kinds or "native" in kinds:
+                # jfr and native share the one frj recording (options_for).
+                started = docker_time(record.get("started_at")) if isinstance(record, dict) else None
+                jfr = read_jfr(container, run=run, started_at=started)
+                entry["jfr"] = store(jfr["data"], out_dir / f"{service}.jfr.gz")
+                entry["jfr"].update({key: jfr[key] for key in ("method", "chunks", "sealed",
+                                                               "first_chunk_after_start_s") if key in jfr})
+            if "classload" in kinds:
+                cl = read_classload(container, run=run)
+                entry["classload"] = store(cl["text"], out_dir / f"{service}-classload.log.gz")
+                entry["classload"]["files"] = [{"path": f["path"], "bytes": f["bytes"]} for f in cl["files"]]
+                tokens = [_classload().parse_token(t) for t in str((appended or {}).get(service) or "").split()]
+                parsed = next((t for t in tokens if t), None)
+                entry["classload"]["tags"] = parsed["tags"] if parsed else None
+                index = (class_indexes or {}).get(service)
+                entry["classload"]["index"] = {"path": index["path"], "sha256": index["sha256"]} if index else None
+                entry["classload"]["summary"] = _classload().summarize(cl["text"], index["names"] if index else None)
         entries[service] = entry
     clients_stopped = []
     if any("nmt" in kinds for kinds in plan.values()):
@@ -511,12 +770,13 @@ def collect(out_dir, plan, containers, run=docker_runner, grace_s=STOP_GRACE_S, 
         record = containers[service]
         container = record.get("container_id") if isinstance(record, dict) else record
         before = clock()
-        exit_code, oom, out, err = _stop_and_logs(container, run, grace_s)
-        stopped = clock() - before
-        try:
-            summary = read_nmt(out)
-        except RecordError:
-            summary = read_nmt(err)
+        with _naming(service):
+            exit_code, oom, out, err = _stop_and_logs(container, run, grace_s)
+            stopped = clock() - before
+            try:
+                summary = read_nmt(out)
+            except RecordError:
+                summary = read_nmt(err)
         entry = entries[service]
         entry["nmt"] = store(summary, out_dir / f"{service}-nmt.txt.gz")
         entry["nmt"].update({"stop": "SIGTERM", "stop_grace_s": grace_s, "stop_seconds": round(stopped, 3),
@@ -746,11 +1006,18 @@ def _ranked(table):
     return dict(sorted(table.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
-def parse_jfr(document):
-    """Summary of the events this collector records, from the parsed JSON of `jfr print --json`."""
+def parse_jfr(document, enabled=None, windows=None):
+    """Summary of the events this collector records, from the parsed JSON of `jfr print --json`.
+
+    P5-15 (items 5a and 5b), only when `enabled` (the events the run's settings file turns on) is given or the
+    document holds heap events, so a P5-1 call gives exactly P5-1's summary: "event_counts" counts every enabled
+    event the summary does not cover further; "heap_after_gc" and "metaspace" summarise jdk.GCHeapSummary (the
+    "After GC" events only) and jdk.MetaspaceSummary per window (heap_summary), and an enabled event the recording
+    does not hold is "not emitted", never 0."""
     events = ((document or {}).get("recording") or {}).get("events")
     if not isinstance(events, list):
         raise ValueError("not the JSON of jfr print --json")
+    extra = _jfr_extra(events, enabled, windows)
     pauses, gcs, pinned = [], [], []
     frames, raw_frames, reasons, operations = {}, {}, {}, {}
     starts = ends = 0
@@ -788,6 +1055,177 @@ def parse_jfr(document):
                     "max_active": max((s["activeCount"] for s in stats if isinstance(s.get("activeCount"), int)),
                                       default=None),
                     "samples": len(stats)},
+        **extra,
+    }
+
+
+NOT_EMITTED = "not emitted"
+
+
+def _jfr_extra(events, enabled, windows):
+    kinds = {event.get("type") for event in events}
+    found = {}
+    if enabled is not None:
+        counts = {}
+        for name in enabled:
+            if name not in SUMMARISED_EVENTS:
+                counts[name] = sum(1 for event in events if event.get("type") == name)
+        found["event_counts"] = dict(sorted(counts.items()))
+    wanted = set(enabled or ()) | kinds
+    if wanted & set(HEAP_EVENTS):
+        found.update(heap_summary(events, windows=windows,
+                                  expected=[name for name in HEAP_EVENTS if name in wanted]))
+    return found
+
+
+def heap_summary(events, windows=None, expected=HEAP_EVENTS):
+    """P5-15 item 5b: heap after GC and metaspace from jfr print's events.
+
+    windows is {name: (start, end)} with ISO-8601 instants (either may be None: open), default one window
+    "recording" over everything. Per window: "series" [{"time", "used", "committed"}] in time order and "figures"
+    (count, and min, median and max of used). heap_after_gc reads jdk.GCHeapSummary with when = "After GC" (heapUsed,
+    heapSpace.committedSize); metaspace reads jdk.MetaspaceSummary's metaspace.used and metaspace.committed (also
+    "After GC" when the event says when). A name in `expected` whose event type the recording does not hold at all
+    is NOT_EMITTED; a window with no event of an emitted type has count 0 and null figures."""
+    windows = windows or {"recording": (None, None)}
+    bounds_by_window = {name: (None if a is None else _instant(a), None if b is None else _instant(b))
+                        for name, (a, b) in windows.items()}
+    heap, meta = [], []
+    seen = set()
+    for event in events:
+        kind = event.get("type")
+        values = event.get("values") or {}
+        if kind == "jdk.GCHeapSummary":
+            seen.add(kind)
+            if values.get("when") != "After GC":
+                continue
+            space = values.get("heapSpace") or {}
+            heap.append({"time": _instant(values.get("startTime")),
+                         "used": _bytes(values, "heapUsed", kind),
+                         "committed": _bytes(space, "committedSize", kind)})
+        elif kind == "jdk.MetaspaceSummary":
+            seen.add(kind)
+            if values.get("when") not in (None, "After GC"):
+                continue
+            space = values.get("metaspace") or {}
+            meta.append({"time": _instant(values.get("startTime")),
+                         "used": _bytes(space, "used", kind), "committed": _bytes(space, "committed", kind)})
+    found = {}
+    for key, kind, points in (("heap_after_gc", "jdk.GCHeapSummary", heap), ("metaspace", "jdk.MetaspaceSummary",
+                                                                            meta)):
+        if kind not in expected and kind not in seen:
+            continue
+        if kind not in seen:
+            found[key] = NOT_EMITTED
+            continue
+        points.sort(key=lambda p: p["time"])
+        per_window = {}
+        for name, (start, end) in bounds_by_window.items():
+            inside = [p for p in points if (start is None or p["time"] >= start) and (end is None or p["time"] < end)]
+            used = sorted(p["used"] for p in inside)
+            per_window[name] = {
+                "series": [{"time": p["time"].astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                            "used": p["used"], "committed": p["committed"]} for p in inside],
+                "figures": {"count": len(used), "min": used[0] if used else None,
+                            "median": percentile(used, 50) if used else None, "max": used[-1] if used else None},
+            }
+        found[key] = per_window
+    return found
+
+
+def print_events(appended=None, settings=None):
+    """The events the host-side jfr print reads for a run (P5-15 item 5a): the events the run's recording token
+    turns on (appended: the service's appended options string, as run.json's overrides.java_opts_append), else those
+    a settings file enables, else P5-1's DEFAULT_PRINT_EVENTS."""
+    for token in str(appended or "").split():
+        if token.startswith(f"-XX:StartFlightRecording:name={JFR_NAME},"):
+            events = recording_events(token)
+            if events:
+                return tuple(sorted(events))
+    if settings is not None:
+        return tuple(enabled_events(settings))
+    return DEFAULT_PRINT_EVENTS
+
+
+def _instant(value):
+    """A JFR startTime as `jfr print --json` writes it (ISO-8601 with an offset) as an aware datetime."""
+    text = str(value)
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)", text)
+    if not match:
+        raise ValueError(f"not a JFR start time: {text!r}")
+    return dt.datetime.fromisoformat(match.group(1) + "." + ((match.group(2) or "") + "000000")[:6]
+                                     + ("+00:00" if match.group(3) == "Z" else match.group(3)))
+
+
+def _bytes(values, key, event):
+    value = values.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{event}: {key} is not a byte count: {value!r}")
+    return value
+
+
+def _series_summary(points, keys):
+    """{key: {"first", "last", "min", "max"}} over a time series of dicts."""
+    found = {}
+    for key in keys:
+        values = [p[key] for p in points]
+        found[key] = ({"first": values[0], "last": values[-1], "min": min(values), "max": max(values)}
+                      if values else None)
+    return found
+
+
+def parse_native(document):
+    """Native memory under load (P5-15) from the parsed JSON of `jfr print --json`.
+
+    Returns {"categories": {NMT category: [{"time", "offset_s", "reserved", "committed"}]}, "total": [{...}],
+    "direct_buffers": [{"time", "offset_s", "count", "total_capacity", "memory_used", "max_capacity"}],
+    "summary": {"categories": {category: {"reserved": {first, last, min, max}, "committed": {...}}},
+    "total": {...}, "direct_buffers": {...}}, "samples": {event: count}, "first_time"}. Times are the events'
+    startTime (UTC, ISO-8601), offset_s seconds after the first native-memory event; bytes as the JVM reports them.
+    ValueError for a document that is not jfr print's JSON or an event without its byte fields."""
+    events = ((document or {}).get("recording") or {}).get("events")
+    if not isinstance(events, list):
+        raise ValueError("not the JSON of jfr print --json")
+    rows = []
+    for event in events:
+        kind = event.get("type")
+        if kind in NATIVE_EVENTS:
+            values = event.get("values") or {}
+            rows.append((_instant(values.get("startTime")), kind, values))
+    rows.sort(key=lambda row: row[0])
+    first = rows[0][0] if rows else None
+    categories, total, direct = {}, [], []
+    samples = {name: 0 for name in NATIVE_EVENTS}
+    for when, kind, values in rows:
+        base = {"time": when.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                "offset_s": round((when - first).total_seconds(), 6)}
+        samples[kind] += 1
+        if kind == "jdk.NativeMemoryUsage":
+            name = values.get("type")
+            if not isinstance(name, str) or not name:
+                raise ValueError("jdk.NativeMemoryUsage: no category type")
+            categories.setdefault(name, []).append(dict(base, reserved=_bytes(values, "reserved", kind),
+                                                        committed=_bytes(values, "committed", kind)))
+        elif kind == "jdk.NativeMemoryUsageTotal":
+            total.append(dict(base, reserved=_bytes(values, "reserved", kind),
+                              committed=_bytes(values, "committed", kind)))
+        else:
+            direct.append(dict(base, count=_bytes(values, "count", kind),
+                               total_capacity=_bytes(values, "totalCapacity", kind),
+                               memory_used=_bytes(values, "memoryUsed", kind),
+                               max_capacity=_bytes(values, "maxCapacity", kind)))
+    return {
+        "categories": dict(sorted(categories.items())),
+        "total": total,
+        "direct_buffers": direct,
+        "samples": samples,
+        "first_time": None if first is None else first.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "summary": {
+            "categories": {name: _series_summary(points, ("reserved", "committed"))
+                           for name, points in sorted(categories.items())},
+            "total": _series_summary(total, ("reserved", "committed")),
+            "direct_buffers": _series_summary(direct, ("count", "total_capacity", "memory_used", "max_capacity")),
+        },
     }
 
 
@@ -825,8 +1263,7 @@ def jfr_command(java):
     return [java, "-m", "jdk.jfr/jdk.jfr.internal.tool.Main"]
 
 
-def jfr_print(path, events=("jdk.GCPhasePause", "jdk.GarbageCollection", "jdk.VirtualThreadPinned",
-                            "jdk.ThreadStart", "jdk.ThreadEnd", "jdk.JavaThreadStatistics"), java=None):
+def jfr_print(path, events=DEFAULT_PRINT_EVENTS, java=None):
     """(parsed JSON, tool version) of `jfr print --json --events ...` on path with the build JDK."""
     java = java or build_java()
     command = jfr_command(java)
@@ -853,13 +1290,21 @@ def main(argv=None):
     for name in ("gc", "safepoints"):
         sub.add_parser(name).add_argument("files", nargs="+")
     sub.add_parser("nmt").add_argument("file")
-    sub.add_parser("jfr").add_argument("file")
+    jfr = sub.add_parser("jfr")
+    jfr.add_argument("file")
+    jfr.add_argument("--settings", default=None, help="P5-15: print and count the events this .jfc enables")
+    jfr.add_argument("--options", default=None,
+                     help="P5-15: print and count the events this appended options string's recording turns on")
+    sub.add_parser("native").add_argument("file")
     opt = sub.add_parser("options")
     opt.add_argument("records")
     opt.add_argument("--settings", default=None)
     opt.add_argument("--gc-filecount", type=int, default=GC_FILECOUNT)
     opt.add_argument("--gc-filesize", type=int, default=GC_FILESIZE_MIB)
     opt.add_argument("--jfr-maxsize", type=int, default=JFR_MAXSIZE_MIB)
+    opt.add_argument("--native-period", type=int, default=NATIVE_PERIOD_S)
+    opt.add_argument("--java-feature", type=int, action="append", default=None,
+                     help="P5-15 AM5.1: a Java feature of the run's images (repeatable), for record classload")
     args = parser.parse_args(argv)
     try:
         if args.command in ("gc", "safepoints"):
@@ -868,7 +1313,12 @@ def main(argv=None):
             result = parse_gc_log(text) if args.command == "gc" else parse_safepoints(text)
         elif args.command == "nmt":
             result = parse_nmt(read_text(args.file))
-        elif args.command == "jfr":
+        elif args.command in ("jfr", "native"):
+            events = {"native": NATIVE_EVENTS}.get(args.command)
+            enabled = None
+            if args.command == "jfr" and (args.settings or args.options):
+                events = print_events(args.options, args.settings)
+                enabled = list(events)
             src = pathlib.Path(args.file)
             data = src.read_bytes()
             if data[:2] == b"\x1f\x8b":
@@ -876,14 +1326,20 @@ def main(argv=None):
                 with tempfile.TemporaryDirectory() as tmp:
                     plain = pathlib.Path(tmp) / "recording.jfr"
                     plain.write_bytes(gzip.decompress(data))
-                    document, version = jfr_print(plain)
+                    document, version = jfr_print(plain, **({"events": events} if events else {}))
             else:
-                document, version = jfr_print(src)
-            result = dict(parse_jfr(document), jfr_tool_version=version)
+                document, version = jfr_print(src, **({"events": events} if events else {}))
+            if args.command == "native":
+                result = dict(parse_native(document), jfr_tool_version=version)
+            elif enabled is not None:
+                result = dict(parse_jfr(document, enabled=enabled), jfr_tool_version=version)
+            else:
+                result = dict(parse_jfr(document), jfr_tool_version=version)
         else:
             result = {"options": options_for(args.records.split(","), settings=args.settings,
                                              gc_filecount=args.gc_filecount, gc_filesize_mib=args.gc_filesize,
-                                             jfr_maxsize_mib=args.jfr_maxsize)}
+                                             jfr_maxsize_mib=args.jfr_maxsize, native_period_s=args.native_period,
+                                             classload_features=args.java_feature)}
     except (OSError, ValueError, RecordError) as exc:
         print(f"jvmrec: {exc}", file=sys.stderr)
         return 2

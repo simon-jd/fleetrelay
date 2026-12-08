@@ -1,0 +1,244 @@
+{
+ "cases": {
+  "class-init": {
+   "blocking_operations": {
+    "(not recorded)": 3
+   },
+   "duration_ms": {
+    "max": 50.064834000000005,
+    "min": 50.028470999999996,
+    "sum": 150.130547
+   },
+   "events": 3,
+   "expected": "pinned events",
+   "finding": "pinned events recorded",
+   "fixture_threads": 3,
+   "holds": true,
+   "observed_carriers": [
+    "ForkJoinPool-1-worker-1"
+   ],
+   "reasons": {
+    "(not recorded)": 3
+   },
+   "threads": [
+    "class-init-0",
+    "class-init-1",
+    "class-init-2"
+   ],
+   "top_frames": {
+    "PinControl$Init1.<clinit>:37": 1,
+    "PinControl$Init2.<clinit>:50": 1,
+    "PinControl$Init3.<clinit>:63": 1
+   },
+   "window": {
+    "end_epoch_ns": 1796650038756054414,
+    "start_epoch_ns": 1796650038604352530
+   }
+  },
+  "monitor-entry": {
+   "blocking_operations": {},
+   "carriers": {
+    "carriers_after": 1,
+    "carriers_before": 1,
+    "carriers_peak": 1,
+    "contenders": 3,
+    "hold_ms": 200,
+    "parallelism": 1,
+    "probe_delay_ms": 179.99
+   },
+   "duration_ms": null,
+   "events": 0,
+   "expected": "no pinned event, and the probe delayed by at least 90 ms (half of the hold left when it starts; Java 21 to 23 keep a carrier for each blocked monitor entry and report no pinned event)",
+   "finding": "no pinned event at this threshold",
+   "fixture_threads": 4,
+   "hold_ms": 200,
+   "holder": "platform-sleep",
+   "holds": true,
+   "jvm_options": [],
+   "observed_carriers": [
+    "ForkJoinPool-1-worker-1"
+   ],
+   "probe_delay_cut_ms": 90.0,
+   "probe_delay_ms": 179.99,
+   "probe_delayed": true,
+   "probe_offset_ms": 20,
+   "reasons": {},
+   "setting": "lab-default",
+   "threads": [],
+   "top_frames": {},
+   "window": {
+    "end_epoch_ns": 1796650039158181284,
+    "start_epoch_ns": 1796650038957106567
+   }
+  },
+  "monitor-entry-p2": {
+   "blocking_operations": {},
+   "carriers": {
+    "carriers_after": 2,
+    "carriers_before": 2,
+    "carriers_peak": 2,
+    "contenders": 4,
+    "hold_ms": 200,
+    "parallelism": 2,
+    "probe_delay_ms": 180.042
+   },
+   "duration_ms": null,
+   "events": 0,
+   "expected": "no pinned event, and the probe delayed by at least 90 ms (half of the hold left when it starts; Java 21 to 23 keep a carrier for each blocked monitor entry and report no pinned event)",
+   "finding": "no pinned event at this threshold",
+   "fixture_threads": 5,
+   "hold_ms": 200,
+   "holder": "platform-sleep",
+   "holds": true,
+   "jvm_options": [
+    "-Djdk.virtualThreadScheduler.parallelism=2",
+    "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+   ],
+   "observed_carriers": [
+    "ForkJoinPool-1-worker-1",
+    "ForkJoinPool-1-worker-2"
+   ],
+   "probe_delay_cut_ms": 90.0,
+   "probe_delay_ms": 180.042,
+   "probe_delayed": true,
+   "probe_offset_ms": 20,
+   "reasons": {},
+   "setting": "parallelism-2",
+   "threads": [],
+   "top_frames": {},
+   "window": {
+    "end_epoch_ns": 1796650041255151460,
+    "start_epoch_ns": 1796650041050697361
+   }
+  },
+  "monitor-park": {
+   "blocking_operations": {
+    "(not recorded)": 3
+   },
+   "duration_ms": {
+    "max": 50.038301,
+    "min": 49.533079,
+    "sum": 149.6051
+   },
+   "events": 3,
+   "expected": "pinned events (Java 21 to 23 pin a virtual thread that parks holding a monitor)",
+   "finding": "pinned events recorded",
+   "fixture_threads": 3,
+   "holds": true,
+   "observed_carriers": [
+    "ForkJoinPool-1-worker-1"
+   ],
+   "reasons": {
+    "(not recorded)": 3
+   },
+   "threads": [
+    "monitor-park-0",
+    "monitor-park-1",
+    "monitor-park-2"
+   ],
+   "top_frames": {
+    "PinControl.parkHoldingMonitor:113": 3
+   },
+   "window": {
+    "end_epoch_ns": 1796650038401539340,
+    "start_epoch_ns": 1796650038246725503
+   }
+  }
+ },
+ "events_outside_cases": 0,
+ "expectations_hold": true,
+ "fixture": {
+  "jar_sha256": "0f0524b753e0774e820c348339212b065b6f52d71ac70be244fe384047812dae",
+  "javac": "javac 21.0.13",
+  "release": 21,
+  "source_sha256": "6a4d42ce7521b2da434e57c1873f2ef85f01e91128a22579a4e24792d16021c0"
+ },
+ "fixture_header": {
+  "available_processors": 1,
+  "fixture": "pincontrol",
+  "java_runtime_version": "21.0.13.1+2-LTS",
+  "java_vm_name": "OpenJDK 64-Bit Server VM",
+  "parallelism_property": null,
+  "park_ms": 50
+ },
+ "image": "eclipse-temurin:21-jre",
+ "image_id": "sha256:6685f53f44eb3e4878625c6995e05384066e9d400df2eb18fcc7888740492ec7",
+ "java_major": 21,
+ "java_version": "openjdk version \"21.0.13.1\" 2026-11-17 LTS\nOpenJDK Runtime Environment Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS)\nOpenJDK 64-Bit Server VM Temurin-21.0.13.1+2 (build 21.0.13.1+2-LTS, mixed mode, sharing)",
+ "jfr_tool_version": "25.0.5.1",
+ "p2_run": {
+  "container": "frj-pv515c-j21-def1-p2-fixture-p2",
+  "events_in_other_cases": {
+   "class-init": 3,
+   "monitor-park": 3
+  },
+  "events_outside_cases": 0,
+  "fixture_exit": {
+   "start_exit_code": 0,
+   "state": "0 false"
+  },
+  "fixture_header": {
+   "available_processors": 1,
+   "fixture": "pincontrol",
+   "java_runtime_version": "21.0.13.1+2-LTS",
+   "java_vm_name": "OpenJDK 64-Bit Server VM",
+   "parallelism_property": "2",
+   "park_ms": 50
+  },
+  "jfr_tool_version": "25.0.5.1",
+  "jvm_options": [
+   "-Djdk.virtualThreadScheduler.parallelism=2",
+   "-Djdk.virtualThreadScheduler.maxPoolSize=2"
+  ],
+  "recording": {
+   "bytes": 32067,
+   "file": "recording-p2.jfr.gz",
+   "raw_bytes": 115067,
+   "raw_sha256": "624a06e3806f252702f1bfe8930ea5641d56d951f082f31445b3d416a9b8cd25",
+   "sha256": "ad0d104ae5630e4c9f734b1ff5b7db64e0d76d9a5e6dc5ffa18d4454e8d3923f"
+  },
+  "recording_print": {
+   "bytes": 1119,
+   "file": "recording-p2.print.json.gz",
+   "raw_bytes": 29304,
+   "raw_sha256": "b85f17b14a3d0fe138a0102709f1e7f73ccd56acad0086e22d78b10a8767d7dd",
+   "sha256": "ada7eca9efe53cab1401bdf208b2128aea27484c0e79483baf231d67116d4e02"
+  },
+  "setting": "parallelism-2",
+  "verified_java_args": true,
+  "verified_limits": {
+   "memory": "268435456",
+   "memory_swap": "268435456",
+   "nano_cpus": "1000000000",
+   "network_mode": "none",
+   "pids_limit": "512"
+  }
+ },
+ "park_ms": 50,
+ "recording": {
+  "bytes": 32028,
+  "file": "recording.jfr.gz",
+  "raw_bytes": 114977,
+  "raw_sha256": "31ee489e4e51b1905b93f6eeedd616e110d7092304321029b2419e1996af3bc2",
+  "sha256": "d33d5abfff22135247d5039c2c951cab2bd2115ea4e48c174e941150854e5b02"
+ },
+ "recording_print": {
+  "bytes": 1113,
+  "file": "recording.print.json.gz",
+  "raw_bytes": 29303,
+  "raw_sha256": "d2783ca225dc83ea3f3f871ba1773a0448012124691c06b52a7d213bc245d107",
+  "sha256": "3fb1d8611fa79bc5ccc1fd338da267d76d8d2daa46f17b35d6dbc4c23e409171"
+ },
+ "settings": {
+  "path": "java/perf/jvmrec-default.jfc",
+  "pinned_event_enabled": true,
+  "pinned_event_settings": {
+   "enabled": "true",
+   "stackTrace": "true",
+   "threshold": "20ms"
+  },
+  "sha256": "327a5795f3e4592e56c866c8b3e2b15ce36e747aa5fe22eb7638ba852fa7bf2e"
+ },
+ "threshold": "1ms",
+ "threshold_applied": true
+}

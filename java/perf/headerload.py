@@ -21,7 +21,9 @@ Usage:
                           [--hold SECONDS] [--path /healthz] [--pace SECONDS] [--connect-timeout SECONDS] [--out FILE]
   java/perf/headerload.py perf --label LABEL --images IMAGES --service SERVICE --connections N --head-bytes SIZE
                           [--side go|java] [--mode partial|complete] [--hold SECONDS] [--path /healthz]
-                          [--pace SECONDS] [--connect-timeout SECONDS] [--prereg P [--cell C]] [overrides]
+                          [--pace SECONDS] [--connect-timeout SECONDS] [--prereg P [--cell C] [--variant A|B]]
+                          [overrides]
+  java/perf/headerload.py pairs --label-prefix P --prereg F [--cell C] --images-a A --images-b B   (P5-15)
 
 The first form is the bare client. `perf` is the runner entry (for P5-11): one perfkit attempt
 (java/perf/modecli.py: the phase-4 runner rules, the phase-5 label and prereg rules, the overrides) in which the
@@ -234,10 +236,37 @@ def perf_main(argv):
         "connect_timeout_s": args.connect_timeout}, callback)
 
 
+PAIR_PARAMETERS = ("service", "connections", "head_bytes", "head_mode", "hold_s", "path", "pace_s",
+                   "connect_timeout_s")
+
+
+def measure_from_parameters(parameters):
+    """P5-15 pairs: the measure callback of a header-load cell's parameters (exactly PAIR_PARAMETERS)."""
+    if sorted(parameters) != sorted(PAIR_PARAMETERS):
+        raise ValueError(f"a headerload cell's parameters are {', '.join(PAIR_PARAMETERS)} (with mode, side, pairs "
+                         f"and first), got {sorted(parameters)}")
+    return measure(parameters["service"], parameters["connections"], parameters["head_bytes"],
+                   mode=parameters["head_mode"], hold_s=parameters["hold_s"], path=parameters["path"],
+                   pace_s=parameters["pace_s"], connect_timeout=parameters["connect_timeout_s"])
+
+
+def pairs_main(argv):
+    """`pairs` (P5-15): the AB/BA schedule of one prereg cell (java/perf/modecli.py run_pairs)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import modecli
+    parser = argparse.ArgumentParser(prog="headerload.py pairs")
+    modecli.add_pair_arguments(parser)
+    return modecli.run_pairs(parser.parse_args(argv), "headerload", measure_from_parameters)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "perf":
         return perf_main(argv[1:])
+    if argv and argv[0] == "pairs":
+        return pairs_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, required=True)

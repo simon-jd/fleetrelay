@@ -1,0 +1,751 @@
+{
+  "cells": {
+    "grp": {
+      "kind": "java-only",
+      "overrides": {
+        "java_opts_append": {
+          "control-api": "-Dfrj.selftest.unnamed=true",
+          "gateway-a": "-XX:+UseSerialGC",
+          "gateway-b": "-XX:+UseSerialGC"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 50,
+        "sessions": 100,
+        "steady_seconds": 30,
+        "warmup_seconds": 10
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-b]",
+      "variants": {
+        "A": "-XX:+UseSerialGC",
+        "B": "-XX:+UseG1GC"
+      }
+    },
+    "grp-aa": {
+      "kind": "java-aa",
+      "overrides": {
+        "java_opts_append": {
+          "control-api": "-Dfrj.selftest.unnamed=true",
+          "gateway-a": "-XX:+UseSerialGC",
+          "gateway-b": "-XX:+UseSerialGC"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 50,
+        "sessions": 100,
+        "steady_seconds": 30,
+        "warmup_seconds": 10
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-b]",
+      "variants": {
+        "A": "-XX:+UseSerialGC",
+        "B": "-XX:+UseSerialGC"
+      }
+    },
+    "grp-map": {
+      "kind": "java-only",
+      "overrides": {
+        "java_opts_append": {
+          "control-api": "-Dfrj.selftest.unnamed=true",
+          "gateway-a": "-Dfrj.st=0",
+          "gateway-b": "-Dfrj.st=0"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 10,
+        "sessions": 20,
+        "steady_seconds": 10,
+        "warmup_seconds": 5
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-b]",
+      "variants": {
+        "A": {
+          "gateway-a": "-Dfrj.st.a=1",
+          "gateway-b": "-Dfrj.st.b=1"
+        },
+        "B": "-Dfrj.st=0"
+      }
+    },
+    "grp-map-outside": {
+      "kind": "java-only",
+      "overrides": {
+        "java_opts_append": {
+          "control-api": "-Dfrj.selftest.unnamed=true",
+          "gateway-a": "-Dfrj.st=0",
+          "gateway-b": "-Dfrj.st=0"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 10,
+        "sessions": 20,
+        "steady_seconds": 10,
+        "warmup_seconds": 5
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-b]",
+      "variants": {
+        "A": {
+          "control-api": "-Dfrj.st.c=1",
+          "gateway-a": "-Dfrj.st.a=1",
+          "gateway-b": "-Dfrj.st.b=1"
+        },
+        "B": "-Dfrj.st=0"
+      }
+    },
+    "grp-repeat": {
+      "kind": "java-only",
+      "overrides": {
+        "java_opts_append": {
+          "control-api": "-Dfrj.selftest.unnamed=true",
+          "gateway-a": "-XX:+UseSerialGC",
+          "gateway-b": "-XX:+UseSerialGC"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 50,
+        "sessions": 100,
+        "steady_seconds": 30,
+        "warmup_seconds": 10
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-a]",
+      "variants": {
+        "A": "-XX:+UseSerialGC",
+        "B": "-XX:+UseG1GC"
+      }
+    },
+    "grp-single": {
+      "kind": "java-only",
+      "overrides": {
+        "java_opts_append": {
+          "control-api": "-Dfrj.selftest.unnamed=true",
+          "gateway-a": "-XX:+UseSerialGC",
+          "gateway-b": "-XX:+UseSerialGC"
+        }
+      },
+      "parameters": {
+        "mode": "open",
+        "rate": 10,
+        "sessions": 20,
+        "steady_seconds": 10,
+        "warmup_seconds": 5
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-b]",
+      "variants": {
+        "A": "-XX:+UseSerialGC",
+        "B": "-XX:+UseG1GC"
+      }
+    },
+    "grp-unknown": {
+      "kind": "java-only",
+      "overrides": {
+        "java_opts_append": {
+          "control-api": "-Dfrj.selftest.unnamed=true",
+          "gateway-a": "-XX:+UseSerialGC",
+          "gateway-b": "-XX:+UseSerialGC"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 50,
+        "sessions": 100,
+        "steady_seconds": 30,
+        "warmup_seconds": 10
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-x]",
+      "variants": {
+        "A": "-XX:+UseSerialGC",
+        "B": "-XX:+UseG1GC"
+      }
+    },
+    "grp3-2cpu": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5,14",
+        "gateway-b": "6-7,15",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-aa",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-a": {
+          "cpuset": "4-5,14",
+          "memory": 268435456,
+          "nano_cpus": 2000000000,
+          "pids_limit": 128
+        },
+        "gateway-b": {
+          "cpuset": "6-7,15",
+          "memory": 268435456,
+          "nano_cpus": 2000000000,
+          "pids_limit": 128
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "cpuset_plan": "gateways-2cpu",
+        "gateway_cpus": 2,
+        "java_opts_append": {
+          "control-api": "-Dfrj.st.g3=1",
+          "gateway-a": "-Dfrj.st.g3=1",
+          "gateway-b": "-Dfrj.st.g3=1"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 10,
+        "sessions": 20,
+        "steady_seconds": 10,
+        "warmup_seconds": 5
+      },
+      "variant_key": "java_opts_append[control-api,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfrj.st.g3=1",
+        "B": "-Dfrj.st.g3=1"
+      }
+    },
+    "img-aa": {
+      "kind": "java-aa",
+      "overrides": {},
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 1,
+        "rate": 10,
+        "sessions": 20,
+        "steady_seconds": 10,
+        "warmup_seconds": 5
+      },
+      "variant_key": "image_set",
+      "variants": {
+        "A": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        },
+        "B": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        }
+      }
+    },
+    "set-sha": {
+      "overrides": {
+        "java_opts_append": {
+          "gateway-a": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.NativeMemoryUsage#enabled=true,+jdk.NativeMemoryUsage#period=1s,+jdk.NativeMemoryUsageTotal#enabled=true,+jdk.NativeMemoryUsageTotal#period=1s,+jdk.DirectBufferStatistics#enabled=true,+jdk.DirectBufferStatistics#period=1s,+jdk.GCHeapSummary#enabled=true,+jdk.MetaspaceSummary#enabled=true -XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics"
+        },
+        "jvm_settings": {
+          "gateway-a": {
+            "path": "java/perf/jvmrec-native.jfc",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      },
+      "parameters": {
+        "mode": "open",
+        "rate": 10,
+        "sessions": 20,
+        "steady_seconds": 10,
+        "warmup_seconds": 5
+      }
+    },
+    "su-aa": {
+      "kind": "java-aa",
+      "parameters": {
+        "mode": "service",
+        "order": "AB",
+        "reps": 1,
+        "service": "gateway-a"
+      },
+      "variant_key": "image_set",
+      "variants": {
+        "A": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        },
+        "B": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        }
+      }
+    },
+    "su-first": {
+      "kind": "java-aa",
+      "parameters": {
+        "mode": "first-command",
+        "order": "AB",
+        "reps": 1,
+        "service": null
+      },
+      "variant_key": "image_set",
+      "variants": {
+        "A": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        },
+        "B": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        }
+      }
+    },
+    "su-sigterm": {
+      "kind": "java-aa",
+      "overrides": {
+        "expect": {
+          "cgroup_root.gateway-a": "0::/"
+        }
+      },
+      "parameters": {
+        "mode": "sigterm",
+        "order": "AB",
+        "reps": 1,
+        "service": "gateway-a",
+        "stop_grace_s": 10
+      },
+      "variant_key": "image_set",
+      "variants": {
+        "A": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        },
+        "B": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        }
+      }
+    },
+    "su-silent": {
+      "kind": "java-aa",
+      "parameters": {
+        "exit_timeout_s": 60,
+        "mode": "silent-pg",
+        "order": "AB",
+        "reps": 1,
+        "service": "gateway-a"
+      },
+      "variant_key": "image_set",
+      "variants": {
+        "A": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        },
+        "B": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        }
+      }
+    },
+    "su-void": {
+      "kind": "java-only",
+      "parameters": {
+        "mode": "service",
+        "order": "AB",
+        "reps": 1,
+        "service": "gateway-a"
+      },
+      "variant_key": "image_set",
+      "variants": {
+        "A": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json"
+        },
+        "B": {
+          "image_ids": {
+            "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+            "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+            "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+            "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+            "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+            "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+            "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+            "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images-wrong.json"
+        }
+      }
+    },
+    "sweep": {
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 1200
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 1200
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 1200
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 1200
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "expect": {
+          "cgroup_root.gateway-a": "0::/",
+          "cgroup_root.gateway-b": "0::/",
+          "threads.gateway-a.Finalizer": 1,
+          "threads.gateway-a.grpc-pt-": {
+            "A": 0,
+            "B": 66
+          },
+          "threads.gateway-b.Finalizer": 1,
+          "threads.gateway-b.grpc-pt-": {
+            "A": 0,
+            "B": 66
+          }
+        },
+        "java_opts_append": {
+          "gateway-a": "-Dfleetrelay.threads=virtual",
+          "gateway-b": "-Dfleetrelay.threads=virtual"
+        },
+        "pids_limit": 1200,
+        "thread_prefixes": [
+          "Finalizer",
+          "grpc-pt-"
+        ]
+      },
+      "parameters": {
+        "mode": "open",
+        "rate": 50,
+        "steady_seconds": 20,
+        "sweep_metric": "receipt",
+        "sweep_schedule": [
+          100,
+          200
+        ],
+        "sweep_threshold_us": 1000000,
+        "warmup_seconds": 10
+      },
+      "variant_key": "java_opts_append[gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfleetrelay.threads=virtual",
+        "B": "-Dfleetrelay.threads=platform"
+      }
+    }
+  },
+  "cpusets": {
+    "control-api": "0-1",
+    "device-1": "16",
+    "device-2": "17",
+    "device-3": "18",
+    "device-4": "19",
+    "dispatcher": "2-3",
+    "gateway-a": "4-5",
+    "gateway-b": "6-7",
+    "migrate": "8-11",
+    "postgres": "8-11",
+    "redis": "12-13"
+  },
+  "experiment_parameters": [],
+  "fingerprint": "ae6854e804770d115a9017bac3e66482585fabc301137bc01962a4713ce59019",
+  "image_ids": {
+    "fleetrelay-perf-control-api:go-ae6854e80477": "sha256:59a26d2a39be4b767e0e2da104e86658c8d2cd4a5430dea4b77c86306fdc4aab",
+    "fleetrelay-perf-control-api:java-ae6854e80477": "sha256:561700c57970781c6511b4df690689c17e1f86d6bc222d631d9f69479b5892b1",
+    "fleetrelay-perf-device-sim:go-ae6854e80477": "sha256:6d069ea2cf159c9d7e4cfd03f53f5a95c88da7c8af25b0023e7ba0d934c3f5dc",
+    "fleetrelay-perf-device-sim:java-ae6854e80477": "sha256:6feba82fefbffb4dfc83ff16ff6d9beb79fae364a1f87c243fd75f138a4a6f91",
+    "fleetrelay-perf-dispatcher:go-ae6854e80477": "sha256:14710d77cf35faed9a2709fde1696fb15d407f417ebf165bb873f61ede8fa67f",
+    "fleetrelay-perf-dispatcher:java-ae6854e80477": "sha256:1a5188378d45eacf762678e7de91e28387636149206482d54c2b081c426776a9",
+    "fleetrelay-perf-stream-gateway:go-ae6854e80477": "sha256:790cad51d39e19d9b40d6ff4fa1730929b41bfc9941639f271397e6f3c27f081",
+    "fleetrelay-perf-stream-gateway:java-ae6854e80477": "sha256:cca277a778c27bba91cff94e5bc0545ab232094a75369fd6f2768e13dfd339cf"
+  },
+  "limits": {
+    "control-api": {
+      "cpuset": "0-1",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-1": {
+      "cpuset": "16",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-2": {
+      "cpuset": "17",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-3": {
+      "cpuset": "18",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-4": {
+      "cpuset": "19",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "dispatcher": {
+      "cpuset": "2-3",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-a": {
+      "cpuset": "4-5",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-b": {
+      "cpuset": "6-7",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "migrate": {
+      "cpuset": "8-11",
+      "memory": 0,
+      "nano_cpus": 0,
+      "pids_limit": 0
+    },
+    "postgres": {
+      "cpuset": "8-11",
+      "memory": 536870912,
+      "nano_cpus": 2000000000,
+      "pids_limit": 0
+    },
+    "redis": {
+      "cpuset": "12-13",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 0
+    }
+  },
+  "overrides": {},
+  "parameters": {}
+}

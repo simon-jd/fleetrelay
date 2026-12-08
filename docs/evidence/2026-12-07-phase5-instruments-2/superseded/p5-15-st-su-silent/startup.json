@@ -1,0 +1,334 @@
+[
+  {
+    "mode": "silent-pg",
+    "repetition": 0,
+    "side": "java",
+    "service": "gateway-a",
+    "project": "frj-p5-15-st-su-silent-r0",
+    "silent_pg": {
+      "exit_timeout_s": 60,
+      "exited": false,
+      "waited_ms": 60039.74326513708,
+      "start_to_exit_ms": null,
+      "exit_code": null,
+      "readyz_at_timeout": "TimeoutError"
+    },
+    "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+    "expected_image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+    "verified": [
+      "control-api",
+      "gateway-a",
+      "migrate",
+      "postgres",
+      "redis"
+    ],
+    "dependencies": {
+      "postgres": {
+        "status": "running",
+        "health": "healthy",
+        "exit_code": 0
+      },
+      "redis": {
+        "status": "running",
+        "health": "healthy",
+        "exit_code": 0
+      },
+      "migrate": {
+        "status": "exited",
+        "health": null,
+        "exit_code": 0
+      },
+      "control-api": {
+        "status": "running",
+        "health": "healthy",
+        "exit_code": 0,
+        "address": "192.168.192.4",
+        "readyz": 200
+      }
+    },
+    "verified_stack": {
+      "postgres": {
+        "HostConfig": {
+          "CpusetCpus": "8-11",
+          "NanoCpus": 2000000000,
+          "Memory": 536870912,
+          "PidsLimit": null
+        },
+        "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+        "cgroup": {
+          "cpuset.cpus.effective": "8-11",
+          "cpu.max": "200000 100000",
+          "memory.max": "536870912"
+        }
+      },
+      "redis": {
+        "HostConfig": {
+          "CpusetCpus": "12-13",
+          "NanoCpus": 1000000000,
+          "Memory": 268435456,
+          "PidsLimit": null
+        },
+        "image_id": "sha256:30abb90e62f14b737010746def3ba99cc79fe19dcdb3d37b41f21fc62e7da19d",
+        "cgroup": {
+          "cpuset.cpus.effective": "12-13",
+          "cpu.max": "100000 100000",
+          "memory.max": "268435456"
+        }
+      },
+      "migrate": {
+        "HostConfig": {
+          "CpusetCpus": "8-11",
+          "NanoCpus": 0,
+          "Memory": 0,
+          "PidsLimit": null
+        },
+        "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+        "exit_code": 0,
+        "cgroup": null
+      },
+      "control-api": {
+        "HostConfig": {
+          "CpusetCpus": "0-1",
+          "NanoCpus": 1000000000,
+          "Memory": 268435456,
+          "PidsLimit": 128
+        },
+        "image_id": "sha256:f355a18a8d33e07cf2d706d281a8bd43066db2deced30f79c1fe84bb7ba83dcc",
+        "cgroup": {
+          "cpuset.cpus.effective": "0-1",
+          "cpu.max": "100000 100000",
+          "memory.max": "268435456"
+        }
+      },
+      "gateway-a": {
+        "HostConfig": {
+          "CpusetCpus": "4-5",
+          "NanoCpus": 1000000000,
+          "Memory": 268435456,
+          "PidsLimit": 128
+        },
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "cgroup": {
+          "cpuset.cpus.effective": "4-5",
+          "cpu.max": "100000 100000",
+          "memory.max": "268435456"
+        }
+      }
+    },
+    "jvm_checks": {
+      "method": "per Java application service, after the stack is verified and before the measure step: the JVM's host pid (docker State.Pid, or, when State.Pid is docker-init (the lab's compose file sets init: true), its child whose command line is the service's, found by the phase-4 samplers' find_service_pid; its comm must be java); /proc/self/cgroup read by `docker exec <container> cat`, a process in the JVM's cgroup and cgroup namespace, so it reads the text the JVM's container support reads (the expectation cgroup_root.<service> is compared with this reading); docker inspect's HostConfig.CgroupnsMode beside it; /proc/<pid>/cgroup as the host sees it (the host namespace's view, which alone cannot tell a private namespace from a shared one); the host's /proc/<pid>/ns/cgroup link against the runner's own /proc/self/ns/cgroup only as a fallback when the exec reading is missing (reading another uid's link needs ptrace read access: refused on the lab host, where the JVM runs as uid 100); and the JVM's live threads per preregistered name prefix from the host's world-readable /proc/<pid>/task/*/comm. Nothing starts in the JVM.",
+      "services": {
+        "control-api": {
+          "container_pid": 3966773,
+          "cgroupns_mode": "private",
+          "pid": 3966825,
+          "comm": "java",
+          "cgroup_ns": null,
+          "runner_cgroup_ns": "cgroup:[4026531835]",
+          "cgroup_ns_error": "Permission denied",
+          "cgroup_inside": "0::/",
+          "cgroup_host": "0::/system.slice/docker-bb080fea20916f3626992574ba9139cfd1563f70dfcc1ada2a9a18500c6694d4.scope",
+          "private_cgroup_namespace": true,
+          "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+          "threads_total": 27,
+          "threads": {}
+        },
+        "gateway-a": {
+          "container_pid": 3967509,
+          "cgroupns_mode": "private",
+          "pid": 3967600,
+          "comm": "java",
+          "cgroup_ns": null,
+          "runner_cgroup_ns": "cgroup:[4026531835]",
+          "cgroup_ns_error": "Permission denied",
+          "cgroup_inside": "0::/",
+          "cgroup_host": "0::/system.slice/docker-df0765adf31885e087fd5a1862eb13a106be7fb95a20b62e2f45272d85556ffa.scope",
+          "private_cgroup_namespace": true,
+          "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+          "threads_total": 30,
+          "threads": {}
+        }
+      }
+    },
+    "variant": "A",
+    "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json",
+    "void": false,
+    "variant_image_ids": {
+      "fleetrelay-perf-control-api:go-5ef62b773c90": "sha256:a8448b03dd273118a8c9463d8d13dc94bee33326b3d37b648ba43a2430d69d8a",
+      "fleetrelay-perf-control-api:java-5ef62b773c90": "sha256:f355a18a8d33e07cf2d706d281a8bd43066db2deced30f79c1fe84bb7ba83dcc",
+      "fleetrelay-perf-stream-gateway:go-5ef62b773c90": "sha256:c77c15b6e72883d236720347e0f78d4776ed905bbb5f5453b3c1b8938db8cdc5",
+      "fleetrelay-perf-stream-gateway:java-5ef62b773c90": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+      "fleetrelay-perf-dispatcher:go-5ef62b773c90": "sha256:c237040740e3b1d3325465e8bc77e042664c1ff489230ecaa2c030cf808fd205",
+      "fleetrelay-perf-dispatcher:java-5ef62b773c90": "sha256:ff12ca0156aba54ad9f7efdef975b0c6039093c6b8a754124f73fd0fc6ccc6f5",
+      "fleetrelay-perf-device-sim:go-5ef62b773c90": "sha256:6539ccfd42ab4a7553c117d181af822a930f68862fb2f111c5f773579f66383f",
+      "fleetrelay-perf-device-sim:java-5ef62b773c90": "sha256:e4d27b705356ec1bf15d1243dd47263f16ee24cb53b4a16d8de224077e7d0422"
+    },
+    "pair": 0
+  },
+  {
+    "mode": "silent-pg",
+    "repetition": 1,
+    "side": "java",
+    "service": "gateway-a",
+    "project": "frj-p5-15-st-su-silent-r1",
+    "silent_pg": {
+      "exit_timeout_s": 60,
+      "exited": false,
+      "waited_ms": 60039.20652391389,
+      "start_to_exit_ms": null,
+      "exit_code": null,
+      "readyz_at_timeout": "TimeoutError"
+    },
+    "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+    "expected_image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+    "verified": [
+      "control-api",
+      "gateway-a",
+      "migrate",
+      "postgres",
+      "redis"
+    ],
+    "dependencies": {
+      "postgres": {
+        "status": "running",
+        "health": "healthy",
+        "exit_code": 0
+      },
+      "redis": {
+        "status": "running",
+        "health": "healthy",
+        "exit_code": 0
+      },
+      "migrate": {
+        "status": "exited",
+        "health": null,
+        "exit_code": 0
+      },
+      "control-api": {
+        "status": "running",
+        "health": "healthy",
+        "exit_code": 0,
+        "address": "192.168.192.4",
+        "readyz": 200
+      }
+    },
+    "verified_stack": {
+      "postgres": {
+        "HostConfig": {
+          "CpusetCpus": "8-11",
+          "NanoCpus": 2000000000,
+          "Memory": 536870912,
+          "PidsLimit": null
+        },
+        "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+        "cgroup": {
+          "cpuset.cpus.effective": "8-11",
+          "cpu.max": "200000 100000",
+          "memory.max": "536870912"
+        }
+      },
+      "redis": {
+        "HostConfig": {
+          "CpusetCpus": "12-13",
+          "NanoCpus": 1000000000,
+          "Memory": 268435456,
+          "PidsLimit": null
+        },
+        "image_id": "sha256:30abb90e62f14b737010746def3ba99cc79fe19dcdb3d37b41f21fc62e7da19d",
+        "cgroup": {
+          "cpuset.cpus.effective": "12-13",
+          "cpu.max": "100000 100000",
+          "memory.max": "268435456"
+        }
+      },
+      "migrate": {
+        "HostConfig": {
+          "CpusetCpus": "8-11",
+          "NanoCpus": 0,
+          "Memory": 0,
+          "PidsLimit": null
+        },
+        "image_id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94",
+        "exit_code": 0,
+        "cgroup": null
+      },
+      "control-api": {
+        "HostConfig": {
+          "CpusetCpus": "0-1",
+          "NanoCpus": 1000000000,
+          "Memory": 268435456,
+          "PidsLimit": 128
+        },
+        "image_id": "sha256:f355a18a8d33e07cf2d706d281a8bd43066db2deced30f79c1fe84bb7ba83dcc",
+        "cgroup": {
+          "cpuset.cpus.effective": "0-1",
+          "cpu.max": "100000 100000",
+          "memory.max": "268435456"
+        }
+      },
+      "gateway-a": {
+        "HostConfig": {
+          "CpusetCpus": "4-5",
+          "NanoCpus": 1000000000,
+          "Memory": 268435456,
+          "PidsLimit": 128
+        },
+        "image_id": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+        "cgroup": {
+          "cpuset.cpus.effective": "4-5",
+          "cpu.max": "100000 100000",
+          "memory.max": "268435456"
+        }
+      }
+    },
+    "jvm_checks": {
+      "method": "per Java application service, after the stack is verified and before the measure step: the JVM's host pid (docker State.Pid, or, when State.Pid is docker-init (the lab's compose file sets init: true), its child whose command line is the service's, found by the phase-4 samplers' find_service_pid; its comm must be java); /proc/self/cgroup read by `docker exec <container> cat`, a process in the JVM's cgroup and cgroup namespace, so it reads the text the JVM's container support reads (the expectation cgroup_root.<service> is compared with this reading); docker inspect's HostConfig.CgroupnsMode beside it; /proc/<pid>/cgroup as the host sees it (the host namespace's view, which alone cannot tell a private namespace from a shared one); the host's /proc/<pid>/ns/cgroup link against the runner's own /proc/self/ns/cgroup only as a fallback when the exec reading is missing (reading another uid's link needs ptrace read access: refused on the lab host, where the JVM runs as uid 100); and the JVM's live threads per preregistered name prefix from the host's world-readable /proc/<pid>/task/*/comm. Nothing starts in the JVM.",
+      "services": {
+        "control-api": {
+          "container_pid": 3979212,
+          "cgroupns_mode": "private",
+          "pid": 3979290,
+          "comm": "java",
+          "cgroup_ns": null,
+          "runner_cgroup_ns": "cgroup:[4026531835]",
+          "cgroup_ns_error": "Permission denied",
+          "cgroup_inside": "0::/",
+          "cgroup_host": "0::/system.slice/docker-144831d7470c0433d643fb17e5bf90fa65b2d8a1b444b909124b157b0a090f7d.scope",
+          "private_cgroup_namespace": true,
+          "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+          "threads_total": 27,
+          "threads": {}
+        },
+        "gateway-a": {
+          "container_pid": 3979845,
+          "cgroupns_mode": "private",
+          "pid": 3979937,
+          "comm": "java",
+          "cgroup_ns": null,
+          "runner_cgroup_ns": "cgroup:[4026531835]",
+          "cgroup_ns_error": "Permission denied",
+          "cgroup_inside": "0::/",
+          "cgroup_host": "0::/system.slice/docker-60c8bd7e5c03c766f201de19f1a0d3b9c999df750517c1aa61650d588d90b83f.scope",
+          "private_cgroup_namespace": true,
+          "private_by": "docker exec cat /proc/self/cgroup and CgroupnsMode",
+          "threads_total": 30,
+          "threads": {}
+        }
+      }
+    },
+    "variant": "B",
+    "images": "docs/evidence/2026-12-07-phase5-instruments-2/images/images.json",
+    "void": false,
+    "variant_image_ids": {
+      "fleetrelay-perf-control-api:go-5ef62b773c90": "sha256:a8448b03dd273118a8c9463d8d13dc94bee33326b3d37b648ba43a2430d69d8a",
+      "fleetrelay-perf-control-api:java-5ef62b773c90": "sha256:f355a18a8d33e07cf2d706d281a8bd43066db2deced30f79c1fe84bb7ba83dcc",
+      "fleetrelay-perf-stream-gateway:go-5ef62b773c90": "sha256:c77c15b6e72883d236720347e0f78d4776ed905bbb5f5453b3c1b8938db8cdc5",
+      "fleetrelay-perf-stream-gateway:java-5ef62b773c90": "sha256:9ddf009df3875838eddc9e2cc54ec6d7ae16d5a492483f868175aefe23b38dd3",
+      "fleetrelay-perf-dispatcher:go-5ef62b773c90": "sha256:c237040740e3b1d3325465e8bc77e042664c1ff489230ecaa2c030cf808fd205",
+      "fleetrelay-perf-dispatcher:java-5ef62b773c90": "sha256:ff12ca0156aba54ad9f7efdef975b0c6039093c6b8a754124f73fd0fc6ccc6f5",
+      "fleetrelay-perf-device-sim:go-5ef62b773c90": "sha256:6539ccfd42ab4a7553c117d181af822a930f68862fb2f111c5f773579f66383f",
+      "fleetrelay-perf-device-sim:java-5ef62b773c90": "sha256:e4d27b705356ec1bf15d1243dd47263f16ee24cb53b4a16d8de224077e7d0422"
+    },
+    "pair": 0
+  }
+]

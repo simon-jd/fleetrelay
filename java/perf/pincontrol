@@ -1,0 +1,725 @@
+#!/usr/bin/env python3
+"""Pinning positive control: does a JFR recording with a given settings file and threshold show pinned virtual threads?
+
+A recording without jdk.VirtualThreadPinned events means "no pinning" only if the same settings could have shown one.
+This command runs the committed fixture (java/perf/pincontrol-fixture/: PinControl.java compiled with --release 21
+into pincontrol.jar, its digests in fixture.json) with a runtime image's own java, records it with the settings of a
+committed .jfc file and a pinned-event threshold, reads the recording with the host's JDK 25 jfr tool and reports the
+jdk.VirtualThreadPinned events per fixture case:
+
+  monitor-park   virtual threads sleep 50 ms while holding a synchronized monitor;
+  class-init     virtual threads sleep 50 ms inside class initializers (pinned on every JDK version);
+  monitor-entry  virtual threads (parallelism + 2 of them) block entering a monitor a sleeping platform thread
+                 holds for 200 ms, with the carrier counts before, at peak and after and the delay of a probe
+                 virtual thread started 20 ms later (Java 21 reports no pinned event for a blocked monitor entry;
+                 the probe delay shows the cost anyway).
+
+The fixture runs twice, in two containers with the same limits and recording settings: once with the lab default
+(no scheduler property, so one carrier under one CPU; this is the setting the gateways run in) and once with
+-Djdk.virtualThreadScheduler.parallelism=2 -Djdk.virtualThreadScheduler.maxPoolSize=2 (two carriers under one CPU,
+four contenders). The monitor-entry case is reported for both settings: "monitor-entry" (lab default) and
+"monitor-entry-p2" (parallelism 2), each with its JVM options; the first run's monitor-park and class-init cases
+are the reported ones, the second run's events in those cases are counted only.
+
+Usage:
+  java/perf/pincontrol --image IMAGE --settings PATH.jfc --threshold 20ms --label LABEL [--out DIR]
+                       [--ledger PATH] [--lock PATH] [--lock-timeout S]
+
+  --image      a local image with java on its PATH (never pulled here); its id is recorded
+  --settings   a .jfc file inside this repository that git takes in (tracked, or untracked and not ignored)
+               and no ignore rule matches (check_settings_path); its
+               event settings become -XX:StartFlightRecording:settings=none,+<event>#<setting>=<value> options,
+               the same translation as the phase-5 JVM-record collector
+  --threshold  jdk.VirtualThreadPinned#threshold for this run (digits and ns, us, ms or s, no white space); it
+               replaces the file's threshold. When the file does not enable the event, nothing is added and every
+               case reports "not enabled" (decided from the file, never from an event count of zero)
+  --label      [a-z0-9][a-z0-9-]{0,62}; labkit's label, ledger and output-directory rules apply (runner "perf")
+  --out        attempt directory (default labkit's default for the label)
+
+Containers: frj-<label>-version (java -version), frj-<label>-fixture and frj-<label>-fixture-p2 (the two
+recordings), each with --cpus 1, --memory 256m (no swap), --pids-limit 512, --network none, all capabilities
+dropped and no-new-privileges; each fixture container's HostConfig and java arguments are read back and must show
+those limits and exactly its setting's JVM options before it starts; the jar is mounted read-only; the recording is
+copied out with docker cp after the fixture exits. Every container is removed on every exit path
+(labkit.run_attempt cleanup); anything named frj-<label>- left afterwards is a residue (exit 2). A run refuses to
+start when such a container already exists, and never removes a container it did not create.
+
+Output in the attempt directory: run.json (labkit's attempt record plus "pincontrol": image id, java -version
+text and major version, settings path, SHA-256 and whether the pinned event is enabled, threshold, the recording
+option, fixture digests, recording digest and size, per-case events, reasons, blocking operations, top frames,
+durations and the expectation; for both monitor-entry settings also the JVM options, the holder's kind and hold,
+the carrier counts and the probe delay; "p2_run" holds the second run's container, arguments, exit, header,
+recording digests and the events it recorded outside its monitor-entry case), java-version.txt, fixture.log and
+fixture-p2.log (the fixture's output), recording.jfr.gz, recording.print.json.gz, recording-p2.jfr.gz and
+recording-p2.print.json.gz (gzip, mtime 0).
+
+Expectations (reported, never adjusted):
+  monitor-park and class-init, with the event enabled and a threshold below the 50 ms park: Java 21 to 23 record
+  events in both; Java 24 and later record none in monitor-park (or only events whose reason does not name a
+  monitor) and events in class-init;
+  monitor-entry, both settings, whatever the threshold: Java 21 to 23 record no pinned event and the probe is
+  delayed by at least half of the hold left when it starts (blocked entries keep every carrier); Java 24 and later
+  delay the probe by less than that (blocked entries unmount);
+  with the event not enabled, every case expects "not enabled" (no event), and monitor-entry keeps its probe-delay
+  expectation, which does not depend on the recording.
+
+Exit codes: 0 both fixture runs ran and both recordings were read (whether or not the expectations hold: see
+pincontrol.expectations_hold); 1 a fixture run failed (non-zero exit, a case line missing, the second run's header
+or case not showing parallelism 2, no recording); 2 a refused
+argument or settings file, a missing image, a fixture whose digests differ from fixture.json, no JDK 25 jfr tool on
+the host, a Docker error, a signal, or a residue.
+"""
+import argparse
+import datetime as dt
+import gzip
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "java" / "scripts"))
+import harness  # noqa: E402
+import labkit  # noqa: E402
+sys.path.insert(0, str(ROOT / "java" / "perf"))
+import jvmrec  # noqa: E402
+
+SetupError = labkit.SetupError
+CheckFailed = labkit.CheckFailed
+
+RUNNER = "perf"
+FIXTURE_DIR = ROOT / "java" / "perf" / "pincontrol-fixture"
+FIXTURE_JAR = FIXTURE_DIR / "pincontrol.jar"
+FIXTURE_SOURCE = FIXTURE_DIR / "PinControl.java"
+FIXTURE_MANIFEST = FIXTURE_DIR / "fixture.json"
+PARK_MS = 50
+PINNED = "jdk.VirtualThreadPinned"
+CASES = ("monitor-park", "class-init", "monitor-entry")
+P2_CASE = "monitor-entry-p2"
+REPORTED_CASES = CASES + (P2_CASE,)
+# The two settings of the monitor-entry case: the lab default, and two carriers under one CPU.
+P2_JVM_OPTIONS = ("-Djdk.virtualThreadScheduler.parallelism=2", "-Djdk.virtualThreadScheduler.maxPoolSize=2")
+SETTINGS = {
+    "lab-default": {"container": "fixture", "jvm_options": (), "case": "monitor-entry", "suffix": ""},
+    "parallelism-2": {"container": "fixture-p2", "jvm_options": P2_JVM_OPTIONS, "case": P2_CASE, "suffix": "-p2"},
+}
+# What the fixture's monitor-entry case does (PinControl.monitorEntry): a platform thread holds the monitor and
+# sleeps for 4 x PARK_MS; the probe virtual thread starts PROBE_OFFSET_MS after the contenders.
+HOLDER = "platform-sleep"
+PROBE_OFFSET_MS = 20
+LINE_PREFIX = "frj-pincontrol "
+CONTAINER_JAR = "/frj/pincontrol.jar"
+CONTAINER_RECORDING = "/tmp/frj-pincontrol.jfr"
+LAB_CPUS = "1"
+LAB_MEMORY = "256m"
+LAB_PIDS = "512"
+# docker inspect values of the fixture container that must equal the requested limits before it starts.
+LIMITS_FORMAT = ("{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} "
+                 "{{.HostConfig.PidsLimit}} {{.HostConfig.NetworkMode}}")
+EXPECTED_LIMITS = {"nano_cpus": "1000000000", "memory": "268435456", "memory_swap": "268435456",
+                   "pids_limit": LAB_PIDS, "network_mode": "none"}
+FIXTURE_TIMEOUT_S = 180
+DOCKER_TIMEOUT_S = 120
+THRESHOLD_RE = re.compile(r"^(0|[1-9][0-9]{0,6})(ns|us|ms|s)$")
+UNIT_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1000.0}
+NOT_ENABLED = "not enabled"
+# Frames of the JDK's own parking and sleeping code; the pinned event's stack starts inside them.
+RUNTIME_FRAME_PREFIXES = ("java.lang.VirtualThread", "java.lang.Thread.", "jdk.internal.",
+                          "java.util.concurrent.locks.LockSupport.")
+
+
+# --- arguments ---------------------------------------------------------------------------------------------------
+
+def threshold_ms(text):
+    """Milliseconds of a JFR threshold written as digits and a unit (0ms, 1ms, 20ms, 500us); ValueError otherwise."""
+    match = THRESHOLD_RE.match(str(text))
+    if not match:
+        raise ValueError(f"threshold must be digits and ns, us, ms or s without white space, got {text!r}")
+    return int(match.group(1)) * UNIT_MS[match.group(2)]
+
+
+def _threshold_arg(text):
+    try:
+        threshold_ms(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc))
+    return text
+
+
+def _label_arg(text):
+    if not harness.LABEL_RE.match(text or ""):
+        raise argparse.ArgumentTypeError(f"label must match {harness.LABEL_RE.pattern}, got {text!r}")
+    return text
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="pincontrol", description="Pinning positive control (see the module doc).")
+    p.add_argument("--image", required=True)
+    p.add_argument("--settings", required=True, help="repository-relative .jfc, tracked and not ignored")
+    p.add_argument("--threshold", required=True, type=_threshold_arg)
+    p.add_argument("--label", required=True, type=_label_arg)
+    p.add_argument("--out")
+    p.add_argument("--ledger")
+    p.add_argument("--lock")
+    p.add_argument("--lock-timeout", type=float, default=3600)
+    return p
+
+
+# --- settings file -----------------------------------------------------------------------------------------------
+
+def check_settings_path(root, value, run=None):
+    """(absolute path, repository-relative path) of a settings file the settings-file rule accepts, else SetupError.
+
+    The rule is item 5a's, applied by jvmrec.check_settings_file (P5-15 AM3.1): a repository-relative path to a
+    regular file inside the repository (no link, no `..`), tracked or untracked and not ignored by git. `run` is
+    unused (kept for the callers' signature)."""
+    try:
+        entry = jvmrec.check_settings_file(value, root=root)
+    except ValueError as exc:
+        raise SetupError(str(exc)) from exc
+    return pathlib.Path(root).resolve() / entry["path"], entry["path"]
+
+
+def jfc_settings(path):
+    """[(event, setting, value)] from a .jfc file, in file order. Refuses a value with white space or a comma, a
+    control element, and a file without settings (the phase-5 JVM-record collector's rule)."""
+    root = ET.parse(path).getroot()
+    found = []
+    for event in root.iter("event"):
+        name = event.get("name") or ""
+        if not re.fullmatch(r"[A-Za-z0-9_.]+", name):
+            raise ValueError(f"{path}: bad event name {name!r}")
+        for setting in event.findall("setting"):
+            key = setting.get("name") or ""
+            value = (setting.text or "").strip()
+            if setting.get("control"):
+                raise ValueError(f"{path}: {name}#{key} uses a control; write the value itself")
+            if not re.fullmatch(r"[A-Za-z0-9_]+", key) or not value or re.search(r"[\s,]", value):
+                raise ValueError(f"{path}: {name}#{key}={value!r} is not a single token")
+            found.append((name, key, value))
+    if not found:
+        raise ValueError(f"{path}: no event settings")
+    return found
+
+
+def pinned_settings(entries):
+    """The settings the file gives jdk.VirtualThreadPinned (the last value of a repeated setting wins)."""
+    return {key: value for event, key, value in entries if event == PINNED}
+
+
+def pinned_enabled(entries):
+    """True only when the file sets jdk.VirtualThreadPinned#enabled=true. With settings=none an event the file does
+    not enable is not recorded, so a missing or false enabled setting means the recording cannot show the event."""
+    return pinned_settings(entries).get("enabled") == "true"
+
+
+def recording_option(entries, threshold, recording=CONTAINER_RECORDING):
+    """(the -XX:StartFlightRecording option, whether the threshold was applied). The file's settings in file order,
+    the pinned event's own threshold dropped and the run's threshold appended when the event is enabled."""
+    enabled = pinned_enabled(entries)
+    tokens = [f"+{event}#{key}={value}" for event, key, value in entries
+              if not (enabled and event == PINNED and key == "threshold")]
+    if enabled:
+        tokens.append(f"+{PINNED}#threshold={threshold}")
+    option = (f"-XX:StartFlightRecording:name=frj,settings=none,dumponexit=true,filename={recording},"
+              + ",".join(tokens))
+    if re.search(r"\s", option):
+        raise ValueError("the recording option must be a single token")
+    return option, enabled
+
+
+# --- fixture -----------------------------------------------------------------------------------------------------
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fixture_digests(manifest=FIXTURE_MANIFEST, jar=FIXTURE_JAR, source=FIXTURE_SOURCE):
+    """The fixture's recorded and actual digests; SetupError when either file differs from fixture.json."""
+    recorded = json.loads(pathlib.Path(manifest).read_text())
+    actual = {"source": sha256_bytes(pathlib.Path(source).read_bytes()),
+              "jar": sha256_bytes(pathlib.Path(jar).read_bytes())}
+    for key in ("source", "jar"):
+        if recorded[key]["sha256"] != actual[key]:
+            raise SetupError(f"fixture {key} SHA-256 {actual[key]} differs from fixture.json "
+                             f"{recorded[key]['sha256']}; rebuild with generate.py")
+    return {"jar_sha256": actual["jar"], "source_sha256": actual["source"], "release": recorded.get("release"),
+            "javac": recorded.get("javac")}
+
+
+def parse_fixture_output(text):
+    """{"header": {...}, "cases": {case: {...}}, "done": bool} from the fixture's output lines."""
+    header, cases, done = None, {}, False
+    for line in text.splitlines():
+        if not line.startswith(LINE_PREFIX):
+            continue
+        try:
+            item = json.loads(line[len(LINE_PREFIX):])
+        except ValueError:
+            continue
+        if item.get("fixture") == "pincontrol":
+            header = item
+        elif item.get("done") is True:
+            done = True
+        elif item.get("case") in CASES:
+            cases[item["case"]] = item
+    return {"header": header, "cases": cases, "done": done}
+
+
+def java_major(version_text):
+    """The feature release of a `java -version` text or a java.runtime.version value (21 for 21.0.5+11-LTS)."""
+    match = re.search(r'version "(\d+)(?:[.\-+"])', version_text or "") or re.match(r"(\d+)", version_text or "")
+    return int(match.group(1)) if match else None
+
+
+# --- recording ---------------------------------------------------------------------------------------------------
+
+ISO_DURATION = re.compile(r"^PT(?:(?P<h>\d+)H)?(?:(?P<m>\d+)M)?(?:(?P<s>\d+(?:\.\d+)?)S)?$")
+JFR_TIME = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)$")
+
+
+def duration_ms(text):
+    match = ISO_DURATION.match(str(text))
+    if not match:
+        raise ValueError(f"not a JFR duration: {text!r}")
+    return (int(match.group("h") or 0) * 3600 + int(match.group("m") or 0) * 60
+            + float(match.group("s") or 0)) * 1000.0
+
+
+def epoch_ns(text):
+    """Nanoseconds since the epoch of a startTime as `jfr print --json` writes it."""
+    match = JFR_TIME.match(str(text))
+    if not match:
+        raise ValueError(f"not a JFR time: {text!r}")
+    zone = "+00:00" if match.group(3) == "Z" else match.group(3)
+    seconds = int(dt.datetime.fromisoformat(match.group(1) + zone).timestamp())
+    return seconds * 1_000_000_000 + int((match.group(2) or "").ljust(9, "0"))
+
+
+def _frame_name(frame):
+    method = frame.get("method") or {}
+    owner = ((method.get("type") or {}).get("name") or "?").replace("/", ".")
+    line = frame.get("lineNumber")
+    return f"{owner}.{method.get('name', '?')}" + (f":{line}" if line not in (None, -1) else "")
+
+
+def top_frame(event):
+    """The first frame outside the JDK's parking and sleeping code, or the deepest frame when every frame is inside
+    it (the walk stops at a VM call such as a class initializer; the pinned reason then names the cause)."""
+    frames = ((event.get("values") or {}).get("stackTrace") or {}).get("frames") or []
+    names = [_frame_name(f) for f in frames]
+    for name in names:
+        if not name.startswith(RUNTIME_FRAME_PREFIXES):
+            return name
+    return names[-1] if names else None
+
+
+def pinned_events(document):
+    events = ((document or {}).get("recording") or {}).get("events")
+    if not isinstance(events, list):
+        raise ValueError("not the JSON of jfr print --json")
+    return [e for e in events if e.get("type") == PINNED]
+
+
+def case_of(event, windows):
+    """The case an event belongs to: by its virtual thread's name (<case>-<n>), else by the case window that holds
+    its start time, else None."""
+    values = event.get("values") or {}
+    name = ((values.get("eventThread") or {}).get("javaName")) or ""
+    for case in CASES:
+        if name.startswith(case + "-"):
+            return case
+    try:
+        start = epoch_ns(values.get("startTime"))
+    except ValueError:
+        return None
+    for case, (low, high) in windows.items():
+        if low <= start <= high:
+            return case
+    return None
+
+
+def _ranked(values):
+    table = {}
+    for value in values:
+        table[value] = table.get(value, 0) + 1
+    return dict(sorted(table.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def summarize_events(events):
+    durations = sorted(duration_ms((e.get("values") or {}).get("duration")) for e in events)
+    values = [e.get("values") or {} for e in events]
+    return {
+        "events": len(events),
+        "duration_ms": {"min": durations[0], "max": durations[-1], "sum": sum(durations)} if durations else None,
+        "reasons": _ranked(v.get("pinnedReason") or "(not recorded)" for v in values),
+        "blocking_operations": _ranked(v.get("blockingOperation") or "(not recorded)" for v in values),
+        "top_frames": _ranked(top_frame(e) or "(no stack trace)" for e in events),
+        "threads": sorted({(v.get("eventThread") or {}).get("javaName") or "?" for v in values}),
+    }
+
+
+def probe_delay_cut_ms(line):
+    """Half of the hold left when the probe starts: a probe delayed at least this long waited for the holder."""
+    hold = line.get("hold_ms")
+    return None if hold is None else (hold - PROBE_OFFSET_MS) / 2.0
+
+
+def entry_expectation(major, enabled, summary, line):
+    """(what is expected, whether it holds) for the monitor-entry case in either setting. Java 21 to 23: no pinned
+    event and the probe delayed by at least the cut; Java 24 and later: the probe delayed by less than the cut.
+    The probe part applies whether or not the event is enabled; with the event not enabled no event is expected."""
+    cut, delay = probe_delay_cut_ms(line), line.get("probe_delay_ms")
+    if major is None or cut is None or delay is None:
+        return "unknown Java version or no probe delay", None
+    if major < 24:
+        text = (f"no pinned event, and the probe delayed by at least {cut:g} ms (half of the hold left when it "
+                f"starts; Java 21 to 23 keep a carrier for each blocked monitor entry and report no pinned event)")
+        holds = summary["events"] == 0 and delay >= cut
+    else:
+        text = (f"the probe delayed by less than {cut:g} ms (half of the hold left when it starts; Java 24 and "
+                f"later unmount a blocked monitor entry)")
+        holds = delay < cut and (enabled or summary["events"] == 0)
+    if not enabled:
+        return f"{NOT_ENABLED}; {text}", holds
+    return text, holds
+
+
+def expectation(case, major, enabled, threshold, summary, park_ms=PARK_MS, line=None):
+    """(what is expected, whether it holds: True, False or None when nothing is expected)."""
+    if case == "monitor-entry":
+        return entry_expectation(major, enabled, summary, line or {})
+    if not enabled:
+        return NOT_ENABLED, summary["events"] == 0
+    if threshold_ms(threshold) >= park_ms:
+        return f"none expected: the threshold is not below the fixture's {park_ms} ms park", None
+    if major is None:
+        return "unknown Java version", None
+    if case == "class-init":
+        return "pinned events", summary["events"] > 0
+    if major < 24:
+        return "pinned events (Java 21 to 23 pin a virtual thread that parks holding a monitor)", summary["events"] > 0
+    monitor_reasons = [r for r in summary["reasons"] if "monitor" in r.lower()]
+    return ("no pinned event, or only events whose reason does not name a monitor (Java 24 and later)",
+            summary["events"] == 0 or not monitor_reasons)
+
+
+def report_cases(document, fixture, major, enabled, threshold, setting="lab-default"):
+    """Per-case results of one fixture run (the run's setting recorded with its monitor-entry case) and the number
+    of pinned events outside every case."""
+    windows = {case: (item["start_epoch_ns"], item["end_epoch_ns"]) for case, item in fixture["cases"].items()}
+    by_case = {case: [] for case in CASES}
+    outside = 0
+    for event in pinned_events(document):
+        case = case_of(event, windows)
+        if case is None:
+            outside += 1
+        else:
+            by_case[case].append(event)
+    cases = {}
+    for case in CASES:
+        summary = summarize_events(by_case[case])
+        line = fixture["cases"].get(case) or {}
+        expected, holds = expectation(case, major, enabled, threshold, summary, line=line)
+        summary.update(
+            finding=NOT_ENABLED if not enabled else ("pinned events recorded" if summary["events"]
+                                                     else "no pinned event at this threshold"),
+            expected=expected, holds=holds,
+            window={"start_epoch_ns": line.get("start_epoch_ns"), "end_epoch_ns": line.get("end_epoch_ns")},
+            fixture_threads=line.get("threads"), observed_carriers=line.get("observed_carriers"))
+        if case == "monitor-entry":
+            summary["carriers"] = {key: line.get(key) for key in (
+                "parallelism", "contenders", "hold_ms", "carriers_before", "carriers_peak", "carriers_after",
+                "probe_delay_ms")}
+            cut = probe_delay_cut_ms(line)
+            summary.update(
+                setting=setting, jvm_options=list(SETTINGS[setting]["jvm_options"]), holder=HOLDER,
+                hold_ms=line.get("hold_ms"), probe_offset_ms=PROBE_OFFSET_MS, probe_delay_ms=line.get("probe_delay_ms"),
+                probe_delay_cut_ms=cut,
+                probe_delayed=None if cut is None or line.get("probe_delay_ms") is None
+                else line["probe_delay_ms"] >= cut)
+        cases[case] = summary
+    return cases, outside
+
+
+def report_p2(document, fixture, major, enabled, threshold):
+    """(the monitor-entry-p2 case, the second run's pinned events per other case, its events outside every case)."""
+    cases, outside = report_cases(document, fixture, major, enabled, threshold, setting="parallelism-2")
+    others = {case: cases[case]["events"] for case in CASES if case != "monitor-entry"}
+    return cases["monitor-entry"], others, outside
+
+
+# --- host jfr tool -----------------------------------------------------------------------------------------------
+
+def jfr_command(java):
+    """The jfr tool of that JDK: bin/jfr when the JDK has it, else the jdk.jfr module's main class."""
+    tool = pathlib.Path(java).resolve().parent / "jfr"
+    if os.access(tool, os.X_OK):
+        return [str(tool)]
+    return [str(java), "-m", "jdk.jfr/jdk.jfr.internal.tool.Main"]
+
+
+def host_jfr():
+    try:
+        return jfr_command(harness.resolve_java())
+    except SystemExit as exc:
+        raise SetupError(f"no JDK 25 jfr tool on the host: {exc}")
+
+
+def jfr_print(path, command, capture):
+    """(parsed JSON, tool version) of `jfr print --json --events jdk.VirtualThreadPinned path`."""
+    code, out, err = capture(command + ["version"], 120)
+    version = (out or err).strip()
+    code, out, err = capture(command + ["print", "--json", "--events", PINNED, str(path)], 600)
+    if code != 0:
+        raise SetupError(f"jfr print exited {code}: {err.strip()[:500]}")
+    return json.loads(out), version
+
+
+# --- containers --------------------------------------------------------------------------------------------------
+
+def container_names(label):
+    return {"version": f"frj-{label}-version", "fixture": f"frj-{label}-fixture",
+            "fixture-p2": f"frj-{label}-fixture-p2"}
+
+
+def lab_flags(name):
+    return ["--name", name, "--cpus", LAB_CPUS, "--memory", LAB_MEMORY, "--memory-swap", LAB_MEMORY,
+            "--pids-limit", LAB_PIDS, "--network", "none", "--cap-drop", "ALL", "--security-opt",
+            "no-new-privileges", "--entrypoint", "java"]
+
+
+def version_command(image, label):
+    return ["docker", "run", *lab_flags(container_names(label)["version"]), image, "-version"]
+
+
+def fixture_java_args(option, setting="lab-default"):
+    """The java arguments of a fixture run: the setting's JVM options, the recording option, the jar and the park."""
+    return [*SETTINGS[setting]["jvm_options"], option, "-jar", CONTAINER_JAR, str(PARK_MS)]
+
+
+def fixture_create_command(image, label, option, jar=FIXTURE_JAR, setting="lab-default"):
+    return ["docker", "create", *lab_flags(container_names(label)[SETTINGS[setting]["container"]]),
+            "--mount", f"type=bind,source={jar},target={CONTAINER_JAR},readonly",
+            image, *fixture_java_args(option, setting)]
+
+
+def existing_containers(label, capture):
+    prefix = f"frj-{label}-"
+    code, out, err = capture(["docker", "ps", "-a", "--filter", f"name={prefix}", "--format", "{{.Names}}"],
+                             DOCKER_TIMEOUT_S)
+    if code != 0:
+        raise SetupError(f"docker ps failed: {err.strip()}")
+    return sorted(n for n in out.split() if n.startswith(prefix))
+
+
+def remove_containers(label, capture, created):
+    """Remove the containers this attempt created; every frj-<label>- name still present afterwards is a residue."""
+    problems = []
+    for name in sorted(created):
+        capture(["docker", "rm", "-f", name], DOCKER_TIMEOUT_S)
+    try:
+        left = existing_containers(label, capture)
+    except SetupError as exc:
+        return [str(exc)]
+    problems.extend(f"container {name} left after cleanup" for name in left)
+    return problems
+
+
+def _hide_root(text):
+    return str(text).replace(str(ROOT), "<repository>")
+
+
+def store_gzip(data, path):
+    packed = gzip.compress(data, compresslevel=9, mtime=0)
+    pathlib.Path(path).write_bytes(packed)
+    return {"file": pathlib.Path(path).name, "sha256": sha256_bytes(packed), "bytes": len(packed),
+            "raw_sha256": sha256_bytes(data), "raw_bytes": len(data)}
+
+
+# --- the attempt -------------------------------------------------------------------------------------------------
+
+def run_fixture(attempt, args, setting, option, capture, created, jfr):
+    """Run the fixture once in the given setting's container and read its recording: (record, parsed fixture
+    output, jfr print document). The record holds the container's verified limits and java arguments, its exit, the
+    fixture's header and the recording digests; it is saved into run.json as each step completes."""
+    out, label = attempt.out, args.label
+    spec = SETTINGS[setting]
+    suffix = spec["suffix"]
+    name = container_names(label)[spec["container"]]
+    # The lab-default run's record goes into run.json's pincontrol object itself (its setting and JVM options are in
+    # the monitor-entry case); the parallelism-2 run's record is pincontrol.p2_run.
+    if setting == "lab-default":
+        record = {}
+        target = attempt.record["pincontrol"]
+    else:
+        record = {"setting": setting, "container": name, "jvm_options": list(spec["jvm_options"])}
+        target = attempt.record["pincontrol"]["p2_run"] = record
+    fixture_log = out / f"fixture{suffix}.log"
+    with attempt.stage(f"fixture{suffix}", fixture_log):
+        created.add(name)
+        code, cout, cerr = capture(fixture_create_command(args.image, label, option, setting=setting),
+                                   DOCKER_TIMEOUT_S)
+        if code != 0:
+            raise SetupError(f"docker create failed: {_hide_root(cerr.strip())[:500]}")
+        code, limits_out, err = capture(["docker", "inspect", "--format", LIMITS_FORMAT, name], DOCKER_TIMEOUT_S)
+        seen = dict(zip(EXPECTED_LIMITS, limits_out.split()))
+        record["verified_limits"] = seen
+        if code != 0 or seen != EXPECTED_LIMITS:
+            raise SetupError(f"{name} limits {seen} differ from {EXPECTED_LIMITS}")
+        code, args_out, err = capture(["docker", "inspect", "--format", "{{json .Args}}", name], DOCKER_TIMEOUT_S)
+        try:
+            java_args = json.loads(args_out) if code == 0 else None
+        except ValueError:
+            java_args = None
+        wanted = fixture_java_args(option, setting)
+        record["verified_java_args"] = java_args == wanted
+        if java_args != wanted:
+            raise SetupError(f"{name} java arguments {java_args} differ from {wanted}")
+        code, sout, serr = capture(["docker", "start", "-a", name], FIXTURE_TIMEOUT_S)
+        output = sout if sout.endswith("\n") or not sout else sout + "\n"
+        output += serr
+        fixture_log.write_text(output)
+        _, state, _ = capture(["docker", "inspect", "--format", "{{.State.ExitCode}} {{.State.OOMKilled}}", name],
+                              DOCKER_TIMEOUT_S)
+        record["fixture_exit"] = {"start_exit_code": code, "state": state.strip()}
+        fixture = parse_fixture_output(output)
+        record["fixture_header"] = fixture["header"]
+        target.update(record)
+        attempt.save()
+        missing = [case for case in CASES if case not in fixture["cases"]]
+        if code != 0 or missing or not fixture["done"] or fixture["header"] is None:
+            raise CheckFailed(f"{name}: fixture exit {code}, cases missing {missing}, done {fixture['done']}")
+        if setting == "parallelism-2":
+            seen_parallelism = (fixture["header"].get("parallelism_property"),
+                                fixture["cases"]["monitor-entry"].get("parallelism"))
+            if seen_parallelism != ("2", 2):
+                raise CheckFailed(f"{name}: the fixture saw parallelism {seen_parallelism}, not the option's 2")
+
+    raw = out / f"recording{suffix}.jfr"
+    with attempt.stage(f"recording{suffix}"):
+        code, _, err = capture(["docker", "cp", f"{name}:{CONTAINER_RECORDING}", str(raw)], DOCKER_TIMEOUT_S)
+        if code != 0 or not raw.is_file():
+            raise CheckFailed(f"no recording at {CONTAINER_RECORDING} in {name}: {_hide_root(err.strip())[:300]}")
+        data = raw.read_bytes()
+        record["recording"] = store_gzip(data, out / f"recording{suffix}.jfr.gz")
+        try:
+            document, version = jfr_print(raw, jfr, capture)
+        finally:
+            raw.unlink()
+        text = json.dumps(document, indent=1, sort_keys=True).encode()
+        record["recording_print"] = store_gzip(text, out / f"recording{suffix}.print.json.gz")
+        record["jfr_tool_version"] = version
+        target.update(record)
+        attempt.save()
+    return record, fixture, document
+
+
+def run_body(attempt, args, settings_path, settings_rel, capture, created, jfr=None):
+    out = attempt.out
+    label = args.label
+    record = attempt.record
+
+    with attempt.stage("preflight"):
+        if existing_containers(label, capture):
+            raise SetupError(f"containers named frj-{label}-* already exist")
+        code, image_out, err = capture(["docker", "image", "inspect", "--format", "{{.Id}}", args.image],
+                                       DOCKER_TIMEOUT_S)
+        if code != 0 or not image_out.strip():
+            raise SetupError(f"image {args.image} is not present locally (pull it first): {err.strip()[:300]}")
+        fixture_info = fixture_digests()
+        data = settings_path.read_bytes()
+        entries = jfc_settings(settings_path)
+        option, enabled = recording_option(entries, args.threshold)
+        jfr = jfr or host_jfr()
+        result = {
+            "image": args.image,
+            "image_id": image_out.strip(),
+            "settings": {"path": settings_rel, "sha256": sha256_bytes(data),
+                         "pinned_event_enabled": enabled,
+                         "pinned_event_settings": pinned_settings(entries)},
+            "threshold": args.threshold,
+            "threshold_applied": enabled,
+            "recording_option": option,
+            "park_ms": PARK_MS,
+            "fixture": fixture_info,
+            "limits": {"cpus": LAB_CPUS, "memory": LAB_MEMORY, "memory_swap": LAB_MEMORY, "pids": LAB_PIDS,
+                       "network": "none"},
+            "containers": container_names(label),
+        }
+        record["pincontrol"] = result
+        attempt.save()
+
+    version_log = out / "java-version.txt"
+    with attempt.stage("java-version", version_log):
+        created.add(container_names(label)["version"])
+        code, vout, verr = capture(version_command(args.image, label), DOCKER_TIMEOUT_S)
+        version_log.write_text(vout + verr)
+        capture(["docker", "rm", "-f", container_names(label)["version"]], DOCKER_TIMEOUT_S)
+        if code != 0:
+            raise SetupError(f"java -version in {args.image} exited {code}")
+        lines = [ln for ln in (vout + verr).splitlines() if ln.strip() and not ln.startswith("Picked up ")]
+        result["java_version"] = "\n".join(lines)
+        result["java_major"] = java_major(result["java_version"])
+        attempt.save()
+
+    runs = {}
+    for setting in SETTINGS:
+        runs[setting] = run_fixture(attempt, args, setting, option, capture, created, jfr)
+    _, fixture, document = runs["lab-default"]  # its record is already in result
+    p2_record, p2_fixture, p2_document = runs["parallelism-2"]
+
+    with attempt.stage("report"):
+        major = result["java_major"] or java_major((fixture["header"] or {}).get("java_runtime_version"))
+        cases, outside = report_cases(document, fixture, major, enabled, args.threshold)
+        p2_case, p2_others, p2_outside = report_p2(p2_document, p2_fixture, major, enabled, args.threshold)
+        cases[P2_CASE] = p2_case
+        p2_record.update(events_in_other_cases=p2_others, events_outside_cases=p2_outside)
+        result["cases"] = cases
+        result["events_outside_cases"] = outside
+        result["p2_run"] = p2_record
+        result["expectations_hold"] = all(c["holds"] is not False for c in cases.values())
+        attempt.save()
+    print(json.dumps({"label": label, "image_id": result["image_id"], "java_major": major,
+                      "pinned_event_enabled": enabled, "threshold": args.threshold,
+                      "events": {c: cases[c]["events"] for c in REPORTED_CASES},
+                      "probe_delay_ms": {c: cases[c]["probe_delay_ms"] for c in ("monitor-entry", P2_CASE)},
+                      "expectations_hold": result["expectations_hold"]}, sort_keys=True))
+    return 0
+
+
+def main(argv=None, capture=None, jfr=None):
+    args = parser().parse_args(argv)
+    try:
+        settings_path, settings_rel = check_settings_path(ROOT, args.settings)
+        jfc_settings(settings_path)
+        ledger = labkit.resolve_ledger(args.label, args.ledger)
+        out = pathlib.Path(args.out) if args.out else labkit.default_out(ROOT, RUNNER, args.label)
+        labkit.check_out_dir(ROOT, RUNNER, args.label, out)
+    except (SetupError, ValueError, ET.ParseError) as exc:
+        print(f"pincontrol: {exc}", file=sys.stderr)
+        return 2
+    extra = {"tool": "pincontrol", "image": args.image, "settings": settings_rel, "threshold": args.threshold}
+    attempt = labkit.Attempt(RUNNER, args.label, out, ROOT, ledger, extra=extra)
+    if capture is None:
+        def capture(command, timeout):
+            return labkit.capture(command, timeout=timeout, attempt=attempt)
+
+    created = set()
+
+    def body(current):
+        return run_body(current, args, settings_path, settings_rel, capture, created, jfr=jfr)
+
+    def cleanup(current):
+        return remove_containers(args.label, capture, created)
+
+    return labkit.run_attempt(attempt, body, cleanup, lock=labkit.lock_path(args.lock),
+                              lock_timeout=args.lock_timeout)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5,7 +5,8 @@ gateway and to its next acknowledged command.
 This module holds the queries and the computation, the measure callback (measure) and the runner entry:
 
   java/perf/failover.py run --label LABEL --images IMAGES [--side go|java] [--gateway gateway-a|gateway-b]
-                            [--warmup SECONDS] [--settle SECONDS] [--prereg P [--cell C]] [overrides]
+                            [--warmup SECONDS] [--settle SECONDS] [--prereg P [--cell C] [--variant A|B]] [overrides]
+  java/perf/failover.py pairs --label-prefix P --prereg F [--cell C] --images-a A --images-b B   (P5-15)
 
 `run` makes one perfkit attempt (java/perf/modecli.py: the phase-4 runner rules, the phase-5 label and prereg rules,
 the overrides); its parameters (mode failover, side, gateway, warmup_s, settle_s) are recorded in run.json and
@@ -355,14 +356,26 @@ def measure(gateway, warmup_s=30.0, settle_s=60.0, *, load=None, run=None, wall_
     return callback
 
 
+PAIR_PARAMETERS = ("gateway", "warmup_s", "settle_s")
+
+
+def measure_from_parameters(parameters):
+    """P5-15 pairs: the measure callback of a failover cell's parameters (exactly PAIR_PARAMETERS)."""
+    if sorted(parameters) != sorted(PAIR_PARAMETERS):
+        raise ValueError(f"a failover cell's parameters are {', '.join(PAIR_PARAMETERS)} (with mode, side, pairs "
+                         f"and first), got {sorted(parameters)}")
+    return measure(parameters["gateway"], parameters["warmup_s"], parameters["settle_s"])
+
+
 def main(argv=None):
-    """`run`: one failover attempt (see the module text)."""
+    """`run`: one failover attempt; `pairs` (P5-15): the AB/BA schedule of one prereg cell (see the module text)."""
     import argparse
     argv = list(_sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="failover.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     run_p = sub.add_parser("run", help="one failover attempt")
+    pairs_p = sub.add_parser("pairs", help="P5-15: the AB/BA schedule of one prereg cell")
     here = str(_pathlib.Path(__file__).resolve().parent)
     if here not in _sys.path:
         _sys.path.insert(0, here)
@@ -371,7 +384,10 @@ def main(argv=None):
     run_p.add_argument("--gateway", choices=GATEWAYS, default="gateway-a")
     run_p.add_argument("--warmup", type=float, default=30.0, help="seconds of load before the kill")
     run_p.add_argument("--settle", type=float, default=60.0, help="seconds of load after the kill")
+    modecli.add_pair_arguments(pairs_p)
     args = parser.parse_args(argv)
+    if args.cmd == "pairs":
+        return modecli.run_pairs(args, "failover", measure_from_parameters)
     try:
         callback = measure(args.gateway, args.warmup, args.settle)
     except ValueError as exc:

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Native memory under load (java/perf/jvmrec.py, record "native"): the JVM's native-memory tracking categories and
+     total, and the JDK's direct-buffer pool, each sampled once per period. jvmrec turns each period setting into the
+     preregistered period (1 to 60 s, default 1 s); the other values are used as written. jdk.NativeMemoryUsage and
+     jdk.NativeMemoryUsageTotal are emitted only with -XX:NativeMemoryTracking on, so the record "native" is refused
+     without the record "nmt". jdk.GCHeapSummary and jdk.MetaspaceSummary (heap and metaspace after each GC) have
+     no period and are recorded at every GC. -->
+<configuration version="2.0" label="frj-phase5-native"
+               description="Native memory categories, direct buffers, heap and metaspace after GC">
+  <event name="jdk.NativeMemoryUsage">
+    <setting name="enabled">true</setting>
+    <setting name="period">1s</setting>
+  </event>
+  <event name="jdk.NativeMemoryUsageTotal">
+    <setting name="enabled">true</setting>
+    <setting name="period">1s</setting>
+  </event>
+  <event name="jdk.DirectBufferStatistics">
+    <setting name="enabled">true</setting>
+    <setting name="period">1s</setting>
+  </event>
+  <event name="jdk.GCHeapSummary">
+    <setting name="enabled">true</setting>
+  </event>
+  <event name="jdk.MetaspaceSummary">
+    <setting name="enabled">true</setting>
+  </event>
+</configuration>

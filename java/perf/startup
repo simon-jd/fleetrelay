@@ -45,6 +45,35 @@ cgroups the same way, and uses container addresses only):
   running after --exit-timeout seconds is recorded with exited false and its /readyz status (a result, not a
   failure). PostgreSQL is unpaused before the repetition's stack is removed, on every path.
 Their parameters add stop_grace_s or exit_timeout_s to the ones compared with prereg.json.
+
+P5-15 adds a Java-only variant mode to every mode above: --images-a A.json --images-b B.json --prereg P [--cell C]
+in place of --images. A and B are two Java images files listing the same services (each with the Java images of
+control-api, the dispatcher and the gateway and the Go device simulator, which is the device side of every
+variant); one file given twice is an A/A cell. The files are images.json as java/perf/images writes it, including
+P5-2's variant files (records with variant, build_args, runtime, app_sha256 and the other variant fields, and records
+copied from the base set with from_base): the mode reads service, side, tag and image_id, and compares the Go
+device-simulator records of A and B by identity (service, side, tag, image_id, git_sha, fingerprint). The cell (or
+prereg.json) must be kind java-only or java-aa with
+variant_key image_set and variants A and B, each {"images": <repository-relative path>, "image_ids": {tag: id}}, so
+perfkit's prereg comparison takes each variant's image ids from its own file. Before the first container starts
+both variants are compared with prereg.json and with each other (perfkit.check_pair: the two differ in nothing but
+the image set). Repetitions follow perfkit's AB/BA pair order (--order AB starts pair 0 with A, BA with B; --reps is
+the number of pairs). Each repetition records its variant, its images file and that file's image ids, runs on that
+variant's images, and checks the image ids before docker start (images.json against docker image inspect) and after
+(the containers against the file). A repetition whose image id differs from its variant's file is void: it is
+recorded in startup.json with void true and the reason, and the attempt stops with exit 1. The go/java mode (with
+--images) is unchanged.
+
+P5-15 item 1a, in the variant mode: every application service container of the repetition's project gets perfkit's
+jvm_checks record (cgroup namespace and path as the JVM reads it, live threads per --thread-prefix, nothing started
+in the JVM) in its startup.json entry. service and first-command read it after the timed window, while the stack is
+still up. sigterm reads it after the service is ready and the stack is verified, and before the SIGTERM; if that
+read raises CheckFailed the stop is not timed (cleanup removes the container) and the void entry keeps the
+jvm_checks record. silent-pg reads it after the window: the measured service never becomes ready, an exited service
+records the error, an expectation on it is not met, and its dependencies are read after the window too.
+--thread-prefix PREFIX and --expect KEY=VALUE (perfkit's thread_prefixes and expect) are the cell's overrides,
+compared with prereg.json; an expectation the record does not meet voids the repetition like an image-id mismatch
+(void true, the reason, exit 1).
 """
 import argparse
 import json
@@ -76,6 +105,10 @@ SERVICE_PORTS = {
 # Inspect loop while docker start is in flight. Never sleep longer than this.
 ADDRESS_WAIT_S = 0.005
 ORDER_FIRST = {"AB": "go", "BA": "java"}
+# P5-15: the variant mode's pair order (perfkit.pairs with the variant letters).
+ORDER_FIRST_VARIANT = {"AB": "A", "BA": "B"}
+VARIANT_IMAGE_SERVICES = (("control-api", "java"), ("dispatcher", "java"), ("stream-gateway", "java"),
+                          ("device-sim", "go"))
 DEVICE_ID = "lab-device-1"
 TERMINAL_COMMAND = {"FAILED", "EXPIRED", "CANCELLED", "ACK_TIMEOUT"}
 
@@ -586,14 +619,73 @@ def service_create_argv(project, root, service):
     ]
 
 
+class ReadyStateVoid(CheckFailed):
+    """A variant-mode repetition whose measured container restarted or is not running once ready (P5-15 AM7.1).
+    `ready_state` holds the observed values for the void row."""
+
+    def __init__(self, message, ready_state):
+        super().__init__(message)
+        self.ready_state = ready_state
+
+
+def ready_state(cid, inspect):
+    """{"status": State.Status, "restart_count": RestartCount} of one container from `inspect(cid)`, read once the
+    measured service is ready (or the first command completed). A field docker inspect does not report is None."""
+    info = inspect(cid)
+    if isinstance(info, list):
+        info = info[0] if info else None
+    info = info if isinstance(info, dict) else {}
+    state = info.get("State") if isinstance(info.get("State"), dict) else {}
+    return {"status": state.get("Status"), "restart_count": info.get("RestartCount")}
+
+
+def record_ready_state(result, containers, inspect, restart_check):
+    """P5-15 AM7.1: the lab's services run with `restart: unless-stopped`, so a service that exits during start and is
+    restarted by Docker before it is ready would be timed across the crash and look like a normal start. Once ready,
+    each container in `containers` ({service: container id}) is inspected and its State.Status and RestartCount go
+    into result["ready_state"][service].
+
+    restart_check True (the variant mode): every container must be running with RestartCount 0 (absent reads as 0),
+    otherwise ReadyStateVoid (a void repetition with the observed values; an inspect that fails is a setup failure,
+    not a void). restart_check False (the go/java mode, I1): recorded only, never voids; an inspect failure is
+    recorded as the row's error.
+    """
+    rows = {}
+    result["ready_state"] = rows
+    for service, cid in containers.items():
+        if restart_check:
+            rows[service] = ready_state(cid, inspect)
+            continue
+        try:
+            rows[service] = ready_state(cid, inspect)
+        except Exception as exc:  # recorded only in the go/java mode
+            rows[service] = {"status": None, "restart_count": None, "error": str(exc) or type(exc).__name__}
+    if not restart_check:
+        return rows
+    problems = []
+    for service, row in rows.items():
+        if row["status"] != "running":
+            problems.append(f"{service} State.Status is {row['status']!r}, not 'running'")
+        # docker inspect always reports RestartCount; one that is absent (phase 4's fakes) reads as 0, as the
+        # silent-PostgreSQL mode reads it. The row keeps the value as reported.
+        if (row["restart_count"] or 0) != 0:
+            problems.append(f"{service} RestartCount is {row['restart_count']!r}, not 0")
+    if problems:
+        raise ReadyStateVoid("void: restart check once ready: " + "; ".join(problems)
+                             + " (restart: unless-stopped would hide a start that crashed)", rows)
+    return rows
+
+
 def run_service_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images, *,
                            inspect_project=None, read_text=None, inspect_image=None,
-                           popen=None, inspect=None, get=None, verified=None):
+                           popen=None, inspect=None, get=None, verified=None, restart_check=False):
     """One repetition. `side` selects images only; the clocks and the poll are the same for both sides.
 
     Image ids are compared with images.json before docker start. After the first 200, the measured
     container and each dependency are compared with the stack file. inspect_project, read_text and
     inspect_image default to the perfkit functions; popen, inspect and get are the start-to-readyz hooks.
+    Right after the first 200 the measured container's State.Status and RestartCount are recorded
+    (record_ready_state; restart_check True, the variant mode, voids on a restart or a status other than running).
     """
     if inspect_project is None:
         inspect_project = perfkit.inspect_project_containers
@@ -622,6 +714,7 @@ def run_service_repetition(service, side, project, rep_label, root, env, attempt
         inspect=inspect,
         get=get,
     )
+    ready = record_ready_state({}, {service: cid}, inspect, restart_check)
     found = inspect_project(project)
     checked = [service, *dependencies_of(service)]
     seen = verified if isinstance(verified, dict) else {}
@@ -656,6 +749,7 @@ def run_service_repetition(service, side, project, rep_label, root, env, attempt
         "dependencies": readiness,
         "wall_before_start": timing["wall_before_start"],
         "verified_stack": seen,
+        "ready_state": ready,
     }, log
 
 
@@ -733,8 +827,13 @@ def _image_ids(side, images, inspect_image=None):
     return perfkit.service_image_ids(side, "go", by_key)
 
 
-def run_first_command_repetition(side, project, rep_label, root, env, attempt, ordinal, images):
-    """Whole stack up, device online, one REST command. Definitions do not depend on `side`."""
+def run_first_command_repetition(side, project, rep_label, root, env, attempt, ordinal, images, *,
+                                 restart_check=False, inspect=None):
+    """Whole stack up, device online, one REST command. Definitions do not depend on `side`.
+
+    Once the command succeeded, every application service container's State.Status and RestartCount are recorded
+    (record_ready_state; restart_check True, the variant mode, voids on a restart or a status other than running)."""
+    inspect = inspect or perfkit.docker_inspect_container
     records = perfkit.up(side, rep_label, root=root, device_side="go", images=images, env=env, attempt=attempt)
     rep_env = perfkit.stack_environment(dict(env), side, "go", images) if images is not None else env
     limits_cfg = perfkit.merged_config(root, None, env=rep_env, include_stack=False)
@@ -758,6 +857,8 @@ def run_first_command_repetition(side, project, rep_label, root, env, attempt, o
     command_id = submit_command(base, token, DEVICE_ID, lease_id)
     polled = poll_command(base, token, command_id)
     end = polled["ready_mono"]
+    ready = record_ready_state({}, {service: containers[service] for service in perfkit.APP_SERVICES
+                                    if containers.get(service)}, inspect, restart_check)
     return {
         "mode": "first-command",
         "repetition": ordinal,
@@ -770,6 +871,7 @@ def run_first_command_repetition(side, project, rep_label, root, env, attempt, o
         "polls": polled["polls"],
         "command_id": command_id,
         "verified_stack": seen,
+        "ready_state": ready,
     }, polled["log"]
 
 
@@ -948,10 +1050,25 @@ def check_host_config(name, info, expected, record):
 
 
 def run_sigterm_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images, *,
-                           grace_s=STOP_GRACE_S, stop=None, **hooks):
-    """A service-mode repetition (start to /readyz, every check), then SIGTERM-to-exit of the same container."""
+                           grace_s=STOP_GRACE_S, stop=None, before_stop=None, **hooks):
+    """A service-mode repetition (start to /readyz, every check, the restart check of record_ready_state when
+    hooks carry restart_check=True), then SIGTERM-to-exit of the same container.
+
+    before_stop, when given, is called with the service-mode result after run_service_repetition returns (the
+    service is ready, record_ready_state and the stack verification have run) and before the SIGTERM. The variant
+    mode passes its item 1a read here and does not read again after the window. If before_stop raises CheckFailed
+    the SIGTERM is not timed (cleanup removes the container either way); the exception carries the result on
+    repetition_result, jvm_checks included, and the caller writes that result as the void startup.json entry.
+    """
     result, log = run_service_repetition(service, side, project, rep_label, root, env, attempt, ordinal, images,
                                          **hooks)
+    if before_stop is not None:
+        try:
+            before_stop(result)
+        except CheckFailed as exc:
+            result["mode"] = "sigterm"
+            exc.repetition_result = result
+            raise
     rep_env = perfkit.stack_environment(dict(env), side, "go", images) if images is not None else dict(env)
     cid = container_id(project, root, rep_env, service, attempt)
     timing = (stop or stop_timing)(cid, grace_s=grace_s)
@@ -1009,9 +1126,108 @@ def run_silent_pg_repetition(service, side, project, rep_label, root, env, attem
     }, []
 
 
-def repetition_plan(reps, order):
-    first = ORDER_FIRST[order]
+def repetition_plan(reps, order, variants=False):
+    """[(ordinal, pair, side)]: go/java alternation, or with variants (P5-15) the letters A and B in AB/BA order."""
+    first = (ORDER_FIRST_VARIANT if variants else ORDER_FIRST)[order]
     return [(ordinal, pair, side) for ordinal, (pair, side) in enumerate(perfkit.pairs(reps, first))]
+
+
+def images_path(root, images, label):
+    """The images path a variant names: repository-relative when the file lies inside the repository (prereg.json
+    names it that way), else absolute, which a counted label refuses."""
+    absolute = pathlib.Path(images).expanduser().resolve()
+    try:
+        return absolute.relative_to(pathlib.Path(root).resolve()).as_posix()
+    except ValueError:
+        if prereg_required(label):
+            raise SetupError(f"label {label} is counted and images file {absolute} lies outside the repository")
+        return str(absolute)
+
+
+def variant_images(root, images_a, images_b, label):
+    """{"A": path, "B": path} of the variant mode's two Java images files (P5-15), after checking that each lists the
+    Java images of control-api, the dispatcher and the gateway and the Go device simulator, that both list the same
+    service/side entries, and that their Go device-simulator entries are identical (the device side stays the Go
+    image). SetupError otherwise."""
+    paths, indexes = {}, {}
+    for letter, given in (("A", images_a), ("B", images_b)):
+        if given is None:
+            raise SetupError("the variant mode needs --images-a and --images-b")
+        path = images_path(root, given, label)
+        rows = perfkit.load_images(pathlib.Path(root) / path if not pathlib.Path(path).is_absolute() else path)
+        index = {}
+        for row in rows:
+            if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row.get(k)
+                                                    for k in ("service", "side", "tag", "image_id")):
+                raise SetupError(f"images file {path}: a record lacks service, side, tag or image_id")
+            key = (row["service"], row["side"])
+            if key in index:
+                raise SetupError(f"images file {path} names {key[0]} {key[1]} twice")
+            index[key] = row
+        missing = [f"{s} {side}" for s, side in VARIANT_IMAGE_SERVICES if (s, side) not in index]
+        if missing:
+            raise SetupError(f"images file {path} has no {missing[0]} image")
+        paths[letter], indexes[letter] = path, index
+    if sorted(indexes["A"]) != sorted(indexes["B"]):
+        raise SetupError("the two images files list different services")
+    device = [{key: indexes[letter][("device-sim", "go")].get(key) for key in DEVICE_IDENTITY} for letter in "AB"]
+    if device[0] != device[1]:
+        raise SetupError("the two images files name different Go device-simulator images (the device side is the "
+                         "same Go image in every variant)")
+    return paths
+
+
+# The fields that identify the Go device-simulator image of a variant's images file. P5-2's images tool copies the
+# records it did not build from the base set with every field unchanged and adds from_base, so a plain base set and a
+# variant built on it name the same device image with different provenance fields.
+DEVICE_IDENTITY = ("service", "side", "tag", "image_id", "git_sha", "fingerprint")
+
+
+def _abs_images(root, path):
+    return path if pathlib.Path(path).is_absolute() else str(pathlib.Path(root) / path)
+
+
+def variant_run(view, letter, kind):
+    """One variant's record in perfkit.check_pair's shape, from its prereg view."""
+    return {"kind": kind, "variant": letter, "image_set": "java", "images": view["images"],
+            "image_ids": view["image_ids"], "device_side": "go", "overrides": view["overrides"],
+            "parameters": view["parameters"], "fingerprint": view["fingerprint"], "cpusets": view["cpusets"],
+            "limits": view["limits"]}
+
+
+def check_variant_cell(doc, cell):
+    """The cell's kind for the variant mode: java-only or java-aa with variant_key image_set and per-variant
+    images files and image ids. SetupError otherwise."""
+    view = perfkit.cell_view(doc, cell)
+    kind = view.get("kind")
+    if kind not in perfkit.JAVA_KINDS or view.get("variant_key") != "image_set":
+        raise SetupError("the variant mode needs a prereg cell of kind java-only or java-aa with variant_key "
+                         "image_set")
+    if perfkit._image_set_entries(view) is None:
+        raise SetupError("the variant mode's prereg cell needs variants A and B with images and image_ids")
+    return view, kind
+
+
+def is_void_cause(exc):
+    """An image-id mismatch (images.json against docker, or a container against images.json) voids a repetition, and
+    so does an item 1a expectation that is not met (perfkit.record_jvm_checks) or a restart check that fails
+    (record_ready_state, P5-15 AM7.1)."""
+    return isinstance(exc, CheckFailed) and ("id differs" in str(exc) or str(exc).startswith("void: "))
+
+
+def record_repetition_checks(result, project, overrides, letter, inspect_project=None, **readers):
+    """Item 1a for one variant-mode repetition: perfkit.record_jvm_checks over the project's application service
+    containers (the measured service and its Java dependencies), into the repetition's result."""
+    inspect_project = inspect_project or perfkit.inspect_project_containers
+    found = inspect_project(project) or {}
+    containers = {}
+    for name in perfkit.APP_SERVICES:
+        info = found.get(name)
+        if isinstance(info, list):
+            info = info[0] if info else None
+        if isinstance(info, dict) and info.get("Id"):
+            containers[name] = info["Id"]
+    return perfkit.record_jvm_checks(result, containers, tuple(containers), overrides, variant=letter, **readers)
 
 
 PREREG_REQUIRED_PREFIX = "p4-5-"
@@ -1037,11 +1253,13 @@ def prereg_parameters(mode, service, reps, order, stop_grace_s=None, exit_timeou
     return found
 
 
-def prereg_view(current, root, env, images, mode, service, reps, order, cell, **timeouts):
+def prereg_view(current, root, env, images, mode, service, reps, order, cell, variant=None, checks=None, **timeouts):
     """The attempt's fields in check_prereg's shape. Limits and cpusets are the lab plan's (startup takes no
-    override); image ids are every images.json record, as perfkit.run_measurement records them."""
-    rows = perfkit.load_images(images)
-    config_env = perfkit.stack_environment(dict(env), "go", "go", images)
+    override); image ids are every images.json record, as perfkit.run_measurement records them. With a variant
+    (P5-15) the view is that variant's: its letter, its images path (as prereg.json names it) and its file's ids."""
+    source = _abs_images(root, images) if variant is not None else images
+    rows = perfkit.load_images(source)
+    config_env = perfkit.stack_environment(dict(env), "java" if variant is not None else "go", "go", source)
     limits_cfg = perfkit.merged_config(root, None, env=config_env, include_stack=False)
     rows_expected = perfkit.expected_stack(limits_cfg, cpuset_plan="lab")
     view = {
@@ -1050,10 +1268,12 @@ def prereg_view(current, root, env, images, mode, service, reps, order, cell, **
         "cpusets": {name: rows_expected[name]["cpuset"] for name in perfkit.STACK_SERVICES},
         "limits": {name: {key: rows_expected[name][key] for key in ("cpuset", "nano_cpus", "memory", "pids_limit")}
                    for name in perfkit.STACK_SERVICES},
-        "overrides": {},
+        "overrides": dict(checks or {}),
         "parameters": prereg_parameters(mode, service, reps, order, **timeouts),
-        "variant": None,
+        "variant": variant,
     }
+    if variant is not None:
+        view["images"] = images
     if cell is not None:
         view["prereg_cell"] = cell
     return view
@@ -1070,28 +1290,41 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
              set_affinity=None, get_affinity=None, save_host_state=None,
              inspect_project=None, read_text=None, inspect_image=None,
              popen=None, inspect=None, get=None, prereg=None, cell=None, check_view=None,
-             stop_grace_s=None, exit_timeout_s=None, stop=None, silent=None):
+             stop_grace_s=None, exit_timeout_s=None, stop=None, silent=None, images_a=None, images_b=None,
+             repetition=None, thread_prefixes=None, expect=None, jvm_check=None):
     """One perf attempt. Each repetition uses compose project frj-<label>-r<k> and is removed on every path.
 
     images.json is required. The process is pinned to perfkit.RUNNER_CPUS before the lock, and the
     attempt records runner_cpus. host-state is saved after the attempt starts and again after down.
     With `prereg` (P4-16) the digest is read here, before the attempt starts, and the comparison runs
     before the first container starts. `check_view` replaces prereg_view in tests.
+    P5-15: images_a and images_b (with prereg, without images) run the Java-only variant mode; `repetition`
+    replaces the mode's repetition function in tests (called with the same arguments).
     """
-    if images is None:
+    variant_mode = images_a is not None or images_b is not None
+    if variant_mode and images is not None:
+        raise SetupError("--images is the go/java mode; the variant mode takes --images-a and --images-b")
+    if images is None and not variant_mode:
         raise SetupError("images.json is required")
+    if variant_mode and prereg is None:
+        raise SetupError("the variant mode needs --prereg (a cell with variant_key image_set)")
     if prereg is None and cell is not None:
         raise SetupError("--cell needs --prereg")
     if prereg is None and prereg_required(label):
         raise SetupError(f"label {label} is a counted label (p4-5-, or p5-/p6-/p7- outside -cal- and -st-) "
                          "and needs --prereg")
     planned_digest = None
+    variants = None
+    cell_kind = None
     if prereg is not None:
         _prereg_doc, planned_digest = perfkit.read_prereg(prereg)
         try:
             perfkit.cell_view(_prereg_doc, cell)
         except CheckFailed as exc:
             raise SetupError(str(exc)) from exc
+        if variant_mode:
+            _view, cell_kind = check_variant_cell(_prereg_doc, cell)
+            variants = variant_images(pathlib.Path(root), images_a, images_b, label)
     if mode in ("service", "sigterm", "silent-pg") and service not in SERVICE_PORTS:
         raise SetupError(f"service must be one of {', '.join(SERVICE_PORTS)}")
     timeouts = {}
@@ -1108,11 +1341,22 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
             raise SetupError(f"{name} must be an int from 1 to 900")
     if reps < 1:
         raise SetupError("reps must be a positive int")
+    # P5-15 item 1a: thread prefixes and expectations belong to the variant mode and are checked before anything.
+    checks = {}
+    if thread_prefixes is not None or expect is not None:
+        if not variant_mode:
+            raise SetupError("--thread-prefix and --expect belong to the variant mode (the go/java mode is unchanged)")
+        perfkit.check_jvm_expectations(thread_prefixes, expect)
+        if thread_prefixes is not None:
+            checks["thread_prefixes"] = list(thread_prefixes)
+        if expect is not None:
+            checks["expect"] = dict(expect)
     root = pathlib.Path(root)
     env = dict(os.environ if env is None else env)
     manifest_path = perfkit.resolve_manifest(label, manifest, env)
     _valid_label(label)
-    for ordinal, _pair, _side in repetition_plan(reps, order):
+    plan = repetition_plan(reps, order, variants=variant_mode)
+    for ordinal, _pair, _side in plan:
         _valid_label(f"{label}-r{ordinal}")
     out = labkit.default_out(root, "perf", label)
     ledger_path = labkit.resolve_ledger(label, None, env)
@@ -1152,6 +1396,8 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
         current.save()
         if digest != planned_digest:
             raise CheckFailed("prereg changed after scheduling")
+        if variants is not None:
+            return check_variant_prereg(current, doc)
         view = (check_view or prereg_view)(current, root, env, images, mode, service, reps, order, cell, **timeouts)
         perfkit._check_prereg_values(doc, view)
         current.record["parameters"] = view["parameters"]
@@ -1161,6 +1407,24 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
         current.record["overrides"] = view["overrides"]
         current.save()
 
+    def check_variant_prereg(current, doc):
+        """P5-15: both variants against prereg.json (each with its own file's ids) and against each other."""
+        views = {}
+        for letter in ("A", "B"):
+            views[letter] = (check_view or prereg_view)(current, root, env, variants[letter], mode, service, reps,
+                                                        order, cell, variant=letter,
+                                                        **({"checks": checks} if checks else {}), **timeouts)
+            perfkit._check_prereg_values(doc, views[letter])
+        perfkit.check_pair(variant_run(views["A"], "A", cell_kind), variant_run(views["B"], "B", cell_kind),
+                           perfkit.cell_view(doc, cell))
+        first = views["A"]
+        current.record.update(kind=cell_kind, variant_key="image_set", parameters=first["parameters"],
+                              cpusets=first["cpusets"], limits=first["limits"], overrides=first["overrides"],
+                              image_ids=None, device_side="go",
+                              variants={letter: {"images": views[letter]["images"],
+                                                 "image_ids": views[letter]["image_ids"]} for letter in views})
+        current.save()
+
     def body(current):
         perfkit.record_host_state(current, root, "before", save=save_host_state)
         if prereg is not None:
@@ -1168,12 +1432,66 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
                 check_prereg(current)
         results = []
         polls = []
-        for ordinal, pair, side in repetition_plan(reps, order):
+        for ordinal, pair, side in plan:
             rep_label = f"{label}-r{ordinal}"
             project = labkit.project_name(rep_label)
             started.append(rep_label)
             if manifest_path:
                 perfkit.manifest_append(manifest_path, rep_label, project, os.getpid())
+            if variants is not None:
+                # P5-15: side is the variant letter; the repetition runs on that variant's Java images file.
+                # sigterm reads item 1a inside the repetition, after ready and before the stop. The other modes
+                # read it after the timed window (the stack is still up, except silent-pg's measured service).
+                letter = side
+                rep_images = _abs_images(root, variants[letter])
+
+                def item_1a(result, _project=project, _letter=letter):
+                    (jvm_check or record_repetition_checks)(result, _project, checks, _letter,
+                                                            inspect_project=inspect_project)
+
+                try:
+                    result, log = run_mode_repetition(
+                        "java", rep_images, rep_label, project, current, ordinal,
+                        before_stop=item_1a if mode == "sigterm" else None)
+                except CheckFailed as exc:
+                    held = getattr(exc, "repetition_result", None)
+                    if held is not None:
+                        held.update(variant=letter, images=variants[letter], pair=pair,
+                                    variant_image_ids=current.record["variants"][letter]["image_ids"])
+                        results.append(held)
+                        write_results(current, results, polls)
+                        raise CheckFailed(f"repetition {ordinal} (variant {letter}) is void: {exc}") from exc
+                    if not is_void_cause(exc):
+                        raise
+                    void_row = {"mode": mode, "repetition": ordinal, "pair": pair, "variant": letter,
+                                "images": variants[letter], "service": service, "void": True,
+                                "void_reason": str(exc)}
+                    if isinstance(exc, ReadyStateVoid):
+                        void_row["ready_state"] = exc.ready_state
+                    results.append(void_row)
+                    write_results(current, results, polls)
+                    raise CheckFailed(f"repetition {ordinal} (variant {letter}) is void: {exc}") from exc
+                if mode != "sigterm":
+                    try:
+                        item_1a(result)
+                    except CheckFailed as exc:
+                        result.update(variant=letter, images=variants[letter], pair=pair,
+                                      variant_image_ids=current.record["variants"][letter]["image_ids"])
+                        results.append(result)
+                        write_results(current, results, polls)
+                        raise CheckFailed(f"repetition {ordinal} (variant {letter}) is void: {exc}") from exc
+                result.update(variant=letter, images=variants[letter], void=False,
+                              variant_image_ids=current.record["variants"][letter]["image_ids"])
+                result["pair"] = pair
+                results.append(result)
+                for entry in log:
+                    polls.append({"repetition": ordinal, "variant": letter, **_public_poll(entry)})
+                write_results(current, results, polls)
+                problems = unpause_all(paused) + (perfkit.down(rep_label, root, attempt=current, env=env) or [])
+                if problems:
+                    raise SetupError("; ".join(problems))
+                started.remove(rep_label)
+                continue
             if mode == "service":
                 result, log = run_service_repetition(
                     service, side, project, rep_label, root, env, current, ordinal, images,
@@ -1205,9 +1523,42 @@ def execute(mode, service, label, reps, order, root, images=None, manifest=None,
             started.remove(rep_label)
         write_results(current, results, polls)
         current.record["startup"] = "startup.json"
-        current.record["order"] = [[pair, side] for _ordinal, pair, side in repetition_plan(reps, order)]
+        current.record["order"] = [[pair, side] for _ordinal, pair, side in plan]
         current.save()
         return 0
+
+    def run_mode_repetition(side, rep_images, rep_label, project, current, ordinal, before_stop=None):
+        """One repetition of the mode on rep_images (the variant mode's path; the go/java loop above is unchanged).
+        The three Java modes run with restart_check=True (P5-15 AM7.1); silent-pg reads its own restart count.
+        before_stop is the sigterm mode's item 1a read, called after ready and before the stop."""
+        if repetition is not None:
+            result, log = repetition(mode, service, side, project, rep_label, root, env, current, ordinal,
+                                     rep_images)
+            if before_stop is not None:
+                try:
+                    before_stop(result)
+                except CheckFailed as exc:
+                    exc.repetition_result = result
+                    raise
+            return result, log
+        if mode == "service":
+            return run_service_repetition(
+                service, side, project, rep_label, root, env, current, ordinal, rep_images,
+                inspect_project=inspect_project, read_text=read_text, inspect_image=inspect_image,
+                popen=popen, inspect=inspect, get=get, restart_check=True)
+        if mode == "sigterm":
+            return run_sigterm_repetition(
+                service, side, project, rep_label, root, env, current, ordinal, rep_images,
+                grace_s=timeouts["stop_grace_s"], stop=stop, before_stop=before_stop,
+                inspect_project=inspect_project, read_text=read_text, inspect_image=inspect_image,
+                popen=popen, inspect=inspect, get=get, restart_check=True)
+        if mode == "silent-pg":
+            return run_silent_pg_repetition(
+                service, side, project, rep_label, root, env, current, ordinal, rep_images,
+                timeout_s=timeouts["exit_timeout_s"], paused=paused, inspect_project=inspect_project,
+                read_text=read_text, inspect_image=inspect_image, silent=silent)
+        return run_first_command_repetition(side, project, rep_label, root, env, current, ordinal, rep_images,
+                                            restart_check=True, inspect=inspect)
 
     if manifest_path:
         perfkit.manifest_append(manifest_path, label, labkit.project_name(label), os.getpid())
@@ -1235,7 +1586,9 @@ def main(argv=None):
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--order", choices=("AB", "BA"), default="AB")
     parser.add_argument("--root", default=str(ROOT))
-    parser.add_argument("--images", required=True)
+    parser.add_argument("--images", default=None, help="images.json of the go/java mode")
+    parser.add_argument("--images-a", default=None, help="variant mode (P5-15): variant A's Java images file")
+    parser.add_argument("--images-b", default=None, help="variant mode (P5-15): variant B's Java images file")
     parser.add_argument("--manifest", default=None)
     parser.add_argument("--lock", default=None)
     parser.add_argument("--prereg", default=None, help="prereg.json to compare with before the first start")
@@ -1244,21 +1597,45 @@ def main(argv=None):
                         help=f"sigterm mode: seconds docker stop waits before SIGKILL (default {STOP_GRACE_S})")
     parser.add_argument("--exit-timeout", type=int, default=None,
                         help=f"silent-pg mode: seconds to wait for the service to exit (default {EXIT_TIMEOUT_S})")
+    parser.add_argument("--thread-prefix", action="append", default=None, dest="thread_prefixes",
+                        help="variant mode (P5-15): thread-name prefix counted on every application service")
+    parser.add_argument("--expect", action="append", default=None, metavar="KEY=VALUE",
+                        help="variant mode (P5-15): cgroup_root.<service>=TEXT or threads.<service>.<prefix>=N "
+                             "(or a JSON per-variant count); an unmet expectation voids the repetition")
     args = parser.parse_args(argv)
+    expect = None
+    for item in args.expect or ():
+        key, sep, text = item.partition("=")
+        if not sep or not key or not text:
+            parser.error(f"--expect takes KEY=VALUE, got {item!r}")
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = text
+        expect = dict(expect or {}, **{key: value if isinstance(value, (int, dict)) else text})
     if args.mode in ("service", "sigterm", "silent-pg") and not args.service:
         print(f"startup: {args.mode} mode requires --service", file=sys.stderr)
         return 2
     if args.mode == "first-command" and args.service:
         print("startup: first-command measures the whole stack", file=sys.stderr)
         return 2
+    variant_mode = args.images_a is not None or args.images_b is not None
+    if variant_mode and (args.images is not None or args.images_a is None or args.images_b is None):
+        parser.error("the variant mode takes --images-a and --images-b and no --images")
+    if not variant_mode and args.images is None:
+        # argparse's own exit (2), as when --images was a required option.
+        parser.error("the following arguments are required: --images (or --images-a and --images-b)")
     try:
         return execute(
             args.mode, args.service, args.label, args.reps, args.order, args.root,
             images=args.images, manifest=args.manifest, lock=args.lock,
+            **({"images_a": args.images_a, "images_b": args.images_b} if variant_mode else {}),
             **({"prereg": args.prereg, "cell": args.cell}
                if args.prereg is not None or args.cell is not None else {}),
             **({"stop_grace_s": args.stop_grace} if args.stop_grace is not None else {}),
             **({"exit_timeout_s": args.exit_timeout} if args.exit_timeout is not None else {}),
+            **({"thread_prefixes": args.thread_prefixes} if args.thread_prefixes is not None else {}),
+            **({"expect": expect} if expect is not None else {}),
         )
     except (SetupError, CheckFailed) as exc:
         print(f"startup: {exc}", file=sys.stderr)

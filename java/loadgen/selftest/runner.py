@@ -24,6 +24,18 @@ the GC log, JFR recording and native-memory summary out of the running container
 ``--experiment-parameter NAME`` (a JVM flag whose final value may change); ``--dispatcher-mem-limit-mib`` and
 ``--gateway-cpus`` (with its cpuset plan); ``--variant A|B`` (a single run of one variant of a Java-only prereg
 cell); and ``sweep`` (open-loop levels up a session schedule until one does not hold, ``sweep.py``).
+
+P5-15 option (later-phase labels only, like the P5-1 options): ``--pids-limit N`` (perfkit's ``pids_limit`` override,
+an int from 128 to 65536 applied to every application service and checked against HostConfig.PidsLimit and the
+cgroup's pids.max; refused before an attempt starts when out of range); ``--jvm-record SERVICE=nmt,native`` (the
+native-memory JFR events under load; native without nmt is refused) with ``--native-period S``; ``--jvm-settings
+SERVICE=PATH`` (a committed, repository-relative .jfc for that service's ``jfr`` record instead of P5-1's default
+file; its path and SHA-256 go to perfkit's ``jvm_settings`` override, so run.json records them and prereg.json's
+cell names them in ``overrides.jvm_settings``); ``--jvm-record SERVICE=classload`` (the class-load log, P5-15 AM5.1;
+its tag set follows the Java feature of the run's images, so it needs ``--images``). A prereg cell's variant key may be
+an option group ``java_opts_append[<service>,...]`` (perfkit), whose value is one string or a mapping of its services:
+``pairs`` hands each variant the cell's overrides with that variant's value on every named service, as for a
+single-service key.
 """
 
 from __future__ import annotations
@@ -77,7 +89,9 @@ SCHEDULE_KEYS = ("pairs", "first")
 OVERRIDE_FIELDS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib")
 # P5-1 single-run options, accepted only with a later-phase label (I1: p3-/p4- invocations are unchanged).
 LATER_FIELDS = ("java_opts", "jvm_records", "experiment_parameters", "dispatcher_mem_limit_mib", "gateway_cpus",
-                "variant", "sweep")
+                "variant", "sweep", "pids_limit", "native_period_s", "jvm_settings", "thread_prefixes", "expect")
+# P5-15: perfkit's pids_limit range (perfkit.PIDS_LIMIT_MIN/MAX; a test keeps the two equal).
+PIDS_LIMIT_RANGE = (128, 65536)
 # gateway_cpus value -> its cpuset plan (perfkit.GATEWAY_CPU_PLANS; a test keeps the two equal).
 GATEWAY_CPU_PLANS = {1: "lab", 2: "gateways-2cpu"}
 VARIANTS = ("A", "B")
@@ -264,6 +278,12 @@ class AttemptSpec:
         gateway_cpus: int | None = None,
         variant: str | None = None,
         sweep: dict | None = None,
+        pids_limit: int | None = None,
+        native_period_s: int | None = None,
+        jvm_settings: dict | None = None,
+        thread_prefixes: list | None = None,
+        expect: dict | None = None,
+        classload_features: list | None = None,
     ):
         self.label = label
         self.side = side
@@ -297,6 +317,18 @@ class AttemptSpec:
         self.gateway_cpus = gateway_cpus
         self.variant = variant
         self.sweep = sweep
+        # P5-15 (later-phase labels only): perfkit's pids_limit override.
+        self.pids_limit = pids_limit
+        # P5-15: the period of the native-memory record (--jvm-record SERVICE=...,native); None is jvmrec's default.
+        self.native_period_s = native_period_s
+        # P5-15 item 5a: {service: repository-relative .jfc} for that service's jfr record; None is jvmrec's default.
+        self.jvm_settings = jvm_settings
+        # P5-15 item 1a: thread-name prefixes counted on every Java application service, and the expectations that
+        # void the attempt when not met (perfkit's thread_prefixes and expect overrides).
+        self.thread_prefixes = thread_prefixes
+        self.expect = expect
+        # P5-15 AM5.1: the Java features of the run's images (jvmrec.java_features), for the classload record's tags.
+        self.classload_features = classload_features
 
     def copy(self, **changes) -> "AttemptSpec":
         values = dict(vars(self))
@@ -351,10 +383,25 @@ class AttemptSpec:
         appended = {service: str(opts) for service, opts in (self.java_opts or {}).items()}
         if self.jvm_records:
             jvmrec = load_jvmrec()
+            period = {} if self.native_period_s is None else {"native_period_s": self.native_period_s}
             for service, kinds in self.jvm_records.items():
-                options = jvmrec.options_text(list(kinds))
+                settings = {}
+                if (self.jvm_settings or {}).get(service):
+                    settings = {"settings": str(repo_root() / self.jvm_settings[service])}
+                if "classload" in kinds:
+                    settings["classload_features"] = self.classload_features
+                options = jvmrec.options_text(list(kinds), **period, **settings)
                 appended[service] = f"{appended[service]} {options}" if appended.get(service) else options
         return appended
+
+    def jvm_settings_record(self) -> dict | None:
+        """perfkit's jvm_settings override: {service: {"path", "sha256"}} of each --jvm-settings file (jvmrec's
+        check_settings_file), or None."""
+        if not self.jvm_settings:
+            return None
+        jvmrec = load_jvmrec()
+        return {service: jvmrec.check_settings_file(path, root=repo_root())
+                for service, path in sorted(self.jvm_settings.items())}
 
     def override_kwargs(self) -> dict | None:
         """The perfkit overrides this spec names, or None (the frozen P4-3 call)."""
@@ -368,9 +415,18 @@ class AttemptSpec:
         if self.gateway_cpus is not None:
             override = dict(override or {}, gateway_cpus=self.gateway_cpus,
                             cpuset_plan=GATEWAY_CPU_PLANS.get(self.gateway_cpus))
+        if self.pids_limit is not None:
+            override = dict(override or {}, pids_limit=self.pids_limit)
         appended = self.java_opts_append()
         if appended:
             override = dict(override or {}, java_opts_append=appended)
+        settings = self.jvm_settings_record()
+        if settings:
+            override = dict(override or {}, jvm_settings=settings)
+        if self.thread_prefixes is not None:
+            override = dict(override or {}, thread_prefixes=list(self.thread_prefixes))
+        if self.expect is not None:
+            override = dict(override or {}, expect=dict(self.expect))
         return override
 
     def later_problem(self) -> str | None:
@@ -386,6 +442,10 @@ class AttemptSpec:
                 return f"{key} must be an int greater than 0"
         if self.gateway_cpus is not None and self.gateway_cpus not in GATEWAY_CPU_PLANS:
             return "gateway_cpus must be 1 or 2"
+        if self.pids_limit is not None and (
+                isinstance(self.pids_limit, bool) or not isinstance(self.pids_limit, int)
+                or not PIDS_LIMIT_RANGE[0] <= self.pids_limit <= PIDS_LIMIT_RANGE[1]):
+            return f"pids_limit must be an int from {PIDS_LIMIT_RANGE[0]} to {PIDS_LIMIT_RANGE[1]}"
         if self.variant is not None and self.variant not in VARIANTS:
             return "variant must be A or B"
         if self.variant is not None and not self.prereg:
@@ -395,13 +455,44 @@ class AttemptSpec:
         for service, opts in (self.java_opts or {}).items():
             if not isinstance(opts, str) or not opts.strip() or opts != opts.strip():
                 return f"--java-opts for {service} must be a non-empty options string"
+        if self.native_period_s is not None and not any(
+                "native" in kinds for kinds in (self.jvm_records or {}).values()):
+            return "--native-period goes with --jvm-record SERVICE=...,native"
+        if self.thread_prefixes is not None or self.expect is not None:
+            kit = load_perfkit()
+            try:
+                kit.check_jvm_expectations(self.thread_prefixes, self.expect)
+            except kit.SetupError as exc:
+                return f"--thread-prefix/--expect: {exc}"
+        for service, path in sorted((self.jvm_settings or {}).items()):
+            # P5-15 item 5a: a settings file goes with that service's jfr record, and must be a committed file.
+            if "jfr" not in (self.jvm_records or {}).get(service, []):
+                return f"--jvm-settings {service} goes with --jvm-record {service}=jfr[,...]"
+            try:
+                load_jvmrec().check_settings_file(path, root=repo_root())
+            except ValueError as exc:
+                return f"--jvm-settings {service}: {exc}"
         if self.jvm_records:
             jvmrec = load_jvmrec()
+            period = {} if self.native_period_s is None else {"native_period_s": self.native_period_s}
             for service, kinds in self.jvm_records.items():
+                settings = {}
+                if (self.jvm_settings or {}).get(service):
+                    settings = {"settings": str(repo_root() / self.jvm_settings[service])}
+                if "classload" in kinds:
+                    settings["classload_features"] = self.classload_features
                 try:
-                    jvmrec.options_for(list(kinds))
+                    jvmrec.options_for(list(kinds), **period, **settings)
                 except ValueError as exc:
                     return f"--jvm-record {service}: {exc}"
+        if self.java_opts or self.jvm_records:
+            # P5-15: the JFR native-memory events need native memory tracking in the same service's options.
+            jvmrec = load_jvmrec()
+            for service, appended in self.java_opts_append().items():
+                try:
+                    jvmrec.requested(appended)
+                except ValueError as exc:
+                    return f"{service}: {exc}"
         if self.experiment_parameters is not None and not all(
                 isinstance(name, str) and name for name in self.experiment_parameters):
             return "experiment parameters must be flag names"
@@ -2009,6 +2100,18 @@ def _add_later(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gateway-cpus", type=int, default=None, help="1 (plan lab) or 2 (plan gateways-2cpu)")
     parser.add_argument("--variant", default=None, choices=VARIANTS,
                         help="the variant of the Java-only --prereg cell this run measures")
+    parser.add_argument("--pids-limit", type=int, default=None,
+                        help="pids_limit of every application service (128 to 65536; P5-15)")
+    parser.add_argument("--native-period", type=int, default=None, dest="native_period_s",
+                        help="period in seconds of the native-memory record (--jvm-record SERVICE=...,native)")
+    parser.add_argument("--jvm-settings", type=_service_value, action="append", default=None,
+                        metavar="SERVICE=PATH",
+                        help="committed, repository-relative .jfc for SERVICE's jfr record (repeatable; P5-15)")
+    parser.add_argument("--thread-prefix", action="append", default=None, dest="thread_prefixes", metavar="PREFIX",
+                        help="thread-name prefix counted on every Java application service (repeatable; P5-15)")
+    parser.add_argument("--expect", type=_service_value, action="append", default=None, metavar="KEY=VALUE",
+                        help="cgroup_root.<service>=TEXT or threads.<service>.<prefix>=N (or a JSON per-variant "
+                             "count); an unmet expectation voids the attempt (repeatable; P5-15)")
 
 
 def _later_values(args) -> dict:
@@ -2022,9 +2125,35 @@ def _later_values(args) -> dict:
         jvm_records = {}
         for service, value in args.jvm_record:
             jvm_records.setdefault(service, []).extend(kind for kind in value.split(",") if kind)
+    jvm_settings = None
+    if getattr(args, "jvm_settings", None):
+        jvm_settings = {}
+        for service, path in args.jvm_settings:
+            if service in jvm_settings:
+                raise SystemExit(f"--jvm-settings names {service} twice")
+            jvm_settings[service] = path
+    expect = None
+    if getattr(args, "expect", None):
+        expect = {}
+        for key, text in args.expect:
+            try:
+                expect[key] = json.loads(text)
+            except ValueError:
+                expect[key] = text
+            if isinstance(expect[key], (float, list)) or expect[key] is None:
+                expect[key] = text
+    classload_features = None
+    if jvm_records and any("classload" in kinds for kinds in jvm_records.values()) and getattr(args, "images", None):
+        # P5-15 AM5.1: the classload record's tag set follows the Java features of the run's images.
+        try:
+            classload_features = load_jvmrec().java_features([args.images])
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"--jvm-record SERVICE=classload: {exc}")
     return {"java_opts": java_opts, "jvm_records": jvm_records, "experiment_parameters": args.experiment_parameter,
             "dispatcher_mem_limit_mib": args.dispatcher_mem_limit_mib, "gateway_cpus": args.gateway_cpus,
-            "variant": args.variant}
+            "variant": args.variant, "pids_limit": args.pids_limit, "native_period_s": args.native_period_s,
+            "jvm_settings": jvm_settings, "thread_prefixes": getattr(args, "thread_prefixes", None),
+            "expect": expect, "classload_features": classload_features}
 
 
 def _new_values(args) -> dict:
