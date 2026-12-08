@@ -1,0 +1,642 @@
+{
+  "calibration": {
+    "1c": {
+      "control_api_mem_limit_mib": 384,
+      "dispatcher_mem_limit_mib": 256,
+      "gateway_cpus": 1,
+      "gateway_mem_limit_mib": 384,
+      "labels": {
+        "g1": [
+          "p5-6-cal-1c-g1-s2-t1",
+          "p5-6-cal-1c-g1-s2-t2"
+        ],
+        "serial": [
+          "p5-6-cal-1c-serial-s2-t1",
+          "p5-6-cal-1c-serial-s2-t2"
+        ],
+        "zgc": [
+          "p5-6-cal-1c-zgc-s2-t1",
+          "p5-6-cal-1c-zgc-s2-t2"
+        ]
+      },
+      "rate": 50,
+      "step": 2
+    },
+    "two_cpu": {
+      "control_api": false,
+      "gateways": false,
+      "needed": false,
+      "reasons": []
+    }
+  },
+  "cells": {
+    "aa": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-aa",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 384,
+        "gateway_mem_limit_mib": 384,
+        "java_opts_append": {
+          "control-api": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-a": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-b": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "rate": 50,
+        "sessions": 1000,
+        "steady_seconds": 200,
+        "timeout_ms": 10000,
+        "warmup_seconds": 60
+      },
+      "variant_key": "java_opts_append[control-api,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+        "B": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+      }
+    },
+    "g1-vs-zgc": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 384,
+        "gateway_mem_limit_mib": 384,
+        "java_opts_append": {
+          "control-api": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-a": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-b": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "rate": 50,
+        "sessions": 1000,
+        "steady_seconds": 200,
+        "timeout_ms": 10000,
+        "warmup_seconds": 60
+      },
+      "variant_key": "java_opts_append[control-api,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+        "B": "-XX:+UseZGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+      }
+    },
+    "serial-vs-g1": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 384,
+        "gateway_mem_limit_mib": 384,
+        "java_opts_append": {
+          "control-api": "-XX:+UseSerialGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-a": "-XX:+UseSerialGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-b": "-XX:+UseSerialGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "rate": 50,
+        "sessions": 1000,
+        "steady_seconds": 200,
+        "timeout_ms": 10000,
+        "warmup_seconds": 60
+      },
+      "variant_key": "java_opts_append[control-api,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-XX:+UseSerialGC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+        "B": "-XX:+UseG1GC -Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+      }
+    }
+  },
+  "cpuset_plan": "lab",
+  "cpusets": {
+    "control-api": "0-1",
+    "device-1": "16",
+    "device-2": "17",
+    "device-3": "18",
+    "device-4": "19",
+    "dispatcher": "2-3",
+    "gateway-a": "4-5",
+    "gateway-b": "6-7",
+    "migrate": "8-11",
+    "postgres": "8-11",
+    "redis": "12-13"
+  },
+  "created_utc": "2026-12-08T10:10:48.905449Z",
+  "description": "P5-6 preregistration: G1 against generational ZGC on control-api and both gateways at 1,000 open-loop sessions, Serial (the image's ergonomic default at the lab's limits) as context, Java only. Written after calibration and before the first counted run; never edited afterwards.",
+  "design": {
+    "aa_arm": "g1 (the arm common to both comparisons) (P5-6 AM1.1)",
+    "amendments": "the package's amendment AM1 (AM1.1 to AM1.7), settled before any calibration attempt; each rule below that rests on one names it as P5-6 AM1.n",
+    "arm_rule": "one selector per arm, appended with the same recording options to control-api, gateway-a and gateway-b (one string for the three services); the dispatcher and the device simulators keep the image's configuration; heap caps stay the image's (MaxRAMPercentage 50, InitialRAMPercentage 25) unless calibration raised a memory limit, which is then equal in every arm",
+    "arms": {
+      "g1": "-XX:+UseG1GC",
+      "serial": "-XX:+UseSerialGC",
+      "zgc": "-XX:+UseZGC"
+    },
+    "calibration": {
+      "arm_order": "step 0: serial, g1, zgc (two-CPU cell: g1, zgc); a later step runs first the arms whose attempt ended the previous step, then the others",
+      "ceiling_mib": 1024,
+      "consecutive": 2,
+      "escalate": "a limit above 1024 MiB for any service; a rate failure after four halvings; an attempt that does not hold for a reason that is neither a memory kill, a rate failure nor host interference; more than six attempts of one arm at one step",
+      "gc_log_rotation": "an attempt whose only failure is a GC log that rotated (the record step fails when the log's start rotated away; its error names the service, P5-15 AM2.2) counts as a memory kill of the services whose logs rotated: a log that outgrows the preregistered file is a collector under heap pressure (ZGC wrote 14.8 MB of GC log in 4 s during an allocation-stall storm in a 24 MiB heap, JDK 25, measured while preparing), and the next step raises those limits by 64 MiB (P5-6 AM1.4 (b))",
+      "holds": "runner exit 0; loadgen summary not void and without failure; instrument_verdict within; zero timeouts, zero receipt-less failures, zero errors; 1,000 sessions connected; no service event (oom, die, restart) and no restart or OOM kill in the container state; every JVM record complete and the GC log not rotated",
+      "host_interference": "an attempt classified as host interference (java/scripts/lab_signatures.py) does not hold; the arm runs again at the same step (its consecutive count starts again)",
+      "labels": "p5-6-cal-<1c|2c>-<arm>-s<step>-t<try>",
+      "max_attempts_per_arm_step": 6,
+      "memory_step": "an attempt that does not hold because a service was killed at or exited on its memory limit (docker oom event, die 137, or exit 3 from -XX:+ExitOnOutOfMemoryError) raises that service's limit by 64 MiB in every arm alike (the two gateways together) and starts the next step at once; limits only rise",
+      "published_under": "calibration/",
+      "rate_floor": "at most four halvings; a cell that still does not hold on rate grounds escalates",
+      "rate_step": "an attempt that does not hold with timeouts, sender lag or instrument_verdict beyond and no memory event halves the rate (same limits) for every arm and starts the next step; the steady window follows the steady rule",
+      "start": {
+        "control_api_mem_limit_mib": 320,
+        "gateway_cpus": 1,
+        "gateway_mem_limit_mib": 256,
+        "rate": 50,
+        "source": "P4-5 at 1,000 sessions: 50 commands/s, gateways 256 MiB, control-api 320 MiB (docs/java-port/phase4/P4-5.md, preregistration and calibration table)"
+      },
+      "start_failure": "an attempt that fails in its setup step because compose reports an application service unhealthy (\"container frj-<label>-<service>-1 is unhealthy\") and that java/scripts/lab_signatures.py does not classify as host interference counts as that service not starting within its memory limit and raises it like a memory kill (Scope 1: check that ZGC starts within the limits; in P5-1's development trial control-api with ZGC did not become healthy at 256 MiB, failing exactly this way) (P5-6 AM1.4 (a)); when run.json holds setup_state (P5-15 AM2.1), each service's status, health, OOM kill, exit code, restart count and OutOfMemoryError line count are reported with the attempt, and a service whose state shows an OOM kill, exit 137 or 3, or OutOfMemoryError lines counts as not starting within its limit too",
+      "step_held": "a step holds when every arm of the cell has two consecutive holding attempts at the step's rate and limits (the last two attempts of that arm at the step); every attempt is kept",
+      "two_cpu": {
+        "cell": "when needed: g1-vs-zgc-2cpu and aa-2cpu, every arm with gateway_cpus 2 (plan gateways-2cpu), calibrated by the same procedure (labels p5-6-cal-2c-\u2026, arms g1 and zgc) starting from the held one-CPU rate and limits; a two-CPU difference is judged only against aa-2cpu's noise (P5-6 AM1.1)",
+        "control_api": "the same test on control-api; when the gateways and control-api both meet it, escalate (P5-1's two-CPU gateway plan does not combine with a two-CPU control-api); control-api alone meeting it is reported, not a cell: the tables give control-api's throttled time per run at one CPU and the conclusion states the limit (P5-6 AM1.2)",
+        "decided_on": "the two consecutive held ZGC attempts at the held one-CPU step (P5-6 AM1.6)",
+        "needed_when": "for gateway-a or gateway-b in either attempt: at least one ZGC allocation stall in the steady window (GC log 'Allocation Stall' lines), or the gateway's cgroup throttled in at least 10 % of the steady window's CPU periods (nr_throttled over the window divided by the window's length in periods of the cgroup's verified cpu.max, Docker's 100 ms when not recorded); the throttled time's share of the window is reported beside it (P5-6 AM1.6)",
+        "throttled_share_threshold": 0.1
+      },
+      "zgc_holds": "the step at which the one-CPU cell is taken has two consecutive ZGC attempts that held 1,000 sessions for the preregistered durations"
+    },
+    "cells": {
+      "aa": {
+        "A": "g1",
+        "B": "g1",
+        "kind": "java-aa",
+        "label_prefix": "p5-6-aa-"
+      },
+      "aa-2cpu": {
+        "A": "g1",
+        "B": "g1",
+        "kind": "java-aa",
+        "label_prefix": "p5-6-aa2-"
+      },
+      "g1-vs-zgc": {
+        "A": "g1",
+        "B": "zgc",
+        "kind": "java-only",
+        "label_prefix": "p5-6-gz-"
+      },
+      "g1-vs-zgc-2cpu": {
+        "A": "g1",
+        "B": "zgc",
+        "kind": "java-only",
+        "label_prefix": "p5-6-gz2-"
+      },
+      "serial-vs-g1": {
+        "A": "serial",
+        "B": "g1",
+        "kind": "java-only",
+        "label_prefix": "p5-6-sg-"
+      }
+    },
+    "decision_rule": {
+      "after_data": "the rule is not changed after seeing the data",
+      "noise": "for each statistic and service: the largest absolute per-pair difference (A minus B) over the five used pairs of the A/A cell of the same CPU plan, as P4-4 did (P5-6 AM1.3)",
+      "per_pair_value": "each statistic is one value per run; per arm the median over the five used pairs",
+      "recommendation": "P5-12's input: keep Serial, select G1 or select ZGC, at the memory limit the cell ran at; a collector that is better on latency and worse on memory or CPU beyond noise is stated as such",
+      "rule": "B median minus A median is a difference when its absolute value is strictly larger than the noise of the same statistic (equal is within noise); otherwise within noise; every table shows the noise next to the difference (P5-6 AM1.3)"
+    },
+    "durations": {
+      "min_counted_commands": 10000,
+      "pre_idle_seconds": 30,
+      "steady_rule": "steady_seconds = ceil(10000 / rate), rounded up to whole tens of seconds (50/s: 200 s); calibration runs the same durations as the counted runs",
+      "timeout_ms": 10000,
+      "warmup_seconds": 60
+    },
+    "experiment_parameters": [
+      "UseSerialGC",
+      "UseG1GC",
+      "UseZGC"
+    ],
+    "host": {
+      "marker": "the host-marker rules (a) to (d) of Common to phase 5",
+      "quiet_window": "java/perf/quietwatch with prefix p5-6- for every segment, the manifest exported",
+      "summaries": "window/hostyield-<segment>.jsonl and window/quiet-<segment>.jsonl (neutral summaries)"
+    },
+    "package": "P5-6",
+    "pair_order": "pair k runs A first when k is even and B first when k is odd (first = A)",
+    "pairs": 5,
+    "records": {
+      "gc_filecount": 2,
+      "gc_filesize_mib": 16,
+      "jfr_maxsize_mib": 16,
+      "kinds": [
+        "gc",
+        "jfr"
+      ],
+      "note": "GC log (gc*=info, safepoint=info, jvmrec's decorations) and JFR with the committed default settings on the three group services in every arm, calibration included; the GC log is one 16 MiB file that no attempt may rotate (P5-6 AM1.4 (b)): a log with a second file fails the attempt (calibration: heap pressure; counted: a failed run). The file count of 2 only keeps a rotated log's start readable so that the service is named (jvmrec accepts 1 to 64 files, not 0, and a log without rotation would grow in tmpfs without bound); the bytes in /tmp are reported as recording memory",
+      "services": [
+        "control-api",
+        "gateway-a",
+        "gateway-b"
+      ],
+      "settings": "java/perf/jvmrec-default.jfc"
+    },
+    "repeat": {
+      "escalate": "a fourth failure or void of one pair; a failure that is neither host interference nor a memory kill at the calibrated limit, which includes a load-generator self-saturation verdict beyond its limit (P5-6 AM1.5; Escalate: the load generator saturates)",
+      "failed": "runner exit not 0, instrument_verdict not within, any service event, a restart or OOM kill in the container state, an incomplete JVM record or a rotated GC log: the run stays, the pair is repeated whole; timeouts, receipt-less failures and errors in a counted run are results (reported per run), not a failure (P5-6 AM1.5)",
+      "label": "<cell prefix>t<r>-p<k>-<a|b> through --only-pair k, r = 2, 3, 4",
+      "max_repeats_per_pair": 3,
+      "used_try": "the first valid try of the pair; a try after a valid try is a check failure",
+      "void": "quiet.voided_groups: a quiet-window hit, a sample gap longer than three intervals, or no sample in the pair's span"
+    },
+    "schema": "p5-6-design-1",
+    "sessions": 1000,
+    "statistics": {
+      "cpu": "per service: cgroup usage_usec over the steady window, interpolated at its edges, divided by the commands acknowledged in it (the count of the acknowledgement histogram's steady intervals, as P4-5 did; P5-6 AM1.7), x 1000; nr_throttled and throttled_usec over the same window",
+      "jfr_cross_check": "every GC-log pause inside the JFR recording's span (its earliest event to its last jdk.JavaThreadStatistics heartbeat) has a jdk.GCPhasePause event with the same gcId (ZGC: the same name without the generation prefix), counts equal per gcId, durations within 0.05 ms + 1 %; pauses outside the span (before the recording started or after its last flush) are counted and reported, never matched",
+      "latency": "steady-window p99 and p99.9 of submission to acknowledgement, from the CO-corrected ack.hlog intervals whose intended send times fall in the steady window (HdrHistogram, microseconds); each table states the count its p99.9 rests on; receipt is reported as context",
+      "memory": "per service: mean and maximum of memory.current and of VmRSS over the steady window, memory.peak at its end; the GC log and JFR bytes in /tmp at read-out (tmpfs, charged to memory.current) next to them",
+      "pauses": "per service and run, from the GC log: the stop-the-world pauses whose end falls in the steady window (Serial and G1: the [gc] pause lines; generational ZGC: Pause Mark Start, Pause Mark End, Pause Relocate Start of every generation): count, total ms, max ms, nearest-rank p99 ms",
+      "zgc_stalls": "ZGC allocation stalls in the steady window (count, total ms, max ms) next to its pauses: a stall stops the allocating thread and is not a pause; ZGC collection lines and concurrent phases are work beside the application and are not pauses"
+    },
+    "variant_key": "java_opts_append[control-api,gateway-a,gateway-b]",
+    "window_order": [
+      "aa",
+      "g1-vs-zgc",
+      "serial-vs-g1",
+      "aa-2cpu",
+      "g1-vs-zgc-2cpu"
+    ]
+  },
+  "design_sha256": "959906d86b7aeb66fc9c4f2c98edea158a6fbdd59872b230144528a0dcddadb2",
+  "device_side": "go",
+  "experiment_parameters": [
+    "UseSerialGC",
+    "UseG1GC",
+    "UseZGC"
+  ],
+  "fingerprint": "b94b9e70d37f3a40f515093a7e4895948a48522c6ee6ee384296af2b9b54e6eb",
+  "git_sha": "b543959a63374eee05d425d79b8c40f77ea8d0ee",
+  "git_status_outside_docs": [],
+  "image_ids": {
+    "fleetrelay-perf-control-api:go-b94b9e70d37f": "sha256:c5d916824c4afdd52471e55e09ec478cc06cd05eb79f71b2069cb70568feb2cf",
+    "fleetrelay-perf-control-api:java-b94b9e70d37f": "sha256:2f135ed666bede442b73bbb6a6a344250887d62994a171b6993e7262f72bd97e",
+    "fleetrelay-perf-device-sim:go-b94b9e70d37f": "sha256:2d65e559681bc09c8d0e2c4ad6eecf26c71add5ecc01a9b1ed9559089a0dc1c2",
+    "fleetrelay-perf-device-sim:java-b94b9e70d37f": "sha256:8ad45e820e869e570c6cbd809a28c75f44d2fb012ce5fdfca2306505e22bcea0",
+    "fleetrelay-perf-dispatcher:go-b94b9e70d37f": "sha256:6fa5ffd2087820dad2a1d2a97e0eb9588900979c12054903252746fd48d90ff3",
+    "fleetrelay-perf-dispatcher:java-b94b9e70d37f": "sha256:0c549c81a1eaa50cdd97920bb5e373cef8d9c8aedd899f7ad7c20c70719c6f93",
+    "fleetrelay-perf-stream-gateway:go-b94b9e70d37f": "sha256:cc71cb26255e01e9e9477ab9731f848e9d4712dced297d681bb2ee825448c885",
+    "fleetrelay-perf-stream-gateway:java-b94b9e70d37f": "sha256:50b0be5f345083493154a1b319bde6410c22760c4f805b16220cd1282f7535eb"
+  },
+  "images_sha256": "b2f9038c849d62e539fe17dc555304c809c91b78af667e44cd37dc8a220def14",
+  "kind": "java-only",
+  "label_prefixes": {
+    "aa": "p5-6-aa-",
+    "g1-vs-zgc": "p5-6-gz-",
+    "serial-vs-g1": "p5-6-sg-"
+  },
+  "limits": {
+    "control-api": {
+      "cpuset": "0-1",
+      "memory": 402653184,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-1": {
+      "cpuset": "16",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-2": {
+      "cpuset": "17",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-3": {
+      "cpuset": "18",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-4": {
+      "cpuset": "19",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "dispatcher": {
+      "cpuset": "2-3",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-a": {
+      "cpuset": "4-5",
+      "memory": 402653184,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-b": {
+      "cpuset": "6-7",
+      "memory": 402653184,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "migrate": {
+      "cpuset": "8-11",
+      "memory": 0,
+      "nano_cpus": 0,
+      "pids_limit": 0
+    },
+    "postgres": {
+      "cpuset": "8-11",
+      "memory": 536870912,
+      "nano_cpus": 2000000000,
+      "pids_limit": 0
+    },
+    "redis": {
+      "cpuset": "12-13",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 0
+    }
+  },
+  "overrides": {},
+  "package": "P5-6",
+  "parameters": {},
+  "recording": {
+    "options": "-Xlog:gc*=info,safepoint=info:file=/tmp/frj-gc.log:utctime,uptime,level,tags:filecount=2,filesize=16m -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+    "records": {
+      "gc_filecount": 2,
+      "gc_filesize_mib": 16,
+      "jfr_maxsize_mib": 16,
+      "kinds": [
+        "gc",
+        "jfr"
+      ],
+      "settings": "java/perf/jvmrec-default.jfc"
+    },
+    "services": [
+      "control-api",
+      "gateway-a",
+      "gateway-b"
+    ]
+  },
+  "schema": "p5-6-prereg-1",
+  "window_order": [
+    "aa",
+    "g1-vs-zgc",
+    "serial-vs-g1"
+  ]
+}
