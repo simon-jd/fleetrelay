@@ -361,15 +361,38 @@ class GatewayThreadModelIT {
     }
 
     /**
-     * The image's {@code JAVA_TOOL_OPTIONS} (the {@code ENV} line of the Java Dockerfile), with {@code -XX:ErrorFile} and
-     * {@code -Djava.io.tmpdir} pointed at {@code dir}, so a crash leaves no file outside this test's directory.
+     * The image's {@code JAVA_TOOL_OPTIONS} (the one {@code ENV} line of the Java Dockerfile that defines it), with
+     * {@code -XX:ErrorFile} and {@code -Djava.io.tmpdir} pointed at {@code dir}, so a crash leaves no file outside this
+     * test's directory.
+     *
+     * <p>Exactly one {@code ENV JAVA_TOOL_OPTIONS="..."} line has a value without {@code ${}: that is the image's
+     * options. The variant targets may add more {@code ENV JAVA_TOOL_OPTIONS} lines, but each must be in the same quoted
+     * form and start its value with {@code ${JAVA_TOOL_OPTIONS}} (an append, not a second definition); any other line
+     * fails.
      */
     static String imageToolOptions(Path dir) throws IOException {
         Path dockerfile = Path.of("..", "..", "deploy", "docker", "java-service.Dockerfile");
-        Matcher m = Pattern.compile("(?m)^ENV JAVA_TOOL_OPTIONS=\"([^\"]*)\"$").matcher(Files.readString(dockerfile));
-        assertThat(m.find()).as("JAVA_TOOL_OPTIONS in " + dockerfile).isTrue();
-        String options = m.group(1);
-        assertThat(m.find()).as("one JAVA_TOOL_OPTIONS line").isFalse();
+        return imageToolOptions(Files.readString(dockerfile), dockerfile.toString(), dir);
+    }
+
+    static String imageToolOptions(String dockerfileText, String name, Path dir) {
+        Pattern quoted = Pattern.compile("ENV JAVA_TOOL_OPTIONS=\"([^\"]*)\"");
+        Matcher lines = Pattern.compile("(?mi)^[ \\t]*ENV[ \\t]+JAVA_TOOL_OPTIONS\\b.*$").matcher(dockerfileText);
+        List<String> literal = new ArrayList<>();
+        while (lines.find()) {
+            String line = lines.group();
+            Matcher m = quoted.matcher(line);
+            assertThat(m.matches()).as("ENV JAVA_TOOL_OPTIONS line in quoted form in " + name + ": " + line).isTrue();
+            String value = m.group(1);
+            if (value.contains("${")) {
+                assertThat(value).as("ENV JAVA_TOOL_OPTIONS line that appends in " + name + ": " + line)
+                        .startsWith("${JAVA_TOOL_OPTIONS}");
+            } else {
+                literal.add(value);
+            }
+        }
+        assertThat(literal).as("one JAVA_TOOL_OPTIONS line without ${ in " + name).hasSize(1);
+        String options = literal.get(0);
         List<String> out = new ArrayList<>();
         boolean errorFile = false;
         boolean tmpdir = false;

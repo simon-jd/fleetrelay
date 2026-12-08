@@ -1,0 +1,94 @@
+[
+  {
+    "kind": "cds",
+    "mode": "auto",
+    "exit_code": 0,
+    "output": "cds-auto.txt",
+    "argv": [
+      "docker",
+      "run",
+      "--rm",
+      "--name",
+      "frj-p5-2-st-a6-mm-mm-1",
+      "--pull",
+      "never",
+      "--network",
+      "none",
+      "-e",
+      "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -XX:SharedArchiveFile=/app/cache/app.jsa",
+      "--entrypoint",
+      "java",
+      "fleetrelay-perf-stream-gateway:java-cds-b94b9e70d37f",
+      "-version"
+    ]
+  },
+  {
+    "kind": "cds",
+    "mode": "on",
+    "exit_code": 1,
+    "output": "cds-on.txt",
+    "argv": [
+      "docker",
+      "run",
+      "--rm",
+      "--name",
+      "frj-p5-2-st-a6-mm-mm-2",
+      "--pull",
+      "never",
+      "--network",
+      "none",
+      "-e",
+      "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -XX:SharedArchiveFile=/app/cache/app.jsa -Xshare:on",
+      "--entrypoint",
+      "java",
+      "fleetrelay-perf-stream-gateway:java-cds-b94b9e70d37f",
+      "-version"
+    ]
+  },
+  {
+    "kind": "aot",
+    "mode": "auto",
+    "exit_code": 0,
+    "output": "aot-auto.txt",
+    "argv": [
+      "docker",
+      "run",
+      "--rm",
+      "--name",
+      "frj-p5-2-st-a6-mm-mm-3",
+      "--pull",
+      "never",
+      "--network",
+      "none",
+      "-e",
+      "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -XX:AOTCache=/app/cache/app.aot",
+      "--entrypoint",
+      "java",
+      "fleetrelay-perf-stream-gateway:java-aot-b94b9e70d37f",
+      "-version"
+    ]
+  },
+  {
+    "kind": "aot",
+    "mode": "on",
+    "exit_code": 1,
+    "output": "aot-on.txt",
+    "argv": [
+      "docker",
+      "run",
+      "--rm",
+      "--name",
+      "frj-p5-2-st-a6-mm-mm-4",
+      "--pull",
+      "never",
+      "--network",
+      "none",
+      "-e",
+      "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -XX:AOTCache=/app/cache/app.aot -XX:AOTMode=on",
+      "--entrypoint",
+      "java",
+      "fleetrelay-perf-stream-gateway:java-aot-b94b9e70d37f",
+      "-version"
+    ]
+  }
+]

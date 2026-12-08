@@ -7,18 +7,73 @@ The host lab lock is held while building.
 
 Each build's stdout and stderr go to build-<service>-<side>.log next to images.json. The entry records that
 file name. A failed build keeps its log.
+
+Variants (--variant NAME --build-arg K=V ... --service S ... --label L [--base images.json]) build Java images with
+build arguments of deploy/docker/java-service.Dockerfile, tagged fleetrelay-perf-<service>:java-<NAME>-<12
+characters>. The arguments are checked before the lock is taken and before any command runs: keys from LAB_BUILD_ARGS
+or MAVEN_ARGS, MAVEN_ARGS only as RELEASE_21_MAVEN_ARGS, RUNTIME_JAVA_VERSION 21 or 25, JVM_CACHE none, cds or aot,
+the Java 21 runtime only for the stream-gateway with the release-21 compile and without a cache, JVM_EXTRA_OPTS only
+-X/-D options that set no archive, no recording and no -D key the image already sets. They go into the command after
+SERVICE=<service>, in sorted key order. After each build two probe containers (frj-<label>-imgmeta-<n>, no network,
+JAVA_TOOL_OPTIONS empty, the image user) read the runtime's java -version, the SHA-256 of every file under /app
+except /app/cache, the /app/cache listing and the training record, and a tar stream of /app from which the
+application class index (every class name in /app/app.jar and /app/lib/*.jar) is written as
+app-classes-<12>.txt.gz. A cache variant whose /app/cache is not a root-owned 0755 directory of root-owned,
+image-user-readable 0444 files (the archive, train.txt, train-flags.txt and the training logs) is refused. --base
+copies the records of every (service, side) not built here from an images.json of the same tree, after checking its
+identity and image ids, adding from_base and, for Java records, app_sha256, app_jar_sha256 and app_class_index.
+Default output: build/perf/images/variant-<NAME>/images.json.
+
+app_sha256 is the SHA-256 of the "<sha256>  /app/<path>" lines (sorted by path, newline-terminated) of every file
+under /app outside /app/cache; app_jar_sha256 is the SHA-256 of /app/app.jar.
+
+--base-pair --root <clean checkout> --side java builds the default Java images of another tree with that tree's
+build command, Dockerfile and context, tagged fleetrelay-perf-<service>:java-p52base-<commit 12>. The tree must be
+clean. The stored command shows that tree's path as <base>. Records carry "pair": "p52base". Variant names may not
+start with p52base.
 """
 import argparse
+import gzip
+import hashlib
 import importlib.machinery
 import importlib.util
+import io
+import json
+import os
 import pathlib
+import re
+import subprocess
 import sys
+import tarfile
+import tempfile
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "java" / "scripts"))
+sys.path.insert(0, str(ROOT / "java" / "perf"))
 import labkit
 
 SERVICES = ("control-api", "stream-gateway", "dispatcher", "device-sim")
+
+# Build arguments java/scripts/lab-run may pass through (read there with ast, never executed). MAVEN_ARGS is
+# lab-run's own; SERVICE is never passed.
+LAB_BUILD_ARGS = ("RUNTIME_JAVA_VERSION", "JVM_CACHE", "JVM_EXTRA_OPTS")
+
+RELEASE_21_MAVEN_ARGS = "-Dmaven.compiler.release=21 -Djava.version=21"
+RUNTIMES = ("21", "25")
+CACHES = ("none", "cds", "aot")
+CACHE_FILE = {"cds": "app.jsa", "aot": "app.aot"}
+BASE_PAIR = "p52base"
+VARIANT_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+VARIANT_MAX = 24
+IMAGE_UID = "100"
+DOCKERFILE = "deploy/docker/java-service.Dockerfile"
+BAD_VALUE_CHARS = ("\n", "\r", "\0", "'", '"', "\\", "$")
+# Options only JVM_CACHE may set (archives) and recording options (appended at run time by the measurement tools).
+ARCHIVE_XX = ("SharedArchiveFile", "ArchiveClassesAtExit", "AutoCreateSharedArchive", "SharedClassListFile",
+              "DumpLoadedClassList")
+RECORDING_XX = ("StartFlightRecording", "FlightRecorder", "FlightRecorderOptions", "NativeMemoryTracking",
+                "PrintNMTStatistics")
 
 
 def load_builder(root):
@@ -43,26 +98,36 @@ def source_id(root):
     return {"kind": kind, "value": value, "id12": value[:12], "git_sha": head, "fingerprint": finger}
 
 
-def perf_tag(service, side, id12):
+def perf_tag(service, side, id12, variant=None):
     if side not in ("go", "java"):
         raise labkit.SetupError(f"side must be go or java, got {side!r}")
     if service not in SERVICES:
         raise labkit.SetupError(f"unknown service {service}")
     if not id12 or len(id12) < 12:
         raise labkit.SetupError("the image tag suffix needs 12 characters")
-    tag = f"fleetrelay-perf-{service}:{side}-{id12[:12]}"
+    if variant is None:
+        tag = f"fleetrelay-perf-{service}:{side}-{id12[:12]}"
+    else:
+        if side != "java":
+            raise labkit.SetupError("variants are Java images")
+        if not VARIANT_RE.fullmatch(str(variant)) or "candidate" in variant:
+            raise labkit.SetupError(f"bad variant name {variant!r}")
+        tag = f"fleetrelay-perf-{service}:java-{variant}-{id12[:12]}"
     if ":candidate" in tag:
         raise labkit.SetupError("refusing to tag :candidate")
     return tag
 
 
-def build_argv(service, side, root, id12, builder=None):
-    """The docker build command from build_command, with only the -t value replaced."""
+def build_argv(service, side, root, id12, builder=None, variant=None, build_args=None):
+    """The docker build command from build_command, with only the -t value replaced.
+
+    With build_args, the --build-arg K=V pairs (sorted by key) follow --build-arg SERVICE=<service>.
+    """
     root = pathlib.Path(root)
     builder = builder or load_builder(root)
     cmd, _image, _log = builder.build_command(
         service, "candidate", side, root, None, root / "build" / "perf" / "images")
-    tag = perf_tag(service, side, id12)
+    tag = perf_tag(service, side, id12, variant)
     rewritten = []
     index = 0
     replaced = 0
@@ -77,6 +142,15 @@ def build_argv(service, side, root, id12, builder=None):
         index += 1
     if replaced != 1:
         raise labkit.SetupError("build command must contain one -t")
+    if build_args:
+        marker = f"SERVICE={service}"
+        if marker not in rewritten or rewritten[rewritten.index(marker) - 1] != "--build-arg":
+            raise labkit.SetupError("build command has no --build-arg SERVICE=<service>")
+        at = rewritten.index(marker) + 1
+        extra = []
+        for key in sorted(build_args):
+            extra += ["--build-arg", f"{key}={build_args[key]}"]
+        rewritten[at:at] = extra
     if any(":candidate" in part for part in rewritten):
         raise labkit.SetupError("refusing to tag :candidate")
     if rewritten[:2] != ["docker", "build"]:
@@ -106,6 +180,27 @@ def plan_builds(root, side="both", services=None, identity=None, builder=None):
     return plans
 
 
+def _run_build(plan, log_path, run):
+    stdout, err = "", ""
+    if run is None:
+        code, stdout, err = labkit.capture(plan["command"], timeout=3600)
+    else:
+        result = run(plan["command"])
+        if not isinstance(result, tuple) or len(result) not in (2, 3):
+            raise labkit.SetupError("build runner must return (code, stderr) or (code, stdout, stderr)")
+        if len(result) == 2:
+            code, err = result
+        else:
+            code, stdout, err = result
+    chunks = []
+    for part in (stdout, err):
+        if not part:
+            continue
+        text = part if str(part).endswith("\n") else str(part) + "\n"
+        chunks.append(text)
+    return code, err, "".join(chunks)
+
+
 def build_images(root, *, side="both", services=None, out=None, dry_run=False, lock=None, lock_timeout=3600,
                  env=None, run=None, inspect_image=None, identity=None):
     """Build the selected images, or with dry_run print the commands and build nothing."""
@@ -125,24 +220,8 @@ def build_images(root, *, side="both", services=None, out=None, dry_run=False, l
         for plan in plans:
             log_name = f"build-{plan['service']}-{plan['side']}.log"
             log_path = log_dir / log_name
-            stdout, err = "", ""
-            if run is None:
-                code, stdout, err = labkit.capture(plan["command"], timeout=3600)
-            else:
-                result = run(plan["command"])
-                if not isinstance(result, tuple) or len(result) not in (2, 3):
-                    raise labkit.SetupError("build runner must return (code, stderr) or (code, stdout, stderr)")
-                if len(result) == 2:
-                    code, err = result
-                else:
-                    code, stdout, err = result
-            chunks = []
-            for part in (stdout, err):
-                if not part:
-                    continue
-                text = part if str(part).endswith("\n") else str(part) + "\n"
-                chunks.append(text)
-            log_path.write_text("".join(chunks))
+            code, err, text = _run_build(plan, log_path, run)
+            log_path.write_text(text)
             if code != 0:
                 raise labkit.SetupError(f"build {plan['tag']} exited {code}: {err}")
             if inspect_image is None:
@@ -170,20 +249,640 @@ def build_images(root, *, side="both", services=None, out=None, dry_run=False, l
         return _build()
 
 
+# --- variants: validation ----------------------------------------------------------------------------------------
+
+def check_variant_name(name):
+    name = str(name or "")
+    if not VARIANT_RE.fullmatch(name) or len(name) > VARIANT_MAX:
+        raise labkit.SetupError(f"variant name must match {VARIANT_RE.pattern} and have at most {VARIANT_MAX} "
+                                f"characters, got {name!r}")
+    if "candidate" in name:
+        raise labkit.SetupError("a variant name must not contain candidate")
+    if name.startswith(BASE_PAIR):
+        raise labkit.SetupError(f"variant names starting with {BASE_PAIR} are reserved")
+    return name
+
+
+def check_label(label):
+    try:
+        return labkit.harness.require_label(label)
+    except SystemExit as exc:
+        raise labkit.SetupError(str(exc)) from None
+
+
+def default_tool_options(root):
+    """JAVA_TOOL_OPTIONS of the default image, read from the runtime stage's ENV line of the Dockerfile."""
+    for line in (pathlib.Path(root) / DOCKERFILE).read_text().splitlines():
+        found = re.fullmatch(r'ENV JAVA_TOOL_OPTIONS="([^"$]*)"', line)
+        if found:
+            return found.group(1)
+    raise labkit.SetupError(f"{DOCKERFILE} has no literal JAVA_TOOL_OPTIONS line")
+
+
+def _xx_name(token):
+    body = token[4:]
+    if body[:1] in "+-":
+        body = body[1:]
+    return body.split("=", 1)[0]
+
+
+def check_extra_opts(value, image_options):
+    """Normalised JVM_EXTRA_OPTS (single spaces), or SetupError."""
+    import perfkit
+    tokens = str(value).split()
+    if not tokens:
+        raise labkit.SetupError("JVM_EXTRA_OPTS needs at least one option")
+    for token in tokens:
+        if not (token.startswith("-X") or token.startswith("-D")):
+            raise labkit.SetupError(f"JVM_EXTRA_OPTS takes only -X and -D options, got {token!r}")
+        if token.startswith("-Xshare"):
+            raise labkit.SetupError(f"{token}: only JVM_CACHE sets an archive")
+        if token.startswith("-Xlog") or token.startswith("-Xloggc"):
+            raise labkit.SetupError(f"{token}: logging and recording options are added at run time")
+        if token.startswith("-XX:"):
+            name = _xx_name(token)
+            if name.startswith("AOT") or name in ARCHIVE_XX:
+                raise labkit.SetupError(f"{token}: only JVM_CACHE sets an archive")
+            if name in RECORDING_XX:
+                raise labkit.SetupError(f"{token}: recording options are added at run time")
+    normalised = " ".join(tokens)
+    try:
+        perfkit.reject_reset_options(image_options, normalised)
+    except (perfkit.SetupError, labkit.SetupError) as exc:
+        raise labkit.SetupError(f"JVM_EXTRA_OPTS: {exc}") from None
+    return normalised
+
+
+def check_build_args(items, services, root):
+    """{key: value} from K=V items, every rule of the variant interface applied; SetupError otherwise."""
+    if not items:
+        raise labkit.SetupError("a variant needs at least one --build-arg")
+    allowed = set(LAB_BUILD_ARGS) | {"MAVEN_ARGS"}
+    found = {}
+    for item in items:
+        key, sep, value = str(item).partition("=")
+        if not sep:
+            raise labkit.SetupError(f"--build-arg expects K=V, got {item!r}")
+        if key not in allowed:
+            raise labkit.SetupError(f"--build-arg {key} is not allowed (allowed: {', '.join(sorted(allowed))})")
+        if key in found:
+            raise labkit.SetupError(f"--build-arg {key} is given twice")
+        for bad in BAD_VALUE_CHARS:
+            if bad in value:
+                raise labkit.SetupError(f"--build-arg {key} value holds {bad!r}")
+        found[key] = value
+    if "MAVEN_ARGS" in found and found["MAVEN_ARGS"] != RELEASE_21_MAVEN_ARGS:
+        raise labkit.SetupError(f"MAVEN_ARGS may only be {RELEASE_21_MAVEN_ARGS!r}")
+    runtime = found.get("RUNTIME_JAVA_VERSION")
+    if runtime is not None and runtime not in RUNTIMES:
+        raise labkit.SetupError(f"RUNTIME_JAVA_VERSION must be one of {', '.join(RUNTIMES)}")
+    cache = found.get("JVM_CACHE")
+    if cache is not None and cache not in CACHES:
+        raise labkit.SetupError(f"JVM_CACHE must be one of {', '.join(CACHES)}")
+    if runtime == "21" and "MAVEN_ARGS" not in found:
+        raise labkit.SetupError("RUNTIME_JAVA_VERSION=21 needs MAVEN_ARGS with the release-21 compile")
+    if (runtime == "21" or "MAVEN_ARGS" in found) and list(services) != ["stream-gateway"]:
+        raise labkit.SetupError("the release-21 build is for --service stream-gateway only")
+    if runtime == "21" and cache not in (None, "none"):
+        raise labkit.SetupError("RUNTIME_JAVA_VERSION=21 allows only JVM_CACHE=none")
+    if "JVM_EXTRA_OPTS" in found:
+        found["JVM_EXTRA_OPTS"] = check_extra_opts(found["JVM_EXTRA_OPTS"], default_tool_options(root))
+    return found
+
+
+def check_services(services):
+    chosen = list(services or [])
+    if not chosen:
+        raise labkit.SetupError("a variant needs at least one --service")
+    for service in chosen:
+        if service not in SERVICES:
+            raise labkit.SetupError(f"unknown service {service}")
+    if len(set(chosen)) != len(chosen):
+        raise labkit.SetupError("a service is given twice")
+    return chosen
+
+
+def cache_kind(build_args):
+    return build_args.get("JVM_CACHE", "none")
+
+
+def runtime_version(build_args):
+    return build_args.get("RUNTIME_JAVA_VERSION", "25")
+
+
+def relative_command(command, root):
+    """The command with the repository root shown as a relative path (. for the context)."""
+    base = str(pathlib.Path(root))
+    shown = []
+    for part in command:
+        if part == base:
+            shown.append(".")
+        elif part.startswith(base + "/"):
+            shown.append(part[len(base) + 1:])
+        else:
+            shown.append(part)
+    return shown
+
+
+def placeholder_command(command, root, placeholder="<base>"):
+    """The command with another tree's path replaced by a placeholder (AM2)."""
+    base = str(pathlib.Path(root))
+    shown = []
+    for part in command:
+        if part == base:
+            shown.append(placeholder)
+        elif part.startswith(base + "/"):
+            shown.append(placeholder + part[len(base):])
+        else:
+            shown.append(part)
+    return shown
+
+
+# --- variants: probes --------------------------------------------------------------------------------------------
+
+PROBE_SCRIPT = r"""set -u
+echo "=== uid"
+id -u
+echo "=== java-version"
+java -version 2>&1
+echo "=== app-files"
+cd /app && find . -path ./cache -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done
+echo "=== cache"
+if [ -e /app/cache ]; then
+  stat -c '%a %u:%g %F %n' /app/cache /app/cache/*
+  for f in /app/cache/*; do if test -r "$f"; then echo "read ok $f"; else echo "read fail $f"; fi; done
+  echo "=== archive"
+  for f in /app/cache/app.jsa /app/cache/app.aot; do
+    if [ -e "$f" ]; then printf '%s %s ' "$(stat -c %s "$f")" "$f"; sha256sum "$f" | cut -d' ' -f1; fi
+  done
+  echo "=== train-flags"
+  sha256sum /app/cache/train-flags.txt | cut -d' ' -f1
+  echo "=== train"
+  cat /app/cache/train.txt
+else
+  echo "no /app/cache"
+fi
+echo "=== end"
+"""
+
+TAR_SCRIPT = "tar -C /app -cf - --exclude=./cache ."
+
+
+def split_sections(text):
+    sections = {}
+    current = None
+    for line in str(text).splitlines():
+        found = re.fullmatch(r"=== ([a-z-]+)", line)
+        if found:
+            current = found.group(1)
+            sections.setdefault(current, [])
+            continue
+        if current is not None:
+            sections[current].append(line)
+    return sections
+
+
+def parse_java_version(lines):
+    text = "\n".join(lines)
+    found = re.search(r'version "(\d+)(?:[.\-+"])', text)
+    if not found:
+        raise labkit.SetupError("probe: no java -version output")
+    return {"java_version": text, "feature": int(found.group(1))}
+
+
+def app_digests(lines):
+    """({"/app/<path>": sha256}, app_sha256, app_jar_sha256) from the probe's sha256sum lines."""
+    files = {}
+    for line in lines:
+        found = re.fullmatch(r"([0-9a-f]{64})  \./(.+)", line)
+        if not found:
+            raise labkit.SetupError(f"probe: unexpected app file line {line!r}")
+        files["/app/" + found.group(2)] = found.group(1)
+    if "/app/app.jar" not in files:
+        raise labkit.SetupError("probe: /app/app.jar is missing")
+    if any(name.startswith("/app/cache/") for name in files):
+        raise labkit.SetupError("probe: /app/cache was not excluded")
+    joined = "".join(f"{files[name]}  {name}\n" for name in sorted(files))
+    return files, hashlib.sha256(joined.encode()).hexdigest(), files["/app/app.jar"]
+
+
+def check_cache_listing(kind, uid, lines):
+    """Refuse a cache layout other than design 1.3. lines: the probe's cache section."""
+    if uid != IMAGE_UID:
+        raise labkit.SetupError(f"probe: the image user is uid {uid}, expected {IMAGE_UID}")
+    if kind == "none":
+        if lines != ["no /app/cache"]:
+            raise labkit.SetupError("probe: a JVM_CACHE=none image must have no /app/cache")
+        return
+    if lines == ["no /app/cache"] or not lines:
+        raise labkit.SetupError("probe: /app/cache is missing")
+    stats = [line for line in lines if not line.startswith("read ")]
+    reads = [line for line in lines if line.startswith("read ")]
+    if stats[0] != "755 0:0 directory /app/cache":
+        raise labkit.SetupError(f"probe: /app/cache is {stats[0]!r}, expected '755 0:0 directory /app/cache'")
+    names = []
+    for line in stats[1:]:
+        found = re.fullmatch(r"444 0:0 regular file /app/cache/([^/]+)", line)
+        if not found:
+            raise labkit.SetupError(f"probe: cache file {line!r} is not a root-owned 0444 regular file")
+        names.append(found.group(1))
+    archive = CACHE_FILE[kind]
+    logs = [n for n in names if re.fullmatch(r"train-jvm-\d+\.log", n)]
+    expected = {archive, "train.txt", "train-flags.txt"} | set(logs)
+    if set(names) != expected or len(names) != len(expected) or not logs:
+        raise labkit.SetupError(f"probe: /app/cache holds {sorted(names)}, expected {archive}, train.txt, "
+                                "train-flags.txt and the training logs")
+    read_ok = sorted(line[len("read ok /app/cache/"):] for line in reads if line.startswith("read ok /app/cache/"))
+    if read_ok != sorted(names) or len(reads) != len(names):
+        raise labkit.SetupError("probe: a cache file is not readable by the image user")
+
+
+def parse_probe(text, kind):
+    """The record fields one probe gives, or SetupError (and no record)."""
+    sections = split_sections(text)
+    for name in ("uid", "java-version", "app-files", "cache", "end"):
+        if name not in sections:
+            raise labkit.SetupError(f"probe: section {name} is missing")
+    uid = "".join(sections["uid"]).strip()
+    listing = sections["cache"]
+    check_cache_listing(kind, uid, listing)
+    runtime = parse_java_version(sections["java-version"])
+    _files, app_sha, jar_sha = app_digests(sections["app-files"])
+    archive = None
+    training = None
+    if kind != "none":
+        arch = [line for line in sections.get("archive", []) if line.strip()]
+        if len(arch) != 1:
+            raise labkit.SetupError("probe: expected exactly one archive")
+        found = re.fullmatch(r"(\d+) (/app/cache/app\.(jsa|aot)) ([0-9a-f]{64})", arch[0])
+        if not found or found.group(2) != "/app/cache/" + CACHE_FILE[kind]:
+            raise labkit.SetupError(f"probe: unexpected archive line {arch[0]!r}")
+        archive = {"kind": kind, "path": found.group(2), "sha256": found.group(4), "bytes": int(found.group(1))}
+        flags = "".join(sections.get("train-flags", [])).strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", flags):
+            raise labkit.SetupError("probe: no train-flags.txt digest")
+        train = "\n".join(sections.get("train", [])).strip() + "\n"
+        fields = dict(line.split("=", 1) for line in train.splitlines() if "=" in line)
+        if fields.get("cache") != kind or fields.get("exit") != fields.get("expected"):
+            raise labkit.SetupError("probe: train.txt does not record this cache kind and the expected exit")
+        training = {"train_txt": train, "train_flags_sha256": flags}
+    return {
+        "uid": uid,
+        "runtime": runtime,
+        "app_sha256": app_sha,
+        "app_jar_sha256": jar_sha,
+        "archive": archive,
+        "cache_listing": {"uid": uid, "lines": listing},
+        "training": training,
+    }
+
+
+def class_index(tar_bytes):
+    """Sorted unique class names of /app/app.jar and /app/lib/*.jar from a tar stream of /app."""
+    names = set()
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as archive:
+        for member in archive:
+            path = member.name[2:] if member.name.startswith("./") else member.name
+            if not member.isfile():
+                continue
+            if not (path == "app.jar" or re.fullmatch(r"lib/[^/]+\.jar", path)):
+                continue
+            data = archive.extractfile(member).read()
+            with zipfile.ZipFile(io.BytesIO(data)) as jar:
+                for entry in jar.namelist():
+                    if not entry.endswith(".class"):
+                        continue
+                    base = entry.rsplit("/", 1)[-1]
+                    if base in ("module-info.class", "package-info.class"):
+                        continue
+                    entry = re.sub(r"^META-INF/versions/\d+/", "", entry)
+                    names.add(entry[: -len(".class")].replace("/", "."))
+    if not names:
+        raise labkit.SetupError("probe: no class in /app/app.jar or /app/lib")
+    return sorted(names)
+
+
+def class_versions(tar_bytes, max_major):
+    """Class files above max_major outside META-INF/versions/<n>/ with n above the runtime's feature."""
+    feature = max_major - 44
+    found = []
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as archive:
+        for member in archive:
+            path = member.name[2:] if member.name.startswith("./") else member.name
+            if not member.isfile() or not (path == "app.jar" or re.fullmatch(r"lib/[^/]+\.jar", path)):
+                continue
+            with zipfile.ZipFile(io.BytesIO(archive.extractfile(member).read())) as jar:
+                for entry in jar.namelist():
+                    if not entry.endswith(".class"):
+                        continue
+                    versioned = re.match(r"META-INF/versions/(\d+)/", entry)
+                    if versioned and int(versioned.group(1)) > feature:
+                        continue
+                    head = jar.read(entry)[:8]
+                    if len(head) < 8 or head[:4] != b"\xca\xfe\xba\xbe":
+                        found.append({"jar": path, "entry": entry, "major": None})
+                        continue
+                    major = int.from_bytes(head[6:8], "big")
+                    if major > max_major:
+                        found.append({"jar": path, "entry": entry, "major": major})
+    return found
+
+
+def write_class_index(directory, app_sha, names):
+    """app-classes-<12>.txt.gz (gzip once, no name, mtime 0); returns {path, sha256, count}."""
+    path = pathlib.Path(directory) / f"app-classes-{app_sha[:12]}.txt.gz"
+    data = "".join(name + "\n" for name in names).encode()
+    buffer = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as handle:
+        handle.write(data)
+    blob = buffer.getvalue()
+    if path.exists() and path.read_bytes() != blob:
+        raise labkit.SetupError(f"{path.name} exists with other contents")
+    path.write_bytes(blob)
+    return {"path": path.name, "sha256": hashlib.sha256(blob).hexdigest(), "count": len(names)}
+
+
+class Docker:
+    """The docker calls of a variant build. Tests replace it."""
+
+    def build(self, command):
+        return labkit.capture(command, timeout=3600)
+
+    def image_id(self, tag):
+        return labkit.image_id(tag)
+
+    def image_size(self, tag):
+        code, out, _ = labkit.capture(["docker", "image", "inspect", "--format", "{{.Size}}", tag], timeout=60)
+        return int(out.strip()) if code == 0 and out.strip().isdigit() else None
+
+    def run_probe(self, argv):
+        """(exit code, stdout bytes, stderr text)."""
+        try:
+            proc = subprocess.run([str(a) for a in argv], capture_output=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return 127, b"", str(exc)
+        return proc.returncode, proc.stdout, proc.stderr.decode(errors="replace")
+
+    def remove(self, cid):
+        return labkit.capture(["docker", "rm", "-f", cid], timeout=60)
+
+
+def probe(docker, tag, label, n, script):
+    """One probe container; removed by its cidfile on every path. Returns stdout bytes."""
+    name = f"frj-{label}-imgmeta-{n}"
+    with tempfile.TemporaryDirectory() as directory:
+        cidfile = pathlib.Path(directory) / "container.id"
+        argv = ["docker", "run", "--rm", "--cidfile", str(cidfile), "--name", name, "--pull", "never",
+                "--label", f"com.docker.compose.project={labkit.project_name(label)}", "--network", "none",
+                "-e", "JAVA_TOOL_OPTIONS=", "--entrypoint", "/bin/sh", tag, "-c", script]
+        try:
+            code, out, err = docker.run_probe(argv)
+            if code != 0:
+                raise labkit.SetupError(f"{name} on {tag} exited {code}: {str(err).strip()[-500:]}")
+            return out
+        finally:
+            if cidfile.exists():
+                cid = cidfile.read_text().strip()
+                if cid:
+                    if not re.fullmatch(r"[0-9a-f]{64}", cid):
+                        raise labkit.SetupError("invalid probe container ID")
+                    rc, _, rerr = docker.remove(cid)
+                    if rc and "no such container" not in (rerr or "").lower():
+                        raise labkit.SetupError(f"docker rm -f {cid} exited {rc}")
+
+
+def probe_image(docker, tag, label, counter, kind, directory):
+    """Both probes of one image: the record fields and the class index. counter is a one-item list."""
+    counter[0] += 1
+    text = probe(docker, tag, label, counter[0], PROBE_SCRIPT)
+    fields = parse_probe(text.decode(errors="replace") if isinstance(text, bytes) else text, kind)
+    counter[0] += 1
+    tar_bytes = probe(docker, tag, label, counter[0], TAR_SCRIPT)
+    fields["app_class_index"] = write_class_index(directory, fields["app_sha256"], class_index(tar_bytes))
+    return fields
+
+
+def build_stage_cached(log_text):
+    """True when the build log shows the Maven step taken from the cache (information only)."""
+    steps = re.findall(r"^#(\d+) \[build[^\]]*\] RUN --mount=type=cache[^\n]*mvnw", log_text, re.M)
+    return bool(steps) and all(re.search(rf"^#{step} CACHED$", log_text, re.M) for step in steps)
+
+
+def load_base(path, identity, docker):
+    """Records of an images.json of the same tree, each id checked against docker image inspect."""
+    records = json.loads(pathlib.Path(path).read_text())
+    if not isinstance(records, list) or not records:
+        raise labkit.SetupError(f"--base {path} holds no records")
+    seen = set()
+    for rec in records:
+        key = (rec.get("service"), rec.get("side"))
+        if key in seen:
+            raise labkit.SetupError(f"--base {path} lists {key} twice")
+        seen.add(key)
+        if rec.get("git_sha") != identity["git_sha"] or rec.get("fingerprint") != identity["fingerprint"]:
+            raise labkit.SetupError(f"--base record {rec.get('tag')} is from another tree state")
+        actual = docker.image_id(rec.get("tag"))
+        if not actual or actual != rec.get("image_id"):
+            raise labkit.SetupError(f"--base image {rec.get('tag')} id differs from {path}")
+    return records
+
+
+def plan_variant(root, name, services, build_args, identity=None, builder=None):
+    ident = identity if identity is not None else source_id(root)
+    builder = builder or load_builder(root)
+    plans = []
+    for service in services:
+        command, tag = build_argv(service, "java", root, ident["id12"], builder, variant=name,
+                                  build_args=build_args)
+        plans.append({"service": service, "side": "java", "tag": tag, "command": command, "identity": ident})
+    return plans
+
+
+def build_variant(root, *, name, services, build_args, label, base=None, out=None, dry_run=False, lock=None,
+                  lock_timeout=3600, env=None, docker=None, identity=None, builder=None):
+    """Validate, then build one variant for the given services and write its images.json."""
+    root = pathlib.Path(root)
+    name = check_variant_name(name)
+    services = check_services(services)
+    args = check_build_args(build_args, services, root)
+    label = check_label(label)
+    plans = plan_variant(root, name, services, args, identity, builder)
+    if dry_run:
+        for plan in plans:
+            print(" ".join(plan["command"]))
+        return plans
+    docker = docker or Docker()
+    out = pathlib.Path(out) if out is not None else root / "build" / "perf" / "images" / f"variant-{name}" / "images.json"
+    lock_path = pathlib.Path(lock) if lock is not None else labkit.lock_path(None, env)
+    ident = plans[0]["identity"]
+    kind = cache_kind(args)
+    runtime_ref = f"eclipse-temurin:{runtime_version(args)}-jre"
+
+    def _build():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        base_records = load_base(base, ident, docker) if base is not None else []
+        counter = [0]
+        records = []
+        for plan in plans:
+            log_name = f"build-{plan['service']}-java-{name}.log"
+            log_path = out.parent / log_name
+            code, err, text = _run_build(plan, log_path, docker.build)
+            log_path.write_text(text)
+            if code != 0:
+                raise labkit.SetupError(f"build {plan['tag']} exited {code}; see {log_name}")
+            image_id = docker.image_id(plan["tag"])
+            if not image_id:
+                raise labkit.SetupError(f"image {plan['tag']} has no id")
+            fields = probe_image(docker, plan["tag"], label, counter, kind, out.parent)
+            feature = fields["runtime"]["feature"]
+            if str(feature) != runtime_version(args):
+                raise labkit.SetupError(f"{plan['tag']} runs Java {feature}, expected {runtime_version(args)}")
+            if docker.image_id(plan["tag"]) != image_id:
+                raise labkit.SetupError(f"image {plan['tag']} changed while it was probed")
+            records.append({
+                "service": plan["service"],
+                "side": "java",
+                "tag": plan["tag"],
+                "image_id": image_id,
+                "built_from": {"kind": ident["kind"], "value": ident["value"]},
+                "git_sha": ident["git_sha"],
+                "fingerprint": ident["fingerprint"],
+                "command": relative_command(plan["command"], root),
+                "log": log_name,
+                "variant": name,
+                "build_args": dict(sorted(args.items())),
+                "runtime": {
+                    "java_version": fields["runtime"]["java_version"],
+                    "feature": feature,
+                    "base_image": runtime_ref,
+                    "base_image_id": docker.image_id(runtime_ref),
+                },
+                "app_sha256": fields["app_sha256"],
+                "app_jar_sha256": fields["app_jar_sha256"],
+                "app_class_index": fields["app_class_index"],
+                "archive": fields["archive"],
+                "cache_listing": fields["cache_listing"] if kind != "none" else {"uid": fields["uid"], "lines": []},
+                "training": fields["training"],
+                "size_bytes": docker.image_size(plan["tag"]),
+                "build_stage_cached": build_stage_cached(text),
+            })
+        built = {(r["service"], r["side"]) for r in records}
+        copied = []
+        for rec in base_records:
+            if (rec["service"], rec["side"]) in built:
+                continue
+            rec = dict(rec)
+            rec["from_base"] = labkit.rel(root, base)
+            if rec["side"] == "java":
+                fields = probe_image(docker, rec["tag"], label, counter, "none", out.parent)
+                rec["app_sha256"] = fields["app_sha256"]
+                rec["app_jar_sha256"] = fields["app_jar_sha256"]
+                rec["app_class_index"] = fields["app_class_index"]
+            copied.append(rec)
+        result = copied + records
+        keys = [(r["service"], r["side"]) for r in result]
+        if len(set(keys)) != len(keys):
+            raise labkit.SetupError("images.json would list a (service, side) twice")
+        labkit.write_json(out, result)
+        return result
+
+    with labkit.host_lock(lock_path, lock_timeout):
+        return _build()
+
+
+def build_base_pair(root, *, out, services=None, dry_run=False, lock=None, lock_timeout=3600, env=None,
+                    docker=None, identity=None, builder=None):
+    """The default Java images of a clean tree (the "before" side of the default-image comparison)."""
+    root = pathlib.Path(root).resolve()
+    ident = identity if identity is not None else source_id(root)
+    if ident["kind"] != "commit":
+        raise labkit.SetupError(f"--base-pair needs a clean tree; {root.name} has uncommitted changes")
+    builder = builder or load_builder(root)
+    chosen = list(services or SERVICES)
+    for service in chosen:
+        if service not in SERVICES:
+            raise labkit.SetupError(f"unknown service {service}")
+    plans = []
+    for service in chosen:
+        command, tag = build_argv(service, "java", root, ident["id12"], builder, variant=BASE_PAIR)
+        plans.append({"service": service, "tag": tag, "command": command})
+    if dry_run:
+        for plan in plans:
+            print(" ".join(plan["command"]))
+        return plans
+    if out is None:
+        raise labkit.SetupError("--base-pair needs --out")
+    out = pathlib.Path(out)
+    docker = docker or Docker()
+    lock_path = pathlib.Path(lock) if lock is not None else labkit.lock_path(None, env)
+
+    def _build():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        records = []
+        for plan in plans:
+            log_name = f"build-{plan['service']}-java-{BASE_PAIR}.log"
+            code, err, text = _run_build(plan, out.parent / log_name, docker.build)
+            # The build log shows the tree's path as <base> too (AM2); --progress=plain normally prints none.
+            (out.parent / log_name).write_text(text.replace(str(root), "<base>"))
+            if code != 0:
+                raise labkit.SetupError(f"build {plan['tag']} exited {code}; see {log_name}")
+            image_id = docker.image_id(plan["tag"])
+            if not image_id:
+                raise labkit.SetupError(f"image {plan['tag']} has no id")
+            records.append({
+                "service": plan["service"],
+                "side": "java",
+                "tag": plan["tag"],
+                "image_id": image_id,
+                "built_from": {"kind": ident["kind"], "value": ident["value"]},
+                "git_sha": ident["git_sha"],
+                "fingerprint": ident["fingerprint"],
+                "command": placeholder_command(plan["command"], root),
+                "log": log_name,
+                "pair": BASE_PAIR,
+            })
+        labkit.write_json(out, records)
+        return records
+
+    with labkit.host_lock(lock_path, lock_timeout):
+        return _build()
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--side", choices=("go", "java", "both"), default="both")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--side", choices=("go", "java", "both"), default=None)
     parser.add_argument("--service", action="append", default=[], help="service to build; repeatable")
     parser.add_argument("--out", default=None, help="images.json path (default build/perf/images/images.json)")
     parser.add_argument("--dry-run", action="store_true", help="print the build commands and build nothing")
     parser.add_argument("--root", default=None)
     parser.add_argument("--lock", default=None)
     parser.add_argument("--lock-timeout", type=float, default=3600)
+    parser.add_argument("--variant", default=None, help="variant name: build Java images with --build-arg")
+    parser.add_argument("--build-arg", action="append", default=[], metavar="K=V", help="variant build argument")
+    parser.add_argument("--label", default=None, help="label for the probe containers (frj-<label>-imgmeta-<n>)")
+    parser.add_argument("--base", default=None, help="images.json of --side both from this tree, copied in")
+    parser.add_argument("--base-pair", action="store_true", help="default Java images of a clean --root tree")
     args = parser.parse_args(argv)
     root = pathlib.Path(args.root) if args.root else ROOT
     try:
-        build_images(root, side=args.side, services=args.service or None, out=args.out, dry_run=args.dry_run,
-                     lock=args.lock, lock_timeout=args.lock_timeout)
+        if args.base_pair:
+            if args.variant is not None or args.build_arg or args.base is not None or args.label is not None:
+                raise labkit.SetupError("--base-pair takes no --variant, --build-arg, --base or --label")
+            if args.side != "java":
+                raise labkit.SetupError("--base-pair needs --side java")
+            build_base_pair(root, out=args.out, services=args.service or None, dry_run=args.dry_run,
+                            lock=args.lock, lock_timeout=args.lock_timeout)
+        elif args.variant is not None:
+            if args.side not in (None, "java"):
+                raise labkit.SetupError("variants are Java images; --side must be java or absent")
+            build_variant(root, name=args.variant, services=args.service, build_args=args.build_arg,
+                          label=args.label, base=args.base, out=args.out, dry_run=args.dry_run, lock=args.lock,
+                          lock_timeout=args.lock_timeout)
+        else:
+            if args.build_arg or args.label is not None or args.base is not None:
+                raise labkit.SetupError("--build-arg, --label and --base need --variant")
+            build_images(root, side=args.side or "both", services=args.service or None, out=args.out,
+                         dry_run=args.dry_run, lock=args.lock, lock_timeout=args.lock_timeout)
     except (labkit.SetupError, labkit.CheckFailed) as exc:
         print(f"images: {exc}", file=sys.stderr)
         return 2

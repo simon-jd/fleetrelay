@@ -1,0 +1,163 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from java-service.Dockerfile
+#1 transferring dockerfile: 12.29kB done
+#1 WARN: InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 116)
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/eclipse-temurin:25-jdk
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 181B done
+#4 DONE 0.0s
+
+#5 [build 1/7] FROM docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3
+#5 resolve docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 0.0s done
+#5 DONE 0.0s
+
+#6 [runtime 1/8] FROM docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+#6 resolve docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa 0.0s done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 216.73kB 0.0s done
+#7 DONE 0.0s
+
+#8 [build 2/7] RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+#8 CACHED
+
+#9 [build 3/7] WORKDIR /src
+#9 CACHED
+
+#10 [build 6/7] RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked     test -n "dispatcher"  && chmod +x java/mvnw  && java/mvnw -f java/pom.xml -B -q  -pl "dispatcher" -am package -DskipTests  && set -- $(find "java/dispatcher/target" -maxdepth 1 -type f -name '*.jar')  && test "$#" -eq 1  && cp "$1" /src/app.jar  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
+#10 CACHED
+
+#11 [build 5/7] COPY java/ java/
+#11 CACHED
+
+#12 [build 4/7] COPY api/ api/
+#12 CACHED
+
+#13 [build 7/7] RUN set -eu;     mkdir -p /src/native /src/native-jars;     for jar in /src/extracted/*/lib/netty-transport-native-epoll-*-linux-*.jar; do       [ -e "$jar" ] || continue;       (cd /src/native-jars && jar xf "$jar");     done;     find /src/native-jars -name 'libnetty_transport_native_epoll_*.so' -exec cp {} /src/native/ \; ;     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ;     ls -l /src/native
+#13 CACHED
+
+#14 [runtime 3/8] WORKDIR /app
+#14 CACHED
+
+#15 [runtime 2/8] RUN apt-get update  && apt-get install -y --no-install-recommends wget  && rm -rf /var/lib/apt/lists/*  && groupadd --system --gid 101 fleetrelay  && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay  && mkdir -p /var/lib/fleetrelay /app  && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#15 CACHED
+
+#16 [runtime 7/8] COPY --from=build /src/extracted/snapshot-dependencies/ ./
+#16 CACHED
+
+#17 [runtime 4/8] COPY --from=build /src/native/ /app/native/
+#17 CACHED
+
+#18 [runtime 6/8] COPY --from=build /src/extracted/spring-boot-loader/ ./
+#18 CACHED
+
+#19 [runtime 5/8] COPY --from=build /src/extracted/dependencies/ ./
+#19 CACHED
+
+#20 [runtime 8/8] COPY --from=build /src/extracted/application/ ./
+#20 CACHED
+
+#21 [train 1/1] RUN --network=none <<'TRAIN' (set -eu...)
+#21 2.372 Picked up JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp
+#21 2.372 {"time":"2026-12-08T02:22:11.273Z","level":"ERROR","msg":"postgres unavailable"}
+#21 2.372 com.zaxxer.hikari.pool.HikariPool$PoolInitializationException: Failed to initialize pool: Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+#21 2.372 	at com.zaxxer.hikari.pool.HikariPool.throwPoolInitializationException(HikariPool.java:610)
+#21 2.372 	at com.zaxxer.hikari.pool.HikariPool.checkFailFast(HikariPool.java:597)
+#21 2.372 	at com.zaxxer.hikari.pool.HikariPool.<init>(HikariPool.java:97)
+#21 2.372 	at com.zaxxer.hikari.HikariDataSource.<init>(HikariDataSource.java:80)
+#21 2.372 	at dev.fleetrelay.store.PostgresStore$WakingPool.<init>(PostgresStore.java:218)
+#21 2.372 	at dev.fleetrelay.store.PostgresStore.open(PostgresStore.java:329)
+#21 2.372 	at dev.fleetrelay.store.PostgresStore.open(PostgresStore.java:296)
+#21 2.372 	at dev.fleetrelay.store.PostgresStore.open(PostgresStore.java:291)
+#21 2.372 	at dev.fleetrelay.dispatcher.DispatcherApplication.lambda$run$0(DispatcherApplication.java:64)
+#21 2.372 	at dev.fleetrelay.runtime.Ctx$Box.run(Ctx.java:234)
+#21 2.372 	at dev.fleetrelay.runtime.Ctx.lambda$call$0(Ctx.java:167)
+#21 2.372 	at java.base/java.lang.VirtualThread.run(Unknown Source)
+#21 2.372 Caused by: org.postgresql.util.PSQLException: Connection to 127.0.0.1:1 refused. Check that the hostname and port are correct and that the postmaster is accepting TCP/IP connections.
+#21 2.372 	at org.postgresql.Driver$ConnectTask.getResult(Driver.java:399)
+#21 2.372 	at org.postgresql.Driver.connect(Driver.java:311)
+#21 2.372 	at dev.fleetrelay.store.PgPhysicalDataSource.connect(PgPhysicalDataSource.java:197)
+#21 2.372 	at dev.fleetrelay.store.PgPhysicalDataSource.getConnection(PgPhysicalDataSource.java:144)
+#21 2.372 	at com.zaxxer.hikari.pool.PoolBase.newConnection(PoolBase.java:373)
+#21 2.372 	at com.zaxxer.hikari.pool.PoolBase.newPoolEntry(PoolBase.java:210)
+#21 2.372 	at com.zaxxer.hikari.pool.HikariPool.createPoolEntry(HikariPool.java:488)
+#21 2.372 	at com.zaxxer.hikari.pool.HikariPool.checkFailFast(HikariPool.java:576)
+#21 2.372 	... 10 common frames omitted
+#21 2.372 Caused by: java.net.ConnectException: Connection refused (connect failed)
+#21 2.372 	at java.base/sun.nio.ch.Net.pollConnect(Native Method)
+#21 2.372 	at java.base/sun.nio.ch.Net.pollConnectNow(Unknown Source)
+#21 2.372 	at java.base/sun.nio.ch.NioSocketImpl.timedFinishConnect(Unknown Source)
+#21 2.372 	at java.base/sun.nio.ch.NioSocketImpl.connect(Unknown Source)
+#21 2.372 	at java.base/java.net.SocksSocketImpl.connect(Unknown Source)
+#21 2.372 	at java.base/java.net.Socket.connect(Unknown Source)
+#21 2.372 	at org.postgresql.core.PGStream.createSocket(PGStream.java:270)
+#21 2.372 	at org.postgresql.core.PGStream.<init>(PGStream.java:131)
+#21 2.372 	at org.postgresql.core.v3.ConnectionFactoryImpl.tryConnect(ConnectionFactoryImpl.java:221)
+#21 2.372 	at org.postgresql.core.v3.ConnectionFactoryImpl.openConnectionImpl(ConnectionFactoryImpl.java:367)
+#21 2.372 	at org.postgresql.core.ConnectionFactory.openConnection(ConnectionFactory.java:52)
+#21 2.372 	at org.postgresql.jdbc.PgConnection.<init>(PgConnection.java:295)
+#21 2.372 	at org.postgresql.Driver.makeConnection(Driver.java:437)
+#21 2.372 	at org.postgresql.Driver.access$100(Driver.java:70)
+#21 2.372 	at org.postgresql.Driver$ConnectTask.lambda$new$0(Driver.java:359)
+#21 2.372 	at java.base/java.util.concurrent.FutureTask.run(Unknown Source)
+#21 2.372 	at org.postgresql.Driver$ConnectTask.run(Driver.java:370)
+#21 2.372 	at dev.fleetrelay.store.PgConnectExecutor.lambda$execute$0(PgConnectExecutor.java:32)
+#21 2.372 	... 1 common frames omitted
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/Event: Not in loaded state
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/Event: JFR event class
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/VirtualThreadEndEvent: Not in loaded state
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/VirtualThreadEndEvent: JFR event class
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/VirtualThreadStartEvent: Not in loaded state
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/VirtualThreadStartEvent: JFR event class
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/ThreadSleepEvent: Not in loaded state
+#21 2.372 [1.462s][warning][aot] Skipping jdk/internal/event/ThreadSleepEvent: JFR event class
+#21 2.372 [1.462s][warning][aot] Skipping jdk/proxy1/$Proxy2: Unsupported location
+#21 2.372 [1.463s][warning][aot] Skipping jdk/internal/event/SecurityPropertyModificationEvent: Not in loaded state
+#21 2.372 [1.463s][warning][aot] Skipping jdk/internal/event/SecurityPropertyModificationEvent: JFR event class
+#21 2.372 [1.463s][warning][aot] Skipping jdk/proxy1/$Proxy0: Unsupported location
+#21 2.372 [1.463s][warning][aot] Skipping jdk/proxy2/$Proxy1: Unsupported location
+#21 2.372 [1.463s][warning][aot] Skipping jdk/internal/event/SecurityProviderServiceEvent: Not in loaded state
+#21 2.372 [1.463s][warning][aot] Skipping jdk/internal/event/SecurityProviderServiceEvent: JFR event class
+#21 2.372 Temporary AOTConfiguration recorded: /tmp/train/app.aot.config
+#21 2.372 Launching child process /opt/java/openjdk/bin/java to assemble AOT cache /tmp/train/app.aot using configuration /tmp/train/app.aot.config
+#21 2.372 Picked up JAVA_TOOL_OPTIONS: -Djava.class.path=/app/app.jar -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp --enable-native-access=ALL-UNNAMED -Djava.library.path=/app/native -XX:ActiveProcessorCount=1 -XX:MaxRAM=256m -Xlog:cds,aot=info:file=/tmp/train/train-jvm-%p.log -Dspring.context.exit=onRefresh -XX:AOTCacheOutput=/tmp/train/app.aot -XX:AOTConfiguration=/tmp/train/app.aot.config -XX:AOTMode=create
+#21 2.372 Reading AOTConfiguration /tmp/train/app.aot.config and writing AOTCache /tmp/train/app.aot
+#21 2.372 AOTCache creation is complete: /tmp/train/app.aot 25767936 bytes
+#21 2.372 Removed temporary AOT configuration file /tmp/train/app.aot.config
+#21 2.391 Picked up JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp
+#21 2.416 openjdk version "25.0.5.1" 2026-11-17 LTS
+#21 2.416 OpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)
+#21 2.416 OpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS, mixed mode, sharing)
+#21 2.447 total 25244
+#21 2.447 -r--r--r-- 1 fleetrelay fleetrelay 25767936 Dec  8 02:22 app.aot
+#21 2.447 -r--r--r-- 1 fleetrelay fleetrelay    59095 Dec  8 02:22 train-flags.txt
+#21 2.447 -r--r--r-- 1 fleetrelay fleetrelay     6524 Dec  8 02:22 train-jvm-26.log
+#21 2.447 -r--r--r-- 1 fleetrelay fleetrelay     5869 Dec  8 02:22 train-jvm-9.log
+#21 2.447 -r--r--r-- 1 fleetrelay fleetrelay      307 Dec  8 02:22 train.txt
+#21 DONE 2.5s
+
+#22 [cache-aot 1/1] COPY --from=train --chown=0:0 /tmp/train/out/ /app/cache/
+#22 DONE 0.0s
+
+#23 exporting to image
+#23 exporting layers
+#23 exporting layers 0.6s done
+#23 exporting manifest sha256:51ccb0c86b22b51c64b6950926f4261433176fe70220fd188fb02ba5f96a5b1c done
+#23 exporting config sha256:9e3fb5210c4ece63d83044b629b220f255cc239f428bd866f00128bab6fd6ac4 done
+#23 exporting attestation manifest sha256:afeab1096dc057d85a8c48261a6a72f7d761094d675f21d5b00883c04ceb898c 0.0s done
+#23 exporting manifest list sha256:11b379c502007f3998119a98e035042c669184d075c31e3cb9cf0dc9a377b9d2 0.0s done
+#23 naming to docker.io/library/fleetrelay-perf-dispatcher:java-aot-559eb3a033af done
+#23 unpacking to docker.io/library/fleetrelay-perf-dispatcher:java-aot-559eb3a033af 0.1s done
+#23 DONE 0.8s
+
+ [33m1 warning found (use docker --debug to expand):
+[0m - InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 116)

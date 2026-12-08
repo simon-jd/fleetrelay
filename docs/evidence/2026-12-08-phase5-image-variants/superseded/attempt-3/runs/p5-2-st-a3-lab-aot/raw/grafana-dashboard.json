@@ -1,0 +1,172 @@
+{
+  "meta": {
+    "type": "db",
+    "canSave": true,
+    "canEdit": true,
+    "canAdmin": true,
+    "canStar": true,
+    "canDelete": true,
+    "slug": "command-delivery",
+    "url": "/d/fleetrelay-command-delivery/command-delivery",
+    "expires": "0001-01-01T00:00:00Z",
+    "created": "2026-12-07T22:42:57Z",
+    "updated": "2026-12-07T22:42:57Z",
+    "updatedBy": "Anonymous",
+    "createdBy": "Anonymous",
+    "version": 1,
+    "hasAcl": false,
+    "isFolder": false,
+    "apiVersion": "v0alpha1",
+    "folderId": 1,
+    "folderUid": "fg6lj06u1aqyoa",
+    "folderTitle": "FleetRelay",
+    "folderUrl": "/dashboards/f/fg6lj06u1aqyoa/fleetrelay",
+    "provisioned": true,
+    "provisionedExternalId": "command-delivery.json",
+    "annotationsPermissions": {
+      "dashboard": {
+        "canAdd": true,
+        "canEdit": true,
+        "canDelete": true
+      },
+      "organization": {
+        "canAdd": true,
+        "canEdit": true,
+        "canDelete": true
+      }
+    }
+  },
+  "dashboard": {
+    "annotations": {
+      "list": []
+    },
+    "editable": false,
+    "id": 2,
+    "panels": [
+      {
+        "fieldConfig": {
+          "defaults": {
+            "unit": "s"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 12,
+          "x": 0,
+          "y": 0
+        },
+        "id": 1,
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.50, sum by (le) (rate(command_end_to_end_seconds_bucket[5m])))",
+            "legendFormat": "p50"
+          },
+          {
+            "expr": "histogram_quantile(0.95, sum by (le) (rate(command_end_to_end_seconds_bucket[5m])))",
+            "legendFormat": "p95"
+          },
+          {
+            "expr": "histogram_quantile(0.99, sum by (le) (rate(command_end_to_end_seconds_bucket[5m])))",
+            "legendFormat": "p99"
+          }
+        ],
+        "title": "End-to-end ACK latency",
+        "type": "timeseries"
+      },
+      {
+        "gridPos": {
+          "h": 9,
+          "w": 12,
+          "x": 12,
+          "y": 0
+        },
+        "id": 2,
+        "targets": [
+          {
+            "expr": "sum by (result) (rate(command_delivery_attempts_total[1m]))",
+            "legendFormat": "{{result}}"
+          }
+        ],
+        "title": "Delivery attempts",
+        "type": "timeseries"
+      },
+      {
+        "gridPos": {
+          "h": 9,
+          "w": 12,
+          "x": 0,
+          "y": 9
+        },
+        "id": 3,
+        "targets": [
+          {
+            "expr": "sum by (status) (rate(commands_by_status_total[5m]))",
+            "legendFormat": "{{status}}"
+          }
+        ],
+        "title": "Durable status transitions",
+        "type": "timeseries"
+      },
+      {
+        "fieldConfig": {
+          "defaults": {
+            "unit": "s"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 12,
+          "x": 12,
+          "y": 9
+        },
+        "id": 4,
+        "targets": [
+          {
+            "expr": "max(outbox_oldest_unpublished_seconds{job=\"dispatcher\"})",
+            "legendFormat": "age"
+          }
+        ],
+        "title": "Outbox oldest unpublished",
+        "type": "timeseries"
+      },
+      {
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 18
+        },
+        "id": 5,
+        "targets": [
+          {
+            "expr": "fleetrelay_outbox_pending{job=\"dispatcher\"}",
+            "legendFormat": "pending"
+          },
+          {
+            "expr": "fleetrelay_outbox_retry_waiting{job=\"dispatcher\"}",
+            "legendFormat": "retry waiting"
+          }
+        ],
+        "title": "Outbox pending and delayed retries",
+        "type": "timeseries"
+      }
+    ],
+    "refresh": "10s",
+    "schemaVersion": 41,
+    "tags": [
+      "fleetrelay"
+    ],
+    "templating": {
+      "list": []
+    },
+    "time": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "title": "Command Delivery",
+    "uid": "fleetrelay-command-delivery",
+    "version": 1
+  }
+}

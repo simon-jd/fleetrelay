@@ -1,0 +1,380 @@
+{
+  "runner": "lab-run",
+  "label": "p5-2-st-a3-lab-java21",
+  "out": "build/perf/p5-2-st-a3-lab-java21",
+  "worktree": "<repo>",
+  "start": "2026-12-07T22:44:02.655151Z",
+  "end": "2026-12-07T22:45:34.855747Z",
+  "verdict": "passed",
+  "exit_code": 0,
+  "failure": null,
+  "signal": null,
+  "image_set": "go",
+  "overrides": [
+    "gateway-a=java",
+    "gateway-b=java"
+  ],
+  "services": {
+    "control-api": "go",
+    "gateway-a": "java",
+    "gateway-b": "java",
+    "dispatcher": "go",
+    "device-sim": "go"
+  },
+  "build": true,
+  "command": [
+    "/usr/bin/python3",
+    "scripts/verify-docker-lab.py",
+    "--phase",
+    "reliability",
+    "--project",
+    "frj-p5-2-st-a3-lab-java21",
+    "--image-set",
+    "go",
+    "--service",
+    "gateway-a=java",
+    "--service",
+    "gateway-b=java",
+    "--output",
+    "build/perf/p5-2-st-a3-lab-java21/raw"
+  ],
+  "build_args": {
+    "RUNTIME_JAVA_VERSION": "21",
+    "MAVEN_ARGS": "-Dmaven.compiler.release=21 -Djava.version=21"
+  },
+  "fingerprint": "3b977dcc0bca7f4554a6f8b3e041333d5e389e74311404d8ffacb317f7b0c5cb",
+  "git_sha": "a604405ca01a19b21754a20ae633ee45b77f17e5",
+  "git_status": " M deploy/docker/java-service.Dockerfile\n M java/perf/images\n M java/stream-gateway/src/test/java/dev/fleetrelay/gateway/GatewayThreadModelIT.java\n?? docs/evidence/2026-12-07-phase5-image-variants/\n?? docs/java-port/phase5/P5-2.md\n?? java/perf/tests/test_images_variant.py\n",
+  "ledger": "default",
+  "steps": [
+    {
+      "step": "refuse-existing-project",
+      "at": "2026-12-07T22:44:02.673888Z"
+    },
+    {
+      "step": "host-state",
+      "at": "2026-12-07T22:44:02.723056Z"
+    },
+    {
+      "step": "build go control-api",
+      "at": "2026-12-07T22:44:05.151729Z"
+    },
+    {
+      "step": "build go device-sim",
+      "at": "2026-12-07T22:44:13.079087Z"
+    },
+    {
+      "step": "build go dispatcher",
+      "at": "2026-12-07T22:44:18.481871Z"
+    },
+    {
+      "step": "build variant java stream-gateway",
+      "at": "2026-12-07T22:44:25.344298Z"
+    },
+    {
+      "step": "select-images",
+      "at": "2026-12-07T22:44:25.789139Z"
+    },
+    {
+      "step": "lab",
+      "at": "2026-12-07T22:44:25.905303Z"
+    },
+    {
+      "step": "provenance",
+      "at": "2026-12-07T22:45:31.579539Z"
+    },
+    {
+      "step": "build java stream-gateway",
+      "at": "2026-12-07T22:45:34.317469Z"
+    }
+  ],
+  "versions": {
+    "docker": "29.10.1",
+    "compose": "5.3.1"
+  },
+  "image_builds": [
+    {
+      "image": "fleetrelay-lab-control-api:candidate",
+      "command": [
+        "/usr/bin/python3",
+        "scripts/build-docker-lab.py",
+        "--only",
+        "control-api",
+        "--image-set",
+        "go",
+        "--output",
+        "build/perf/p5-2-st-a3-lab-java21/image-build/go-control-api"
+      ],
+      "exit_code": 0,
+      "log": "image-build/go-control-api.log",
+      "export_log": "image-build/go-control-api/build-control-api-candidate.log",
+      "id": "sha256:055ed6eb0a6b0955c6c9fbe2dcc889bbb2ce46a7a654daf9ad5fcabc2d7b0c77"
+    },
+    {
+      "image": "fleetrelay-lab-device-sim:candidate",
+      "command": [
+        "/usr/bin/python3",
+        "scripts/build-docker-lab.py",
+        "--only",
+        "device-sim",
+        "--image-set",
+        "go",
+        "--output",
+        "build/perf/p5-2-st-a3-lab-java21/image-build/go-device-sim"
+      ],
+      "exit_code": 0,
+      "log": "image-build/go-device-sim.log",
+      "export_log": "image-build/go-device-sim/build-device-sim-candidate.log",
+      "id": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c"
+    },
+    {
+      "image": "fleetrelay-lab-dispatcher:candidate",
+      "command": [
+        "/usr/bin/python3",
+        "scripts/build-docker-lab.py",
+        "--only",
+        "dispatcher",
+        "--image-set",
+        "go",
+        "--output",
+        "build/perf/p5-2-st-a3-lab-java21/image-build/go-dispatcher"
+      ],
+      "exit_code": 0,
+      "log": "image-build/go-dispatcher.log",
+      "export_log": "image-build/go-dispatcher/build-dispatcher-candidate.log",
+      "id": "sha256:a20bc419e7583fee42737267ad6515683a6836186f0e91ec4dac50794a406ae7"
+    },
+    {
+      "image": "fleetrelay-java-stream-gateway:candidate",
+      "exit_code": 0,
+      "log": "image-build/variant-java-stream-gateway.log",
+      "command": [
+        "docker",
+        "build",
+        "--progress=plain",
+        "-f",
+        "deploy/docker/java-service.Dockerfile",
+        "--build-arg",
+        "SERVICE=stream-gateway",
+        "--build-arg",
+        "MAVEN_ARGS=-Dmaven.compiler.release=21 -Djava.version=21",
+        "--build-arg",
+        "RUNTIME_JAVA_VERSION=21",
+        "-t",
+        "fleetrelay-java-stream-gateway:candidate",
+        "."
+      ],
+      "build_args": {
+        "RUNTIME_JAVA_VERSION": "21",
+        "MAVEN_ARGS": "-Dmaven.compiler.release=21 -Djava.version=21"
+      },
+      "id": "sha256:ac00147d81108d83b6b75b94e56752b56d4dfb4bebfef6656169cd71713b464c"
+    }
+  ],
+  "images": {
+    "control-api": {
+      "name": "fleetrelay-lab-control-api:candidate",
+      "id": "sha256:055ed6eb0a6b0955c6c9fbe2dcc889bbb2ce46a7a654daf9ad5fcabc2d7b0c77"
+    },
+    "gateway-a": {
+      "name": "fleetrelay-java-stream-gateway:candidate",
+      "id": "sha256:ac00147d81108d83b6b75b94e56752b56d4dfb4bebfef6656169cd71713b464c"
+    },
+    "gateway-b": {
+      "name": "fleetrelay-java-stream-gateway:candidate",
+      "id": "sha256:ac00147d81108d83b6b75b94e56752b56d4dfb4bebfef6656169cd71713b464c"
+    },
+    "dispatcher": {
+      "name": "fleetrelay-lab-dispatcher:candidate",
+      "id": "sha256:a20bc419e7583fee42737267ad6515683a6836186f0e91ec4dac50794a406ae7"
+    },
+    "device-sim": {
+      "name": "fleetrelay-lab-device-sim:candidate",
+      "id": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c"
+    }
+  },
+  "lab_exit": 0,
+  "provenance": {
+    "topology_seen_at": "2026-12-07T22:44:26.201542Z",
+    "tags_at_start": {
+      "fleetrelay-java-stream-gateway:candidate": "sha256:ac00147d81108d83b6b75b94e56752b56d4dfb4bebfef6656169cd71713b464c",
+      "fleetrelay-lab-control-api:candidate": "sha256:055ed6eb0a6b0955c6c9fbe2dcc889bbb2ce46a7a654daf9ad5fcabc2d7b0c77",
+      "fleetrelay-lab-device-sim:candidate": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c",
+      "fleetrelay-lab-dispatcher:candidate": "sha256:a20bc419e7583fee42737267ad6515683a6836186f0e91ec4dac50794a406ae7"
+    },
+    "tags_before_cleanup": {
+      "fleetrelay-java-stream-gateway:candidate": "sha256:ac00147d81108d83b6b75b94e56752b56d4dfb4bebfef6656169cd71713b464c",
+      "fleetrelay-lab-control-api:candidate": "sha256:055ed6eb0a6b0955c6c9fbe2dcc889bbb2ce46a7a654daf9ad5fcabc2d7b0c77",
+      "fleetrelay-lab-device-sim:candidate": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c",
+      "fleetrelay-lab-dispatcher:candidate": "sha256:a20bc419e7583fee42737267ad6515683a6836186f0e91ec4dac50794a406ae7"
+    },
+    "containers": [
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-control-api-1",
+        "service": "control-api",
+        "image": "fleetrelay-lab-control-api:candidate",
+        "id": "sha256:055ed6eb0a6b0955c6c9fbe2dcc889bbb2ce46a7a654daf9ad5fcabc2d7b0c77"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-device-1-1",
+        "service": "device-1",
+        "image": "fleetrelay-lab-device-sim:candidate",
+        "id": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-device-2-1",
+        "service": "device-2",
+        "image": "fleetrelay-lab-device-sim:candidate",
+        "id": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-device-3-1",
+        "service": "device-3",
+        "image": "fleetrelay-lab-device-sim:candidate",
+        "id": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-device-4-1",
+        "service": "device-4",
+        "image": "fleetrelay-lab-device-sim:candidate",
+        "id": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-device-crash-1",
+        "service": "device-crash",
+        "image": "fleetrelay-lab-device-sim:candidate",
+        "id": "sha256:0486c32dd351e5453dab3e8b570ae2732531495b13900083e5164e2cd278e12c"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-dispatcher-1",
+        "service": "dispatcher",
+        "image": "fleetrelay-lab-dispatcher:candidate",
+        "id": "sha256:a20bc419e7583fee42737267ad6515683a6836186f0e91ec4dac50794a406ae7"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-gateway-a-1",
+        "service": "gateway-a",
+        "image": "fleetrelay-java-stream-gateway:candidate",
+        "id": "sha256:ac00147d81108d83b6b75b94e56752b56d4dfb4bebfef6656169cd71713b464c"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-gateway-b-1",
+        "service": "gateway-b",
+        "image": "fleetrelay-java-stream-gateway:candidate",
+        "id": "sha256:ac00147d81108d83b6b75b94e56752b56d4dfb4bebfef6656169cd71713b464c"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-grafana-1",
+        "service": "grafana",
+        "image": "grafana/grafana:12.1.1",
+        "id": "sha256:a1701c2180249361737a99a01bc770db39381640e4d631825d38ff4535efa47d"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-migrate-1",
+        "service": "migrate",
+        "image": "postgres:17.6-alpine",
+        "id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-postgres-1",
+        "service": "postgres",
+        "image": "postgres:17.6-alpine",
+        "id": "sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-prometheus-1",
+        "service": "prometheus",
+        "image": "prom/prometheus:v3.6.0",
+        "id": "sha256:76947e7ef22f8a698fc638f706685909be425dbe09bd7a2cd7aca849f79b5f64"
+      },
+      {
+        "container": "frj-p5-2-st-a3-lab-java21-redis-1",
+        "service": "redis",
+        "image": "redis:8.2-alpine",
+        "id": "sha256:30abb90e62f14b737010746def3ba99cc79fe19dcdb3d37b41f21fc62e7da19d"
+      }
+    ],
+    "mismatches": [],
+    "ok": true
+  },
+  "scenarios": [
+    {
+      "name": "container_deployment_and_idempotency",
+      "status": "passed"
+    },
+    {
+      "name": "simulator_crash_after_persist_before_ack",
+      "status": "passed"
+    },
+    {
+      "name": "gateway_sigkill_accepted_command_recovery",
+      "status": "passed"
+    },
+    {
+      "name": "redis_pause_and_recovery",
+      "status": "passed"
+    },
+    {
+      "name": "postgres_sigkill_committed_command_recovery",
+      "status": "passed"
+    },
+    {
+      "name": "live_prometheus_and_grafana_provisioning",
+      "status": "passed"
+    },
+    {
+      "name": "logical_backup_restore",
+      "status": "passed"
+    },
+    {
+      "name": "live_dispatcher_down_alert",
+      "status": "passed"
+    }
+  ],
+  "problems": [],
+  "cleanup": {
+    "down_exit": 0,
+    "log": "cleanup.log",
+    "residual": []
+  },
+  "default_rebuilds": [
+    {
+      "image": "fleetrelay-java-stream-gateway:candidate",
+      "command": [
+        "/usr/bin/python3",
+        "scripts/build-docker-lab.py",
+        "--only",
+        "stream-gateway",
+        "--image-set",
+        "java",
+        "--output",
+        "build/perf/p5-2-st-a3-lab-java21/default-rebuild/java-stream-gateway"
+      ],
+      "exit_code": 0,
+      "log": "default-rebuild/java-stream-gateway.log",
+      "export_log": "default-rebuild/java-stream-gateway/build-java-stream-gateway-candidate.log",
+      "id": "sha256:6fb189b1e3d87497feb590e0240d025d01dbbef761dabc4c9af00e06450acd1b"
+    }
+  ],
+  "published": {
+    "at": "2026-12-07T22:45:34.890247Z",
+    "from": "build/perf/p5-2-st-a3-lab-java21",
+    "skipped": [],
+    "rewrites": {
+      "cleanup.log": 1,
+      "host-state.txt": 1,
+      "lab.log": 2,
+      "run.json": 1,
+      "image-build/go-control-api.log": 2,
+      "image-build/go-device-sim.log": 2,
+      "image-build/go-dispatcher.log": 2,
+      "image-build/variant-java-stream-gateway.log": 2,
+      "image-build/go-device-sim/image-builds.json": 3,
+      "image-build/go-control-api/image-builds.json": 3,
+      "image-build/go-dispatcher/image-builds.json": 3,
+      "default-rebuild/java-stream-gateway.log": 2,
+      "default-rebuild/java-stream-gateway/image-builds.json": 3
+    },
+    "ledger_lines": 2
+  }
+}

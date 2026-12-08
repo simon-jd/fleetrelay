@@ -18,7 +18,20 @@
 # Only the device-sim image has a HEALTHCHECK: healthy after the first accepted session writes
 # /tmp/fleetrelay-device-sim.ready. SERVICE selects that stage (control-api, dispatcher, stream-gateway, device-sim,
 # spike). The global ARG is what `FROM final-${SERVICE}` reads; the lab and the spike build pass SERVICE and nothing else.
+#
+# Image variants (java/perf/images --variant, java/scripts/lab-run --build-arg). With the defaults below the image
+# configuration is the same as without these arguments; only the History gains one ARG and one ENV entry (neither
+# adds a layer).
+#   RUNTIME_JAVA_VERSION  the runtime JRE (default: JAVA_VERSION). The build stage always uses the JAVA_VERSION JDK, so a
+#                         jar compiled with MAVEN_ARGS="-Dmaven.compiler.release=21 -Djava.version=21" runs on a 21 JRE.
+#   JVM_CACHE             none (default) | cds | aot. cds and aot run a training start of the service at build time,
+#                         without network, stopped at Spring's onRefresh (the dispatcher at its refused database open),
+#                         and put a dynamic CDS archive or an AOT cache in /app/cache, read-only, with the matching
+#                         option appended to JAVA_TOOL_OPTIONS. Classes first loaded after that point are not archived.
+#   JVM_EXTRA_OPTS        appended to JAVA_TOOL_OPTIONS after one space (default empty: the value is unchanged).
 ARG JAVA_VERSION=25
+ARG RUNTIME_JAVA_VERSION=${JAVA_VERSION}
+ARG JVM_CACHE=none
 ARG SERVICE
 
 FROM eclipse-temurin:${JAVA_VERSION}-jdk AS build
@@ -53,7 +66,7 @@ RUN set -eu; \
     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ; \
     ls -l /src/native
 
-FROM eclipse-temurin:${JAVA_VERSION}-jre AS runtime
+FROM eclipse-temurin:${RUNTIME_JAVA_VERSION}-jre AS runtime
 # The user and group must be named fleetrelay: scripts/verify-docker-lab.py asserts Config.User == "fleetrelay",
 # exactly as for the Go image (go-service.Dockerfile). uid 100 / gid 101 are what the Go images get from alpine's
 # adduser -S, so the device-sim journal volume (/var/lib/fleetrelay) stays writable when a lab run swaps a Go image
@@ -99,4 +112,87 @@ ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-Djava.library.path=/
 HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --start-interval=1s --retries=10 \
     CMD ["test", "-f", "/tmp/fleetrelay-device-sim.ready"]
 
-FROM final-${SERVICE}
+# Options baked for a lab-reliability candidate. With the default (empty) the value is today's, character for character.
+FROM final-${SERVICE} AS tuned
+ARG JVM_EXTRA_OPTS=""
+ENV JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS}${JVM_EXTRA_OPTS:+ }${JVM_EXTRA_OPTS}"
+
+# Training start for JVM_CACHE=cds|aot. Built only when a cache stage needs it. No network: the training can reach no
+# database, Redis or gateway. It runs the service's own ENTRYPOINT options under the lab's 1 CPU / 256 MiB ergonomics
+# and stops at Spring's onRefresh (spring.context.exit), before any Lifecycle bean dials out. control-api takes its
+# in-memory store (no DATABASE_URL) and a Redis address nothing listens on; the dispatcher has no Spring context and
+# returns 1 when its database open is refused, which is the expected end. The JVM writes the archive at exit.
+FROM tuned AS train
+ARG SERVICE
+ARG JVM_CACHE
+RUN --network=none <<'TRAIN'
+set -eu
+mkdir -p /tmp/train
+base="--enable-native-access=ALL-UNNAMED -Djava.library.path=/app/native"
+expect=0
+case "$SERVICE" in
+  control-api)
+    opts="$base"
+    unset DATABASE_URL || true
+    export REDIS_ADDR=127.0.0.1:1 ;;
+  stream-gateway)
+    opts="$base" ;;
+  dispatcher)
+    opts="$base"
+    export DATABASE_URL='postgres://train:train@127.0.0.1:1/train?sslmode=disable'
+    expect=1 ;;
+  device-sim)
+    opts="$base -Dfleetrelay.devicesim.readyFile=/tmp/fleetrelay-device-sim.ready" ;;
+  *)
+    echo "JVM_CACHE=$JVM_CACHE is not supported for SERVICE=$SERVICE" >&2; exit 1 ;;
+esac
+case "$JVM_CACHE" in
+  cds) archive=app.jsa; cache="-XX:ArchiveClassesAtExit=/tmp/train/app.jsa"; tags=cds ;;
+  aot) archive=app.aot; cache="-XX:AOTCacheOutput=/tmp/train/app.aot"; tags=cds,aot ;;
+  *) echo "the train stage needs JVM_CACHE cds or aot, got $JVM_CACHE" >&2; exit 1 ;;
+esac
+argv="java $opts -XX:ActiveProcessorCount=1 -XX:MaxRAM=256m $cache -Xlog:$tags=info:file=/tmp/train/train-jvm-%p.log -Dspring.context.exit=onRefresh -jar /app/app.jar"
+set +e
+timeout 600 $argv > /tmp/train/train.out 2>&1
+code=$?
+set -e
+cat /tmp/train/train.out
+printf 'service=%s\ncache=%s\nexit=%s\nexpected=%s\nargv=%s\n' "$SERVICE" "$JVM_CACHE" "$code" "$expect" "$argv" > /tmp/train/train.txt
+if [ "$code" -ne "$expect" ]; then echo "training exited $code, expected $expect" >&2; exit 1; fi
+if [ "$SERVICE" = dispatcher ] && ! grep -q 'postgres unavailable' /tmp/train/train.out; then
+  echo "dispatcher training did not end at the refused database open" >&2; exit 1
+fi
+test -s "/tmp/train/$archive"
+before=$(sha256sum "/tmp/train/$archive")
+java -XX:ActiveProcessorCount=1 -XX:MaxRAM=256m -XX:+PrintFlagsFinal -version > /tmp/train/train-flags.txt
+after=$(sha256sum "/tmp/train/$archive")
+if [ "$before" != "$after" ]; then echo "the PrintFlagsFinal run changed the archive" >&2; exit 1; fi
+mkdir /tmp/train/out
+mv "/tmp/train/$archive" /tmp/train/train.txt /tmp/train/train-flags.txt /tmp/train/out/
+mv /tmp/train/train-jvm-*.log /tmp/train/out/
+chmod 0755 /tmp/train/out
+chmod 0444 /tmp/train/out/*
+logs=0
+for name in $(ls -A /tmp/train/out); do
+  case "$name" in
+    "$archive"|train.txt|train-flags.txt) ;;
+    train-jvm-*.log) logs=$((logs + 1)) ;;
+    *) echo "unexpected file $name in the training output" >&2; exit 1 ;;
+  esac
+done
+test "$logs" -ge 1
+test -f "/tmp/train/out/$archive" && test -f /tmp/train/out/train.txt && test -f /tmp/train/out/train-flags.txt
+ls -l /tmp/train/out
+TRAIN
+
+FROM tuned AS cache-none
+
+FROM tuned AS cache-cds
+COPY --from=train --chown=0:0 /tmp/train/out/ /app/cache/
+ENV JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS} -XX:SharedArchiveFile=/app/cache/app.jsa"
+
+FROM tuned AS cache-aot
+COPY --from=train --chown=0:0 /tmp/train/out/ /app/cache/
+ENV JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS} -XX:AOTCache=/app/cache/app.aot"
+
+FROM cache-${JVM_CACHE}
