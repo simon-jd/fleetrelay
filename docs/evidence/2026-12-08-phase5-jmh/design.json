@@ -1,0 +1,235 @@
+{
+  "amendments": "P5-10 AM1 (AM1.1-AM1.13), AM2 (AM2.1) and AM3 (AM3.1-AM3.7); the runner changes of P5-4 AM2",
+  "calibration": {
+    "calibration_unstable": "the rows of a held-last set over their limit in either run of any stable or unstable attempt of that set at the last step; check.py computes the list from the attempts' JMH results, prereg.json records it (calibration_unstable, with calibration_unstable_attempts) and check.py recomputes it; a held set's list is empty (P5-10 AM3.2)",
+    "calibration_unstable_rows": "measured, tabled and judged as every row (the decision rule unchanged); every results table labels them calibration-unstable with the largest last-step between-fork spread (P5-10 AM3.3)",
+    "consecutive": 2,
+    "escalate": [
+      "a sanity check fails (setup assertion, fold check, Outbound regime check, jar identity)",
+      "a fourth void or failed attempt at one step"
+    ],
+    "held_last": "an unstable attempt at the last ladder step ends the set's calibration with the outcome held-last at that step: its counted runs use the last step's forks and iterations; a void or failed attempt there is repeated as for every step and is not an outcome; the last step is the largest budget of the ladder above (P5-10 AM3.1)",
+    "label": "p5-10-cal-<set>-s<step>-t<try>",
+    "ladder": [
+      {
+        "forks": 3,
+        "iterations": 5,
+        "time": "1s",
+        "warmup_iterations": 5,
+        "warmup_time": "1s"
+      },
+      {
+        "forks": 3,
+        "iterations": 5,
+        "time": "1s",
+        "warmup_iterations": 10,
+        "warmup_time": "1s"
+      },
+      {
+        "forks": 3,
+        "iterations": 10,
+        "time": "1s",
+        "warmup_iterations": 10,
+        "warmup_time": "1s"
+      },
+      {
+        "forks": 5,
+        "iterations": 10,
+        "time": "1s",
+        "warmup_iterations": 10,
+        "warmup_time": "1s"
+      }
+    ],
+    "rev": "A",
+    "stability": {
+      "attempt_stable": "every row of the set within its limit in both JMH runs of one attempt (pairs 1: two runs)",
+      "max_spread_multi_thread": 0.1,
+      "max_spread_single_thread": 0.05,
+      "statistic": "between-fork spread of one result row in one JMH run: (max - min) / median of the fork means, a fork mean being the mean of its measurement iterations (JMH rawData)"
+    },
+    "step_held": "a step holds when two consecutive attempts at that step are stable (P5-10 AM1.6, P4-5 AM6); an unstable attempt ends the step and the next ladder step starts",
+    "void": "an attempt overlapping a quiet-window hit, or a failed attempt, is repeated at the same step and restarts the consecutive count; at most 3 repeats per step, a fourth void or failed attempt escalates (P5-10 AM1.6)"
+  },
+  "cells": {
+    "aa": {
+      "kind": "aa",
+      "pairs": 5,
+      "revs": {
+        "A": "A",
+        "B": "A"
+      },
+      "separate_builds": true,
+      "set": "ab"
+    },
+    "ab": {
+      "kind": "before-after",
+      "pairs": 5,
+      "revs": {
+        "A": "A",
+        "B": "B"
+      },
+      "separate_builds": true,
+      "set": "ab"
+    },
+    "one": {
+      "kind": "single",
+      "pairs": 3,
+      "revs": {
+        "A": "B"
+      },
+      "separate_builds": false,
+      "set": "one"
+    }
+  },
+  "cpuset": {
+    "name": "performance",
+    "why": "the runner's named set of P-cores (0-15, P4-1 plan); the largest group (8 producers and 1 consumer) needs at least 9 CPUs, which P4-1's unused P-core pair (14-15) cannot give, and no lab stack runs during the window"
+  },
+  "decision": "a before/after difference counts only when |difference| is strictly greater than both the JMH error and the A/A range of the same row; otherwise it is reported as within",
+  "families": {
+    "controls": [
+      "benchmarks.Controls.consumed",
+      "benchmarks.Controls.unconsumed"
+    ],
+    "digest": [
+      "devicesim.DigestBench.fingerprint"
+    ],
+    "gomux": [
+      "benchmarks.GoMuxFilterBench.filter",
+      "benchmarks.GoMuxFilterBench.filterShared4"
+    ],
+    "outbound": [
+      "benchmarks.OutboundBench.reliable_p1",
+      "benchmarks.OutboundBench.reliable_p2",
+      "benchmarks.OutboundBench.reliable_p4",
+      "benchmarks.OutboundBench.reliable_p8",
+      "benchmarks.OutboundBench.telemetry_p1",
+      "benchmarks.OutboundBench.telemetry_p2",
+      "benchmarks.OutboundBench.telemetry_p4",
+      "benchmarks.OutboundBench.telemetry_p8"
+    ],
+    "struct": [
+      "gateway.delivery.StructBench.jsonToStruct",
+      "gateway.delivery.StructBench.structToText",
+      "gateway.delivery.StructBench.structToJsonReference"
+    ]
+  },
+  "group": "one runner attempt (one pair: two JMH runs, every fork set of both); the runner records start and end per run, not per fork set, so a quiet-window hit voids the attempt",
+  "i4": {
+    "benchmarks_tree": "A and B hold the same java/benchmarks tree (the runner refuses otherwise)",
+    "parent": "B has exactly one parent and it is A",
+    "paths": "every path of the committed `git diff --name-only A B` matches P5-5's allowed paths"
+  },
+  "jar_sha256": "runs/<label>/run.json builds.<A|B>.jar_sha256 (calibration: calibration/<label>/run.json)",
+  "jvm": {
+    "append": [
+      "-XX:MaxRAM=256m",
+      "-XX:+UseSerialGC"
+    ],
+    "expected_flags": {
+      "ExitOnOutOfMemoryError": "true",
+      "MaxDirectMemorySize": "33554432",
+      "MaxHeapSize": "134217728",
+      "MaxMetaspaceSize": "134217728",
+      "MaxRAM": "268435456",
+      "ReservedCodeCacheSize": "50331648",
+      "ThreadStackSize": "512",
+      "UseSerialGC": "true"
+    },
+    "source": "deploy/docker/java-service.Dockerfile ENV JAVA_TOOL_OPTIONS (the image's caps, verbatim: the one line that sets the value, not the variant stages that extend it)",
+    "why": "the benchmarks run on the host with no container limit: MaxRAM gives the image's percentage caps the lab's 256 MiB, and the collector is the one the image's JVM selects ergonomically in the lab's 1-CPU 256 MiB container (Serial), named because the host's CPU count would select G1"
+  },
+  "label_prefix": "p5-10-",
+  "labels": {
+    "calibration": "p5-10-cal-<set>-s<step>-t<try>",
+    "counted": "p5-10-<cell>-p<k>-t<try>"
+  },
+  "namespace": "dev.fleetrelay.",
+  "negative_control": "Controls.unconsumed",
+  "order": {
+    "pair_first": "pair k runs A first when k is even and B first when k is odd (runner pairs 1, first A / B)",
+    "window": "for k in 0..4: ab-p<k> then aa-p<k> when k is even, aa-p<k> then ab-p<k> when k is odd; then one-p0..p2"
+  },
+  "p55_allowed_paths": [
+    "java/fleetrelay-runtime/src/main/java/dev/fleetrelay/runtime/GoMuxFilter.java",
+    "java/fleetrelay-relay/src/main/java/dev/fleetrelay/relay/Outbound.java",
+    "java/fleetrelay-runtime/src/test/*",
+    "java/fleetrelay-relay/src/test/*",
+    "java/jcstress-tests/src/main/java/dev/fleetrelay/jcstress/relay/*",
+    "docs/java-port/phase5/P5-5.md",
+    "java/stream-gateway/src/test/java/dev/fleetrelay/gateway/ws/WsBackpressureIT.java",
+    "java/stream-gateway/src/test/java/dev/fleetrelay/gateway/ws/WsConcurrencyIT.java",
+    "docs/java-port/contract-inventory.md",
+    "README.md"
+  ],
+  "package": "P5-10",
+  "per_command": {
+    "benchmarks.GoMuxFilterBench": "1 per HTTP request on each Java service (control-api: one per command submission; the benchmark's mux holds the gateway's routes)",
+    "benchmarks.OutboundBench.reliable": "1 push and 1 poll per reliable frame to one console session",
+    "benchmarks.OutboundBench.telemetry": "1 put per telemetry frame to one console session, drains coalesce",
+    "devicesim.DigestBench.fingerprint": "1 per command a Java simulated device receives (DeviceState); the lab's devices are the Go simulators",
+    "gateway.delivery.StructBench.jsonToStruct": "1 per command the gateway delivers (DeliveryLoop)",
+    "gateway.delivery.StructBench.structToJsonReference": "none (no service calls it)",
+    "gateway.delivery.StructBench.structToText": "1 per telemetry message the gateway receives (ConnectService)"
+  },
+  "prereg_binding": "every counted attempt runs with --prereg prereg.json (P5-4 AM2.2) and records its path and SHA-256 at its start; check.py fails a counted run whose prereg_sha256 differs from the published file's; the before/after and A/A cells use an explicit --b (P5-4 AM2.1) and every attempt of them records separate_builds true with two build logs; the one-jar cell and calibration record separate_builds false (P5-10 AM1.12)",
+  "reference_label": "library reference, on no service path",
+  "reference_rows": [
+    "gateway.delivery.StructBench.structToJsonReference"
+  ],
+  "repeat": "a void (quiet-window hit) or failed pair is kept and repeated as try t+1, at most three repeats per pair, then escalate (as P5-6 item 3); a failed run whose cause is a sanity check escalates at once",
+  "results_per_run": {
+    "ab": 24,
+    "one": 45
+  },
+  "runner": "java/benchmarks/run",
+  "runner_fixed": {
+    "expect_folded": [
+      "Controls.unconsumed"
+    ],
+    "fold_factor": 3,
+    "pairs": 1
+  },
+  "sets": {
+    "ab": [
+      "benchmarks.OutboundBench.reliable_p1",
+      "benchmarks.OutboundBench.reliable_p2",
+      "benchmarks.OutboundBench.reliable_p4",
+      "benchmarks.OutboundBench.reliable_p8",
+      "benchmarks.OutboundBench.telemetry_p1",
+      "benchmarks.OutboundBench.telemetry_p2",
+      "benchmarks.OutboundBench.telemetry_p4",
+      "benchmarks.OutboundBench.telemetry_p8",
+      "benchmarks.GoMuxFilterBench.filter",
+      "benchmarks.GoMuxFilterBench.filterShared4",
+      "benchmarks.Controls.unconsumed"
+    ],
+    "one": [
+      "gateway.delivery.StructBench.jsonToStruct",
+      "gateway.delivery.StructBench.structToText",
+      "gateway.delivery.StructBench.structToJsonReference",
+      "devicesim.DigestBench.fingerprint",
+      "benchmarks.Controls.consumed",
+      "benchmarks.Controls.unconsumed"
+    ]
+  },
+  "statistic": {
+    "aa_range": "largest |B - A| of the row over the A/A cell's used pairs",
+    "cell": "median over the cell's used pairs of each variant's score; difference = median(B) - median(A)",
+    "jmh_error": "median(scoreError of A) + median(scoreError of B)",
+    "per_run": "JMH's score and scoreError (99.9 % half-width) from jmh.json",
+    "row": "(benchmark, mode, threads, params)",
+    "single": "median score, min..max and median scoreError over the one cell's runs (both runs of each try)"
+  },
+  "superseded_designs": [
+    {
+      "segments": [
+        "s1"
+      ],
+      "sha256": "b90164f1838fcff4c9a471e8b0ec80c0ab23fffe755c2efeb2a61b650bb22823",
+      "why": "design.json before P5-10 AM3: segment s1's calibration attempts ran under it; AM3 changes no calibration parameter file, so those attempts stand under this design (P5-10 AM3.6)"
+    }
+  ],
+  "timeout_rule": "timeout_s = 2 x the estimated run length + 300 s (estimate: rows x forks x (warm-up + measurement + 1.5 s))",
+  "topic": "phase5-jmh"
+}
