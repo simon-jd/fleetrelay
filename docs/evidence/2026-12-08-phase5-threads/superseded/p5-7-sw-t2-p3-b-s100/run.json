@@ -1,0 +1,444 @@
+{
+  "runner": "perf",
+  "label": "p5-7-sw-t2-p3-b-s100",
+  "out": "build/perf/p5-7-sw-t2-p3-b-s100",
+  "worktree": "<repo>",
+  "start": "2026-12-10T04:40:19.172293Z",
+  "end": "2026-12-10T04:40:28.217989Z",
+  "verdict": "failed",
+  "exit_code": 1,
+  "failure": {
+    "step": "setup",
+    "error": "parameters differs",
+    "output": null,
+    "at": "2026-12-10T04:40:25.785284Z"
+  },
+  "signal": null,
+  "prereg_sha256": "4d1b0a8686d8b64b5cbfb266ab0cd9ec44218fe8bb095bc7a1fe5f428f4d9a04",
+  "prereg_cell": "sweep",
+  "runner_cpus": [
+    28,
+    29,
+    30,
+    31
+  ],
+  "fingerprint": "b94b9e70d37f3a40f515093a7e4895948a48522c6ee6ee384296af2b9b54e6eb",
+  "git_sha": "d4f88388646749b4632f1aa08d1e5ac6734be99a",
+  "git_status": "?? docs/evidence/2026-12-08-phase5-threads/\n?? docs/java-port/phase5/P5-7.md\n",
+  "ledger": "default",
+  "jvm_record_plan": {
+    "control-api": [
+      "jfr"
+    ],
+    "dispatcher": [
+      "jfr"
+    ],
+    "gateway-a": [
+      "jfr"
+    ],
+    "gateway-b": [
+      "jfr"
+    ]
+  },
+  "kind": "java-only",
+  "side": "java",
+  "device_side": "go",
+  "variant": "B",
+  "override_sha256": "b992d818b26db5ea4cf31ad7991027b7cc36f44799b2aa217f0fc06ccda31a41",
+  "overrides": {
+    "gateway_mem_limit_mib": 320,
+    "pids_limit": 5440,
+    "thread_prefixes": [
+      "grpc-pt-",
+      "connect-",
+      "http-pt-",
+      "ForkJoinPool-"
+    ],
+    "expect": {
+      "cgroup_root.gateway-a": "0::/",
+      "cgroup_root.gateway-b": "0::/",
+      "threads.gateway-a.grpc-pt-": {
+        "A": 0,
+        "B": 316
+      },
+      "threads.gateway-b.grpc-pt-": {
+        "A": 0,
+        "B": 316
+      }
+    },
+    "java_opts_append": {
+      "control-api": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "dispatcher": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "gateway-a": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "gateway-b": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+    }
+  },
+  "java_tool_options": {
+    "control-api": {
+      "image": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp",
+      "appended": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "generated": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+    },
+    "dispatcher": {
+      "image": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp",
+      "appended": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "generated": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+    },
+    "gateway-a": {
+      "image": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp",
+      "appended": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "generated": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+    },
+    "gateway-b": {
+      "image": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp",
+      "appended": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+      "generated": "-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+    }
+  },
+  "parameters": {
+    "mode": "open",
+    "warmup_seconds": 60.0,
+    "steady_seconds": 120.0,
+    "timeout_ms": 10000,
+    "pre_idle_seconds": 30.0,
+    "sweep_schedule": [
+      100,
+      250,
+      500,
+      1000,
+      2000,
+      3000,
+      5000
+    ],
+    "sweep_threshold_us": 3000000,
+    "sweep_metric": "ack",
+    "sweep_rate_per_session": 0.05
+  },
+  "cpuset_plan": "lab",
+  "steps": [
+    {
+      "step": "flags-check",
+      "at": "2026-12-10T04:40:21.113561Z"
+    }
+  ],
+  "flags": {
+    "services": {
+      "control-api": {
+        "image_sha256": "d29cfa6c19601040d0d6a118673afde088bf1fd7a6f8f10b2d376bceb2d79893",
+        "generated_sha256": "789e41a034515875c8c8b89041ee51234cd256c0374f75c7f12f8ad845edebd7",
+        "caps": [
+          {
+            "name": "ErrorFile",
+            "image": "/tmp/hs_err_pid%p.log",
+            "generated": "/tmp/hs_err_pid%p.log"
+          },
+          {
+            "name": "ExitOnOutOfMemoryError",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "InitialRAMPercentage",
+            "image": 25.0,
+            "generated": 25.0
+          },
+          {
+            "name": "MaxDirectMemorySize",
+            "image": 33554432,
+            "generated": 33554432
+          },
+          {
+            "name": "MaxMetaspaceSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MaxRAMPercentage",
+            "image": 50.0,
+            "generated": 50.0
+          },
+          {
+            "name": "PrintFlagsFinal",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "ReservedCodeCacheSize",
+            "image": 50331648,
+            "generated": 50331648
+          },
+          {
+            "name": "ThreadStackSize",
+            "image": 512,
+            "generated": 512
+          },
+          {
+            "name": "MaxHeapSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "InitialHeapSize",
+            "image": 67108864,
+            "generated": 67108864
+          },
+          {
+            "name": "MinHeapSize",
+            "image": 8388608,
+            "generated": 8388608
+          },
+          {
+            "name": "MaxRAM",
+            "image": 268435456,
+            "generated": 268435456
+          }
+        ],
+        "limits": {
+          "cpuset": "0-1",
+          "nano_cpus": 1000000000,
+          "memory": 268435456
+        }
+      },
+      "dispatcher": {
+        "image_sha256": "8ebe0211ead2ca0dd13fc87468c513eb896f33994db8e6517f01d209a5f286aa",
+        "generated_sha256": "5e171a776657975ea21c47c6c4f569d6743d02ece3dbfbcb72de6008fba89d87",
+        "caps": [
+          {
+            "name": "ErrorFile",
+            "image": "/tmp/hs_err_pid%p.log",
+            "generated": "/tmp/hs_err_pid%p.log"
+          },
+          {
+            "name": "ExitOnOutOfMemoryError",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "InitialRAMPercentage",
+            "image": 25.0,
+            "generated": 25.0
+          },
+          {
+            "name": "MaxDirectMemorySize",
+            "image": 33554432,
+            "generated": 33554432
+          },
+          {
+            "name": "MaxMetaspaceSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MaxRAMPercentage",
+            "image": 50.0,
+            "generated": 50.0
+          },
+          {
+            "name": "PrintFlagsFinal",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "ReservedCodeCacheSize",
+            "image": 50331648,
+            "generated": 50331648
+          },
+          {
+            "name": "ThreadStackSize",
+            "image": 512,
+            "generated": 512
+          },
+          {
+            "name": "MaxHeapSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "InitialHeapSize",
+            "image": 67108864,
+            "generated": 67108864
+          },
+          {
+            "name": "MinHeapSize",
+            "image": 8388608,
+            "generated": 8388608
+          },
+          {
+            "name": "MaxRAM",
+            "image": 268435456,
+            "generated": 268435456
+          }
+        ],
+        "limits": {
+          "cpuset": "2-3",
+          "nano_cpus": 1000000000,
+          "memory": 268435456
+        }
+      },
+      "gateway-a": {
+        "image_sha256": "b1ff12c09329834bb2b2f49fde529a914363253518e15eb96028cf69b2568c9f",
+        "generated_sha256": "c0e4bb5f4d8eb934052ed9e1be19328380fbb70101dde0c46e64714eaf77b3cf",
+        "caps": [
+          {
+            "name": "ErrorFile",
+            "image": "/tmp/hs_err_pid%p.log",
+            "generated": "/tmp/hs_err_pid%p.log"
+          },
+          {
+            "name": "ExitOnOutOfMemoryError",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "InitialRAMPercentage",
+            "image": 25.0,
+            "generated": 25.0
+          },
+          {
+            "name": "MaxDirectMemorySize",
+            "image": 33554432,
+            "generated": 33554432
+          },
+          {
+            "name": "MaxMetaspaceSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MaxRAMPercentage",
+            "image": 50.0,
+            "generated": 50.0
+          },
+          {
+            "name": "PrintFlagsFinal",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "ReservedCodeCacheSize",
+            "image": 50331648,
+            "generated": 50331648
+          },
+          {
+            "name": "ThreadStackSize",
+            "image": 512,
+            "generated": 512
+          },
+          {
+            "name": "MaxHeapSize",
+            "image": 167772160,
+            "generated": 167772160
+          },
+          {
+            "name": "InitialHeapSize",
+            "image": 83886080,
+            "generated": 83886080
+          },
+          {
+            "name": "MinHeapSize",
+            "image": 8388608,
+            "generated": 8388608
+          },
+          {
+            "name": "MaxRAM",
+            "image": 335544320,
+            "generated": 335544320
+          }
+        ],
+        "limits": {
+          "cpuset": "4-5",
+          "nano_cpus": 1000000000,
+          "memory": 335544320
+        }
+      },
+      "gateway-b": {
+        "image_sha256": "2265299482ce768c9fedc1c26c37832b3855ef2f8ad63d57c80a868495c9aa4f",
+        "generated_sha256": "0450c219f20577ec9fe65ac4ab8f3701255c005ad28471f5d9b84102c2977d0f",
+        "caps": [
+          {
+            "name": "ErrorFile",
+            "image": "/tmp/hs_err_pid%p.log",
+            "generated": "/tmp/hs_err_pid%p.log"
+          },
+          {
+            "name": "ExitOnOutOfMemoryError",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "InitialRAMPercentage",
+            "image": 25.0,
+            "generated": 25.0
+          },
+          {
+            "name": "MaxDirectMemorySize",
+            "image": 33554432,
+            "generated": 33554432
+          },
+          {
+            "name": "MaxMetaspaceSize",
+            "image": 134217728,
+            "generated": 134217728
+          },
+          {
+            "name": "MaxRAMPercentage",
+            "image": 50.0,
+            "generated": 50.0
+          },
+          {
+            "name": "PrintFlagsFinal",
+            "image": true,
+            "generated": true
+          },
+          {
+            "name": "ReservedCodeCacheSize",
+            "image": 50331648,
+            "generated": 50331648
+          },
+          {
+            "name": "ThreadStackSize",
+            "image": 512,
+            "generated": 512
+          },
+          {
+            "name": "MaxHeapSize",
+            "image": 167772160,
+            "generated": 167772160
+          },
+          {
+            "name": "InitialHeapSize",
+            "image": 83886080,
+            "generated": 83886080
+          },
+          {
+            "name": "MinHeapSize",
+            "image": 8388608,
+            "generated": 8388608
+          },
+          {
+            "name": "MaxRAM",
+            "image": 335544320,
+            "generated": 335544320
+          }
+        ],
+        "limits": {
+          "cpuset": "6-7",
+          "nano_cpus": 1000000000,
+          "memory": 335544320
+        }
+      }
+    }
+  },
+  "images": "docs/evidence/2026-12-08-phase5-threads/images.json",
+  "published": {
+    "at": "2026-12-10T23:41:02.618412Z",
+    "from": "build/perf/p5-7-sw-t2-p3-b-s100",
+    "skipped": [],
+    "rewrites": {
+      "host-state-after.txt": 1,
+      "host-state-before.txt": 1,
+      "run.json": 1
+    },
+    "ledger_lines": 2
+  }
+}

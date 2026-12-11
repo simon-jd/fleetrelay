@@ -1,0 +1,232 @@
+{
+  "A": "virtual",
+  "B": "platform",
+  "amendments": "P5-7 AM1 (AM1.1-AM1.15) and AM2 (AM2.1-AM2.5: the 100-session step's memory limit found by Common to phase 5's 64 MiB steps; the calibration and counted sweeps run at that limit)",
+  "calibration": {
+    "c100_memory_step": {
+      "basis": "P5-7 AM2.1 (Common to phase 5: the smallest limit both variants pass, found by phase 4's 64 MiB steps, both compared at that same limit; the limit found is a result)",
+      "cap_mib": 1024,
+      "consecutive": "at each limit both modes run, alternating, until each mode has held two consecutive attempts at that limit (P4-5 AM6); the attempts at a lower limit count for nothing at a higher one",
+      "escalate": "a break of any other kind (pids, rate, unclassified, an unmet item 1a expectation) at the override is AM1.1's Escalate; a limit above 1,024 MiB is Common to phase 5's Escalate (a variant cannot run within any limit up to 1 GiB)",
+      "heap": "MaxRAMPercentage and every other JVM option stay as they are, so the heap grows with the limit equally in both modes; prereg.json's experiment_parameter_values records the limits found and each mode's MaxHeapSize (PrintFlagsFinal of the held attempts), equal in both modes",
+      "repeat": "a host-interference attempt runs again at the same limit and moves nothing",
+      "services": "an attempt of either mode that does not hold with kind memory raises, by 64 MiB, the limit of every service it names as killed (the two gateways together, one limit for both; control-api and the dispatcher each their own), or the gateways' when it names none; an attempt that names a killed service outside these four (postgres, redis, a device) is not a step and is AM1.1's Escalate; the other services keep their limits (control-api and the dispatcher stay at 256 MiB unless killed); the limits are equal in both modes and only rise",
+      "settled": "an escalate row that the design before AM2 wrote for a c100 attempt of kind memory at the lab's limits (its reason names that attempt and says it does not hold 100 sessions within the lab limits) is settled by AM2 (that break is now a step) and does not stop the preregistration; every other escalate row does",
+      "start_mib": 320,
+      "step_mib": 64
+    },
+    "consecutive": 2,
+    "escalate": "c100: either mode does not hold 100 sessions with the override for a reason other than memory or host interference, or its memory limit would pass 1,024 MiB, or a memory break names a killed service outside the four Java services; fit: a memory break names a killed service other than the gateways and control-api; p128 or c100: an unmet item 1a expectation (the cgroup namespace is not private or C is not the formula's); csw: the load generator is beyond its limits at the fourth halving, or both modes exhaust the schedule in every calibration sweep with the load generator beyond its limits at the top level (the load generator saturates before either mode breaks); any phase: an attempt that does not hold for a reason that is neither memory, rate, host interference nor a sweep stop; more than six attempts of one mode in one step",
+    "host_interference": "an attempt classified as host interference (java/scripts/lab_signatures.py) does not hold; the mode runs again at the same step, and the attempt neither counts nor breaks the consecutive run (held, host, held is two consecutive held attempts)",
+    "labels": "p5-7-cal-<phase>-<virtual|platform>-[s<step>-]t<try>[-s<sessions> for a sweep level]; c100 at the lab's limits carries no s<step>, c100 at its k-th memory step s<k>",
+    "max_attempts_per_mode_step": 6,
+    "memory_step": "fit: an attempt that does not hold because a service was killed at or exited on its memory limit, or did not become healthy at start-up (P5-6 AM1.4 (a)), raises both gateways' limit by 64 MiB (control-api's when control-api is the service) in both modes and repeats the phase; an attempt that names a killed service other than the gateways and control-api (the dispatcher, postgres, redis, a device) is an Escalate; limits only rise; c100 steps by c100_memory_step (P5-7 AM2.1), and the sweep runs at the limits c100 found",
+    "phases": [
+      "p128: 100 sessions, the sweep's rate per session and durations, lab limits with pids_limit 128 (no override), one attempt per mode: records whether 128 binds the platform mode",
+      "c100: 100 sessions with the pids override and the item 1a expectations, from the lab's memory limits up by c100_memory_step; each mode holds in two consecutive attempts at one limit; records the limits found and the pool sizes in effect (item 1a thread counts)",
+      "csw: the counted sweep's parameters as calibration sweeps at the limits c100 found, virtual then platform, each mode twice; the rate per session holds when no level of the four sweeps shows the load generator beyond its limits",
+      "fit: idle holds at the largest fit count, both modes, two consecutive holds each at one limit"
+    ],
+    "published_under": "calibration/"
+  },
+  "cells": {
+    "aa-sweep": {
+      "A": "virtual",
+      "B": "virtual",
+      "kind": "java-aa",
+      "label_prefix": "p5-7-swaa-"
+    },
+    "fit-<n>": {
+      "A": "virtual",
+      "B": "platform",
+      "kind": "java-only",
+      "label_prefix": "p5-7-f<n>-"
+    },
+    "sweep": {
+      "A": "virtual",
+      "B": "platform",
+      "kind": "java-only",
+      "label_prefix": "p5-7-sw-"
+    }
+  },
+  "conclusion_rule": "keep virtual threads as the default unless the platform mode holds more sessions than the virtual mode by a difference (rule above) and its per-session gateway memory slope is not larger by a difference; in every other case, a within-noise result included, keep virtual threads; the conclusion names the limits of the comparison",
+  "decision_rule": {
+    "after_data": "the rule is not changed after seeing the data",
+    "fit": "per mode the median of the five per-pair slopes (and intercepts); noise = the larger of the two modes' ranges (max - min) of the per-pair values (as P4-5); a difference only when strictly greater",
+    "held": "per mode the median of the five per-pair held values; noise = the largest |A - B| over the five pairs of the aa-sweep cell; B median minus A median is a difference only when its magnitude is strictly greater than the noise",
+    "lower_bound": "a mode whose median held value is a lower bound is compared as at least that value; when both are lower bounds the comparison is not decided"
+  },
+  "durations": {
+    "hold_seconds": 60,
+    "pre_idle_seconds": 30,
+    "steady_seconds": 120,
+    "timeout_ms": 10000,
+    "warmup_seconds": 60
+  },
+  "fit": {
+    "count_search": "the largest count first; each count starts at the lab's limits and steps up; a count left out at the bound passes to the next smaller count, which starts again at the lab's limits",
+    "counts": [
+      0,
+      100,
+      1000,
+      2500
+    ],
+    "left_out": "a count that does not hold at the bound in calibration, or at the fit limit in every pair of one mode, is left out of that fit and reported with its cause; it is never fitted at another limit",
+    "limit_rule": "every count of the fit runs at one memory limit and the same heap options: the largest limit any count needs, found in calibration on the largest count by 64 MiB steps of both gateways (and of control-api when control-api is the service killed), both modes alike, up to 1024 MiB",
+    "mode": "idle: sessions connected and held, no commands; gateway memory (memory.current of each gateway and their sum) and control-api memory at the end of the 60 s hold",
+    "statistic": "per mode and pair: least-squares slope (bytes per session) and intercept over the counts, with every residual published",
+    "top_rule": "plus the largest sweep level both modes held in every calibration sweep, when it is above 2,500"
+  },
+  "host": {
+    "marker": "the host-marker rules (a) to (d) of Common to phase 5",
+    "quiet_window": "java/perf/quietwatch with prefix p5-7- for every segment, the manifest exported",
+    "summaries": "window/hostyield-<segment>.jsonl and window/quiet-<segment>.jsonl (neutral summaries)"
+  },
+  "jvm_checks": {
+    "expect": "cgroup_root.<gateway> = 0::/ for both gateways; threads.<gateway>.grpc-pt- = {A: 0, B: C} in a virtual-against-platform cell and {A: 0, B: 0} in the virtual A/A cell",
+    "never": "no JVM and no jcmd is started inside any container; thread counts come from the host's /proc (item 1a) and from the JFR records the sweep cells carry",
+    "rule": "P5-15 item 1a, run by the frozen runners before every attempt's measure step; an unmet expectation voids the attempt, which stays in the evidence and in the denominator",
+    "thread_prefixes": [
+      "grpc-pt-",
+      "connect-",
+      "http-pt-",
+      "ForkJoinPool-"
+    ]
+  },
+  "limits": [
+    "the platform mode keeps Ctx.call I/O workers, the pgjdbc connect executor and Hikari's maintenance threads virtual (P5-3 AM1, AM2)",
+    "only the platform mode carries the store deadline's 10 ms interrupt bridge",
+    "C follows the pids override; the platform mode's idle memory includes C prestarted callback threads",
+    "the sweep's memory limit is the one the 100-session step found (P5-7 AM2); part of the platform mode's memory at the pids override is the C grpc-pt- threads P5-3's formula derives from pids.max, so its cost there is not its cost at the lab's pids_limit 128 (where it cannot hold 100 sessions on pids)",
+    "the sweep carries JFR on all four services in both modes (its own cost is on both sides)",
+    "P5-14's shared request-close poller runs in both modes alike",
+    "session setup and teardown churn is not measured; control-api runs the same mode as the gateways"
+  ],
+  "modes": {
+    "platform": "-Dfleetrelay.threads=platform",
+    "virtual": "-Dfleetrelay.threads=virtual"
+  },
+  "package": "P5-7",
+  "pair_order": "pair k runs A first when k is even and B first when k is odd (first = A); a sweep pair is two sweeps (one per side) run through the frozen runner's sweep mode with --prereg, --cell and --variant, labels <prefix>[t<r>-]p<k>-<a|b>-s<sessions>",
+  "pairs": 5,
+  "pids": {
+    "a_at_override": 5042,
+    "binds_check": "calibration phase p128 runs 100 sessions at the lab's pids_limit 128 once per mode and records whether the platform mode's session permits (A = 30 per gateway at 128) refuse streams; the outcome is reported, it does not change the override",
+    "c_at_override": 316,
+    "c_note": "C follows the override (a higher pids_limit prestarts more callback threads); the platform variant's idle memory therefore depends on the preregistered override, a limit of the comparison",
+    "lab": 128,
+    "override": 5440,
+    "rule": "pids_limit = the smallest pids.max whose A holds the schedule's largest level on one gateway, rounded up to a multiple of 64 (P5-3 AM4: >= 1,145 for 1,000 sessions, >= 5,395 for 5,000); one value for every application service and both modes (P5-15 item 1), never a variant key"
+  },
+  "platform_variant": {
+    "callback_divisor": 17,
+    "fixed_pools": {
+      "control-api": {
+        "tomcat (http-pt-)": 32
+      },
+      "dispatcher": {
+        "http (dispatcher-http-)": 8,
+        "probe workers (dispatcher-probe-)": 8
+      },
+      "gateway": {
+        "heartbeat (connect-heartbeat)": 1,
+        "tomcat (http-pt-)": 24,
+        "watch GETs (ws-watch-get-)": 8,
+        "watch tick (ws-watch-tick)": 1
+      }
+    },
+    "fixed_tasks": 82,
+    "formula": "F = pids.max - 82; C = max(16, ceil(F / 17)) gRPC callback threads (grpc-pt-), prestarted; A = F - C session permits (one platform thread per Connect stream or console writer)",
+    "left_virtual": "Ctx.call I/O workers (P5-3 AM1), the pgjdbc connect executor and Hikari's maintenance threads (P5-3 AM2) stay virtual in the platform mode",
+    "min_callback_threads": 16,
+    "min_session_permits": 9,
+    "platform_only": "the 10 ms interrupt bridge on the store deadline timer (P5-3 AM2, design section 3.4)",
+    "source": "P5-3 design section 3.1 and docs/java-port/phase5/P5-3.md (constants in GatewayThreads and StoreThreads)",
+    "unlimited_f": 1024
+  },
+  "repeat": {
+    "escalate": "a fourth failure or void of one pair",
+    "escalate_rate": "a counted level with the load generator beyond its limits escalates (the load generator saturates)",
+    "fit_failed": "a fit run with runner exit not 0, instrument failure, a service event or restart, or an unmet item 1a expectation fails; its pair is repeated (P5-6 AM1.5 for outcomes inside a run)",
+    "label": "<cell prefix>t<r>-p<k>-<a|b> (fit) and <cell prefix>t<r>-p<k>-<a|b>-s<n> (sweep), r = 2, 3, 4",
+    "max_repeats_per_pair": 3,
+    "sweep_failed": "a sweep whose stopping level failed for a reason other than the thread model (setup failure, host interference, runner exit 2, an unmet item 1a expectation) is failed and its pair repeated whole",
+    "sweep_void": "a sweep with a level in a quiet-window void group (quiet.voided_groups) is void as a whole and repeated whole (both sides of the pair); every attempt is kept"
+  },
+  "schema": "p5-7-design-1",
+  "shared_code": {
+    "files": {
+      "common.py": "P5-6's check.py (the shared counted-run bookkeeping)"
+    },
+    "rule": "copied into this evidence directory at staging, never loaded by path from P5-6's evidence directory; its SHA-256 is written in prereg.json's shared_code next to design_sha256 (as P5-8 AM1.9)"
+  },
+  "statistics": {
+    "cpu": "gateway CPU seconds per 1,000 acknowledged commands of the steady window (both gateways summed), per level, and the gateways' throttle share",
+    "held": "per sweep: the largest level that held (sessions; a lower bound when the schedule is exhausted), the level that broke it and its causes, classified in the order memory, pids, CPU-bound, errors (timeouts, receipt-less failures, errors, loadgen failure), latency",
+    "memory": "per fit count and mode: gateway memory at the end of the hold (sum and each), control-api memory",
+    "threads": "per service and level: the JFR peak and largest active platform thread count, the thread starts; per service and attempt: the item 1a counts per prefix and the total from /proc before the measure step"
+  },
+  "superseded_designs": [
+    {
+      "file": "superseded/design-s1.json",
+      "segments": [
+        "s1"
+      ],
+      "sha256": "9c7ce6d9f121cbe4592138fd9bdaa9ab7f04c6a80f78ed44cc7802e611c07a17",
+      "why": "design.json before P5-7 AM2: segment s1's six calibration attempts (p128 and c100 at the lab's 256 MiB) ran under it; AM2 changes no rule those attempts were run or classified by, so they stay valid under this design (P5-7 AM2.3, AM2.4)"
+    }
+  ],
+  "sweep": {
+    "level_holds": "P5-1 sweep.py: attempt exit 0, summary not void and without failure, steady-window ack p99 at most the threshold, no timeout, no receipt-less failure and no error",
+    "lower_bound": "a sweep whose schedule is exhausted reports its last level as a lower bound",
+    "memory": "the sweep runs at the memory limits the 100-session calibration step found (P5-7 AM2.2: calibration.c100_memory_step), the same in both modes: a level that breaks because a service is killed at its memory limit is a result (cause memory), never stepped, so both modes break under one rule",
+    "metric": "ack",
+    "rate_per_session": 0.05,
+    "rate_rule": "P4-5's 1,000-session rate (50 commands/s) divided per session; calibration halves it (at most 4 times) only when a calibration sweep level shows the load generator beyond its self-saturation limits",
+    "records": {
+      "jfr_maxsize_mib": 16,
+      "kinds": [
+        "jfr"
+      ],
+      "note": "the fit cells record nothing (their subject is memory)",
+      "services": [
+        "control-api",
+        "dispatcher",
+        "gateway-a",
+        "gateway-b"
+      ],
+      "settings": "java/perf/jvmrec-default.jfc"
+    },
+    "schedule": [
+      100,
+      250,
+      500,
+      1000,
+      2000,
+      3000,
+      5000
+    ],
+    "thread_counts": {
+      "fixed": "from the merged tree, before calibration (P5-7 AM1.6)",
+      "rule": "JFR with P5-1's default settings file on all four Java services, equal in both modes, for the thread counts under load (jdk.JavaThreadStatistics peak and largest active count, jdk.ThreadStart), because the tree has no /proc reading while the sessions are held: item 1a's reading after the measurement (run.json jvm_checks_after, P5-15 AM4.1) is taken once the measure step has returned, after the load generator has closed its sessions, and is reported as the count after the load. A level whose JFR thread statistics are missing for a service is reported with that reason and no count; it is not a failed level and it is not repeated; the doc lists every such gap (P5-7 AM1.12 applied to this source)",
+      "source": "jfr"
+    },
+    "threshold_rule": "absolute: 3 s, the ACK deadline (contract-inventory section 7); fixed here, before any calibration, the same for both modes (the other proposal, a multiple of the virtual mode's 100-session p99, would depend on a calibration figure)",
+    "threshold_us": 3000000
+  },
+  "thread_comparison": {
+    "basis": "P5-7 AM1.13 (one level, its figure, the case without a level); AM1.12 at that level (gaps)",
+    "figure": "per Java service, each mode's median over its counted sweeps of the thread count under load at that level (the design's thread-count source); stated in the conclusion next to the decision, never part of the decision rule (P5-7 AM1.13)",
+    "fixed": "this rule is part of design.json, written before calibration, and prereg.json copies it unchanged (P5-7 AM1.13)",
+    "gaps": "a service and level without a count (the reading after the measurement failed, P5-15 AM4.1) shows no number in the table, with the recorded reason; the level is not voided or repeated and its held result stands; the doc lists every such gap; a gap at the comparison level means that service is not compared, the conclusion says so, and no other level is used in its place (P5-7 AM1.12, AM1.13)",
+    "level": "the highest schedule level that every counted sweep of both modes held (the minimum of the counted sweeps' held-sessions results), computed by check.py from the counted sweeps; when a counted sweep held no level the conclusion makes no thread comparison and says why (P5-7 AM1.13)"
+  },
+  "throttle": {
+    "rule": "per gateway and level: the nr_throttled increase over the steady window divided by the number of CFS periods in the window (period from the verified cgroup cpu.max, else 100 ms recorded as the default), as P5-6 AM1.6; a breaking level whose gateway exceeds the share (strictly) is reported as CPU-bound, not as a thread-model limit",
+    "share": 0.1
+  },
+  "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+  "variant_key_note": "P5-15's canonical spelling of the contract's group (services in sorted order)",
+  "variant_rule": "the two modes differ only in -Dfleetrelay.threads, appended to all four Java services; the virtual arm sets it explicitly so both arms carry one option; both carry the same pids_limit, memory limits, thread prefixes and item 1a expectations (per-variant counts are the only mode-dependent value, implied by the variant key)",
+  "window_order": "fit cells in ascending count, then sweep and aa-sweep pair by pair (sweep p0, aa-sweep p0, sweep p1, ...)"
+}

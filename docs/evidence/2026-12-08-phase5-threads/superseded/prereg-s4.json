@@ -1,0 +1,1351 @@
+{
+  "cells": {
+    "aa-sweep": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-aa",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "expect": {
+          "cgroup_root.gateway-a": "0::/",
+          "cgroup_root.gateway-b": "0::/",
+          "threads.gateway-a.grpc-pt-": {
+            "A": 0,
+            "B": 0
+          },
+          "threads.gateway-b.grpc-pt-": {
+            "A": 0,
+            "B": 0
+          }
+        },
+        "gateway_mem_limit_mib": 320,
+        "java_opts_append": {
+          "control-api": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "dispatcher": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-a": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-b": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+        },
+        "pids_limit": 5440,
+        "thread_prefixes": [
+          "grpc-pt-",
+          "connect-",
+          "http-pt-",
+          "ForkJoinPool-"
+        ]
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "steady_seconds": 120,
+        "sweep_metric": "ack",
+        "sweep_rate_per_session": 0.05,
+        "sweep_schedule": [
+          100,
+          250,
+          500,
+          1000,
+          2000,
+          3000,
+          5000
+        ],
+        "sweep_threshold_us": 3000000,
+        "timeout_ms": 10000,
+        "warmup_seconds": 60
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+        "B": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+      }
+    },
+    "fit-0": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 320,
+        "expect": {
+          "cgroup_root.gateway-a": "0::/",
+          "cgroup_root.gateway-b": "0::/",
+          "threads.gateway-a.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          },
+          "threads.gateway-b.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          }
+        },
+        "gateway_mem_limit_mib": 512,
+        "java_opts_append": {
+          "control-api": "-Dfleetrelay.threads=virtual",
+          "dispatcher": "-Dfleetrelay.threads=virtual",
+          "gateway-a": "-Dfleetrelay.threads=virtual",
+          "gateway-b": "-Dfleetrelay.threads=virtual"
+        },
+        "pids_limit": 5440,
+        "thread_prefixes": [
+          "grpc-pt-",
+          "connect-",
+          "http-pt-",
+          "ForkJoinPool-"
+        ]
+      },
+      "parameters": {
+        "duration_seconds": 60,
+        "first": "A",
+        "mode": "idle",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "sessions": 0
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfleetrelay.threads=virtual",
+        "B": "-Dfleetrelay.threads=platform"
+      }
+    },
+    "fit-100": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 320,
+        "expect": {
+          "cgroup_root.gateway-a": "0::/",
+          "cgroup_root.gateway-b": "0::/",
+          "threads.gateway-a.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          },
+          "threads.gateway-b.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          }
+        },
+        "gateway_mem_limit_mib": 512,
+        "java_opts_append": {
+          "control-api": "-Dfleetrelay.threads=virtual",
+          "dispatcher": "-Dfleetrelay.threads=virtual",
+          "gateway-a": "-Dfleetrelay.threads=virtual",
+          "gateway-b": "-Dfleetrelay.threads=virtual"
+        },
+        "pids_limit": 5440,
+        "thread_prefixes": [
+          "grpc-pt-",
+          "connect-",
+          "http-pt-",
+          "ForkJoinPool-"
+        ]
+      },
+      "parameters": {
+        "duration_seconds": 60,
+        "first": "A",
+        "mode": "idle",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "sessions": 100
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfleetrelay.threads=virtual",
+        "B": "-Dfleetrelay.threads=platform"
+      }
+    },
+    "fit-1000": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 320,
+        "expect": {
+          "cgroup_root.gateway-a": "0::/",
+          "cgroup_root.gateway-b": "0::/",
+          "threads.gateway-a.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          },
+          "threads.gateway-b.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          }
+        },
+        "gateway_mem_limit_mib": 512,
+        "java_opts_append": {
+          "control-api": "-Dfleetrelay.threads=virtual",
+          "dispatcher": "-Dfleetrelay.threads=virtual",
+          "gateway-a": "-Dfleetrelay.threads=virtual",
+          "gateway-b": "-Dfleetrelay.threads=virtual"
+        },
+        "pids_limit": 5440,
+        "thread_prefixes": [
+          "grpc-pt-",
+          "connect-",
+          "http-pt-",
+          "ForkJoinPool-"
+        ]
+      },
+      "parameters": {
+        "duration_seconds": 60,
+        "first": "A",
+        "mode": "idle",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "sessions": 1000
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfleetrelay.threads=virtual",
+        "B": "-Dfleetrelay.threads=platform"
+      }
+    },
+    "fit-2500": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 320,
+        "expect": {
+          "cgroup_root.gateway-a": "0::/",
+          "cgroup_root.gateway-b": "0::/",
+          "threads.gateway-a.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          },
+          "threads.gateway-b.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          }
+        },
+        "gateway_mem_limit_mib": 512,
+        "java_opts_append": {
+          "control-api": "-Dfleetrelay.threads=virtual",
+          "dispatcher": "-Dfleetrelay.threads=virtual",
+          "gateway-a": "-Dfleetrelay.threads=virtual",
+          "gateway-b": "-Dfleetrelay.threads=virtual"
+        },
+        "pids_limit": 5440,
+        "thread_prefixes": [
+          "grpc-pt-",
+          "connect-",
+          "http-pt-",
+          "ForkJoinPool-"
+        ]
+      },
+      "parameters": {
+        "duration_seconds": 60,
+        "first": "A",
+        "mode": "idle",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "sessions": 2500
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfleetrelay.threads=virtual",
+        "B": "-Dfleetrelay.threads=platform"
+      }
+    },
+    "sweep": {
+      "cpusets": {
+        "control-api": "0-1",
+        "device-1": "16",
+        "device-2": "17",
+        "device-3": "18",
+        "device-4": "19",
+        "dispatcher": "2-3",
+        "gateway-a": "4-5",
+        "gateway-b": "6-7",
+        "migrate": "8-11",
+        "postgres": "8-11",
+        "redis": "12-13"
+      },
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 335544320,
+          "nano_cpus": 1000000000,
+          "pids_limit": 5440
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "expect": {
+          "cgroup_root.gateway-a": "0::/",
+          "cgroup_root.gateway-b": "0::/",
+          "threads.gateway-a.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          },
+          "threads.gateway-b.grpc-pt-": {
+            "A": 0,
+            "B": 316
+          }
+        },
+        "gateway_mem_limit_mib": 320,
+        "java_opts_append": {
+          "control-api": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "dispatcher": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-a": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+          "gateway-b": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+        },
+        "pids_limit": 5440,
+        "thread_prefixes": [
+          "grpc-pt-",
+          "connect-",
+          "http-pt-",
+          "ForkJoinPool-"
+        ]
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "open",
+        "pairs": 5,
+        "pre_idle_seconds": 30,
+        "steady_seconds": 120,
+        "sweep_metric": "ack",
+        "sweep_rate_per_session": 0.05,
+        "sweep_schedule": [
+          100,
+          250,
+          500,
+          1000,
+          2000,
+          3000,
+          5000
+        ],
+        "sweep_threshold_us": 3000000,
+        "timeout_ms": 10000,
+        "warmup_seconds": 60
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+      "variants": {
+        "A": "-Dfleetrelay.threads=virtual -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s",
+        "B": "-Dfleetrelay.threads=platform -XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+      }
+    }
+  },
+  "conclusion_rule": "keep virtual threads as the default unless the platform mode holds more sessions than the virtual mode by a difference (rule above) and its per-session gateway memory slope is not larger by a difference; in every other case, a within-noise result included, keep virtual threads; the conclusion names the limits of the comparison",
+  "cpuset_plan": "lab",
+  "cpusets": {
+    "control-api": "0-1",
+    "device-1": "16",
+    "device-2": "17",
+    "device-3": "18",
+    "device-4": "19",
+    "dispatcher": "2-3",
+    "gateway-a": "4-5",
+    "gateway-b": "6-7",
+    "migrate": "8-11",
+    "postgres": "8-11",
+    "redis": "12-13"
+  },
+  "created_utc": "2026-12-10T03:13:04.703393Z",
+  "description": "P5-7 preregistration: -Dfleetrelay.threads=virtual against =platform on all four Java services, the same pids_limit override in both modes, memory per session (idle fit) and sessions held before the ack p99 crosses the threshold (open-loop sweep), Java only. Written after calibration and before the first counted run; never edited afterwards.",
+  "design": {
+    "A": "virtual",
+    "B": "platform",
+    "amendments": "P5-7 AM1 (AM1.1-AM1.15), AM2 (AM2.1-AM2.5: the 100-session step's memory limit found by Common to phase 5's 64 MiB steps; the calibration and counted sweeps run at that limit), AM3 (AM3.1-AM3.8: how a sweep level is read; see sweep.level_reading) and AM4 (AM4.1-AM4.4: the fit calibration's 64 MiB step and window s3's fit attempts; see fit.step and calibration.s3_fit)",
+    "calibration": {
+      "c100_memory_step": {
+        "basis": "P5-7 AM2.1 (Common to phase 5: the smallest limit both variants pass, found by phase 4's 64 MiB steps, both compared at that same limit; the limit found is a result)",
+        "cap_mib": 1024,
+        "consecutive": "at each limit both modes run, alternating, until each mode has held two consecutive attempts at that limit (P4-5 AM6); the attempts at a lower limit count for nothing at a higher one",
+        "escalate": "a break of any other kind (pids, rate, unclassified, an unmet item 1a expectation) at the override is AM1.1's Escalate; a limit above 1,024 MiB is Common to phase 5's Escalate (a variant cannot run within any limit up to 1 GiB)",
+        "heap": "MaxRAMPercentage and every other JVM option stay as they are, so the heap grows with the limit equally in both modes; prereg.json's experiment_parameter_values records the limits found and each mode's MaxHeapSize (PrintFlagsFinal of the held attempts), equal in both modes",
+        "repeat": "a host-interference attempt runs again at the same limit and moves nothing",
+        "services": "an attempt of either mode that does not hold with kind memory raises, by 64 MiB, the limit of every service it names as killed (the two gateways together, one limit for both; control-api and the dispatcher each their own), or the gateways' when it names none; an attempt that names a killed service outside these four (postgres, redis, a device) is not a step and is AM1.1's Escalate; the other services keep their limits (control-api and the dispatcher stay at 256 MiB unless killed); the limits are equal in both modes and only rise",
+        "settled": "an escalate row that the design before AM2 wrote for a c100 attempt of kind memory at the lab's limits (its reason names that attempt and says it does not hold 100 sessions within the lab limits) is settled by AM2 (that break is now a step) and does not stop the preregistration; every other escalate row does",
+        "start_mib": 320,
+        "step_mib": 64
+      },
+      "consecutive": 2,
+      "escalate": "c100: either mode does not hold 100 sessions with the override for a reason other than memory or host interference, or its memory limit would pass 1,024 MiB, or a memory break names a killed service outside the four Java services; fit: a memory break names a killed service other than the gateways and control-api; p128 or c100: an unmet item 1a expectation (the cgroup namespace is not private or C is not the formula's); csw: the load generator is beyond its limits (in a way that counts, sweep.level_reading) at the fourth halving, a fourth failed JVM recording read of one mode at one rate, a service outside the four Java services killed on the memory limit at a level up to the stop (sweep.level_reading.outside_kill), or both modes exhaust the schedule in every calibration sweep with the load generator beyond its limits at the top level (the load generator saturates before either mode breaks); any phase: an attempt that does not hold for a reason that is neither memory, rate, host interference nor a sweep stop; more than six attempts of one mode in one step",
+      "host_interference": "an attempt classified as host interference (java/scripts/lab_signatures.py) does not hold; the mode runs again at the same step, and the attempt neither counts nor breaks the consecutive run (held, host, held is two consecutive held attempts)",
+      "jvm_records_repeats": 3,
+      "labels": "p5-7-cal-<phase>-<virtual|platform>-[s<step>-]t<try>[-s<sessions> for a sweep level]; c100 at the lab's limits carries no s<step>, c100 at its k-th memory step s<k>",
+      "max_attempts_per_mode_step": 6,
+      "memory_step": "fit: an attempt that does not hold because a service was killed at or exited on its memory limit, or did not become healthy at start-up (P5-6 AM1.4 (a)), raises both gateways' limit by 64 MiB (control-api's when control-api is the service) in both modes and repeats the phase; an attempt that names a killed service other than the gateways and control-api (the dispatcher, postgres, redis, a device) is an Escalate; limits only rise; c100 steps by c100_memory_step (P5-7 AM2.1), and the sweep runs at the limits c100 found",
+      "phases": [
+        "p128: 100 sessions, the sweep's rate per session and durations, lab limits with pids_limit 128 (no override), one attempt per mode: records whether 128 binds the platform mode",
+        "c100: 100 sessions with the pids override and the item 1a expectations, from the lab's memory limits up by c100_memory_step; each mode holds in two consecutive attempts at one limit; records the limits found and the pool sizes in effect (item 1a thread counts)",
+        "csw: the counted sweep's parameters as calibration sweeps at the limits c100 found, virtual then platform, each mode twice; the rate per session holds when no level of the four sweeps shows the load generator beyond its limits in a way that counts (sweep.level_reading); a sweep stopped by host interference or a failed JVM recording read runs again; a service outside the four Java services killed on the memory limit at a level up to the stop escalates (sweep.level_reading.outside_kill)",
+        "fit: idle holds at the largest fit count, both modes, two consecutive holds each at one limit"
+      ],
+      "published_under": "calibration/",
+      "s3_fit": {
+        "basis": "P5-7 AM4.2",
+        "labels": [
+          "p5-7-cal-fit-virtual-n2500-s1-t1",
+          "p5-7-cal-fit-platform-n2500-s1-t1",
+          "p5-7-cal-fit-virtual-n2500-s2-t1",
+          "p5-7-cal-fit-platform-n2500-s2-t1",
+          "p5-7-cal-fit-virtual-n2500-s2-t2"
+        ],
+        "rule": "window s3's step-0 fit attempt counts at step 0, its memory break read under fit.step as one step of both limits (gateways 320, control-api 320 MiB); its fit attempts from step 1 on (these labels) were placed by a 64 MiB step per killed gateway, so each counts in the step whose gateway and control-api limits are the ones it ran at, when the search reaches that step, as that step's first attempts in ledger order, held and break alike (no step is run again where s3 already ran it); a limit the search does not reach leaves them out of it; they stay in the ledger, the evidence and the denominator and are reported; every other fit row counts in the step it records and ran at that step's limits; a new attempt's label takes the first try number not used by any ledger row of the same mode, count and step (nor by these labels)",
+        "segment": "s3"
+      },
+      "superseded_sweeps": {
+        "basis": "P5-7 AM3.5",
+        "label_prefixes": [
+          "p5-7-cal-csw-virtual-h0-t1-",
+          "p5-7-cal-csw-platform-h0-t1-",
+          "p5-7-cal-csw-virtual-h1-t1-",
+          "p5-7-cal-csw-platform-h1-t1-",
+          "p5-7-cal-csw-virtual-h2-t1-",
+          "p5-7-cal-csw-platform-h2-t1-"
+        ],
+        "rule": "window s2's six calibration sweeps ran under the design before AM3; they stay in the ledger, the evidence and the denominator and are reported, but do not enter AM1.9 or AM1.10: the calibration sweeps start again at the full rate per session (halving 0) in a later segment; their labels stay taken, so the next try of a mode and halving is numbered after them",
+        "segment": "s2"
+      }
+    },
+    "cells": {
+      "aa-sweep": {
+        "A": "virtual",
+        "B": "virtual",
+        "kind": "java-aa",
+        "label_prefix": "p5-7-swaa-"
+      },
+      "fit-<n>": {
+        "A": "virtual",
+        "B": "platform",
+        "kind": "java-only",
+        "label_prefix": "p5-7-f<n>-"
+      },
+      "sweep": {
+        "A": "virtual",
+        "B": "platform",
+        "kind": "java-only",
+        "label_prefix": "p5-7-sw-"
+      }
+    },
+    "conclusion_rule": "keep virtual threads as the default unless the platform mode holds more sessions than the virtual mode by a difference (rule above) and its per-session gateway memory slope is not larger by a difference; in every other case, a within-noise result included, keep virtual threads; the conclusion names the limits of the comparison",
+    "decision_rule": {
+      "after_data": "the rule is not changed after seeing the data",
+      "fit": "per mode the median of the five per-pair slopes (and intercepts); noise = the larger of the two modes' ranges (max - min) of the per-pair values (as P4-5); a difference only when strictly greater",
+      "held": "per mode the median of the five per-pair held values; noise = the largest |A - B| over the five pairs of the aa-sweep cell; B median minus A median is a difference only when its magnitude is strictly greater than the noise",
+      "lower_bound": "a mode whose median held value is a lower bound is compared as at least that value; when both are lower bounds the comparison is not decided"
+    },
+    "durations": {
+      "hold_seconds": 60,
+      "pre_idle_seconds": 30,
+      "steady_seconds": 120,
+      "timeout_ms": 10000,
+      "warmup_seconds": 60
+    },
+    "fit": {
+      "count_search": "the largest count first; each count starts at the lab's limits and steps up; a count left out at the bound passes to the next smaller count, which starts again at the lab's limits",
+      "counts": [
+        0,
+        100,
+        1000,
+        2500
+      ],
+      "left_out": "a count that does not hold at the bound in calibration, or at the fit limit in every pair of one mode, is left out of that fit and reported with its cause; it is never fitted at another limit",
+      "limit_rule": "every count of the fit runs at one memory limit and the same heap options: the largest limit any count needs, found in calibration on the largest count by 64 MiB steps of both gateways (and of control-api when control-api is the service killed), both modes alike, up to 1024 MiB",
+      "mode": "idle: sessions connected and held, no commands; gateway memory (memory.current of each gateway and their sum) and control-api memory at the end of the 60 s hold",
+      "statistic": "per mode and pair: least-squares slope (bytes per session) and intercept over the counts, with every residual published",
+      "step": "P5-7 AM4.1: a fit calibration step adds 64 MiB once to the gateways' limit (one limit for both gateways) when a gateway was killed, and 64 MiB once to control-api's limit when control-api was killed; none named: the gateways (limit_rule as written; the 100-session step's rule)",
+      "top_rule": "plus the largest sweep level both modes held in every calibration sweep, when it is above 2,500"
+    },
+    "host": {
+      "marker": "the host-marker rules (a) to (d) of Common to phase 5",
+      "quiet_window": "java/perf/quietwatch with prefix p5-7- for every segment, the manifest exported",
+      "summaries": "window/hostyield-<segment>.jsonl and window/quiet-<segment>.jsonl (neutral summaries)"
+    },
+    "jvm_checks": {
+      "expect": "cgroup_root.<gateway> = 0::/ for both gateways; threads.<gateway>.grpc-pt- = {A: 0, B: C} in a virtual-against-platform cell and {A: 0, B: 0} in the virtual A/A cell",
+      "never": "no JVM and no jcmd is started inside any container; thread counts come from the host's /proc (item 1a) and from the JFR records the sweep cells carry",
+      "rule": "P5-15 item 1a, run by the frozen runners before every attempt's measure step; an unmet expectation voids the attempt, which stays in the evidence and in the denominator",
+      "thread_prefixes": [
+        "grpc-pt-",
+        "connect-",
+        "http-pt-",
+        "ForkJoinPool-"
+      ]
+    },
+    "limits": [
+      "the platform mode keeps Ctx.call I/O workers, the pgjdbc connect executor and Hikari's maintenance threads virtual (P5-3 AM1, AM2)",
+      "only the platform mode carries the store deadline's 10 ms interrupt bridge",
+      "C follows the pids override; the platform mode's idle memory includes C prestarted callback threads",
+      "the sweep's memory limit is the one the 100-session step found (P5-7 AM2); part of the platform mode's memory at the pids override is the C grpc-pt- threads P5-3's formula derives from pids.max, so its cost there is not its cost at the lab's pids_limit 128 (where it cannot hold 100 sessions on pids)",
+      "the sweep carries JFR on all four services in both modes (its own cost is on both sides)",
+      "a sweep's held value is the whole lab's at these limits, not a gateway's capacity alone: P5-7.md names, for every sweep, the service that broke it and the limit it broke at (control-api keeps 256 MiB unless the 100-session step stepped it; P5-7 AM3.6)",
+      "P5-14's shared request-close poller runs in both modes alike",
+      "session setup and teardown churn is not measured; control-api runs the same mode as the gateways"
+    ],
+    "modes": {
+      "platform": "-Dfleetrelay.threads=platform",
+      "virtual": "-Dfleetrelay.threads=virtual"
+    },
+    "package": "P5-7",
+    "pair_order": "pair k runs A first when k is even and B first when k is odd (first = A); a sweep pair is two sweeps (one per side) run through the frozen runner's sweep mode with --prereg, --cell and --variant, labels <prefix>[t<r>-]p<k>-<a|b>-s<sessions>",
+    "pairs": 5,
+    "pids": {
+      "a_at_override": 5042,
+      "binds_check": "calibration phase p128 runs 100 sessions at the lab's pids_limit 128 once per mode and records whether the platform mode's session permits (A = 30 per gateway at 128) refuse streams; the outcome is reported, it does not change the override",
+      "c_at_override": 316,
+      "c_note": "C follows the override (a higher pids_limit prestarts more callback threads); the platform variant's idle memory therefore depends on the preregistered override, a limit of the comparison",
+      "lab": 128,
+      "override": 5440,
+      "rule": "pids_limit = the smallest pids.max whose A holds the schedule's largest level on one gateway, rounded up to a multiple of 64 (P5-3 AM4: >= 1,145 for 1,000 sessions, >= 5,395 for 5,000); one value for every application service and both modes (P5-15 item 1), never a variant key"
+    },
+    "platform_variant": {
+      "callback_divisor": 17,
+      "fixed_pools": {
+        "control-api": {
+          "tomcat (http-pt-)": 32
+        },
+        "dispatcher": {
+          "http (dispatcher-http-)": 8,
+          "probe workers (dispatcher-probe-)": 8
+        },
+        "gateway": {
+          "heartbeat (connect-heartbeat)": 1,
+          "tomcat (http-pt-)": 24,
+          "watch GETs (ws-watch-get-)": 8,
+          "watch tick (ws-watch-tick)": 1
+        }
+      },
+      "fixed_tasks": 82,
+      "formula": "F = pids.max - 82; C = max(16, ceil(F / 17)) gRPC callback threads (grpc-pt-), prestarted; A = F - C session permits (one platform thread per Connect stream or console writer)",
+      "left_virtual": "Ctx.call I/O workers (P5-3 AM1), the pgjdbc connect executor and Hikari's maintenance threads (P5-3 AM2) stay virtual in the platform mode",
+      "min_callback_threads": 16,
+      "min_session_permits": 9,
+      "platform_only": "the 10 ms interrupt bridge on the store deadline timer (P5-3 AM2, design section 3.4)",
+      "source": "P5-3 design section 3.1 and docs/java-port/phase5/P5-3.md (constants in GatewayThreads and StoreThreads)",
+      "unlimited_f": 1024
+    },
+    "repeat": {
+      "escalate": "a fourth failure or void of one pair",
+      "escalate_outside": "a counted level at or below the sweep's stopping level at which a service outside the four Java services was killed on the memory limit escalates (sweep.level_reading.outside_kill)",
+      "escalate_rate": "a counted level at or below the sweep's stopping level with the load generator beyond its limits in a way that counts (sweep.level_reading) escalates (the load generator saturates)",
+      "fit_failed": "a fit run with runner exit not 0, instrument failure, a service event or restart, or an unmet item 1a expectation fails; its pair is repeated (P5-6 AM1.5 for outcomes inside a run)",
+      "label": "<cell prefix>t<r>-p<k>-<a|b> (fit) and <cell prefix>t<r>-p<k>-<a|b>-s<n> (sweep), r = 2, 3, 4",
+      "max_repeats_per_pair": 3,
+      "sweep_failed": "a sweep whose stopping level failed for a reason other than the thread model (setup failure, host interference, runner exit 2, an unmet item 1a expectation, a failed JVM recording read under sweep.level_reading.jvm_records) is failed and its pair repeated whole",
+      "sweep_void": "a sweep with a level in a quiet-window void group (quiet.voided_groups) is void as a whole and repeated whole (both sides of the pair); every attempt is kept"
+    },
+    "schema": "p5-7-design-1",
+    "shared_code": {
+      "files": {
+        "common.py": "P5-6's check.py (the shared counted-run bookkeeping)"
+      },
+      "rule": "copied into this evidence directory at staging, never loaded by path from P5-6's evidence directory; its SHA-256 is written in prereg.json's shared_code next to design_sha256 (as P5-8 AM1.9)"
+    },
+    "statistics": {
+      "cpu": "gateway CPU seconds per 1,000 acknowledged commands of the steady window (both gateways summed), per level, and the gateways' throttle share",
+      "held": "per sweep: the largest level that held (sessions; a lower bound when the schedule is exhausted), the level that broke it and its causes, classified in the order memory, pids, CPU-bound, errors (timeouts, receipt-less failures, errors, loadgen failure), latency",
+      "memory": "per fit count and mode: gateway memory at the end of the hold (sum and each), control-api memory",
+      "threads": "per service and level: the JFR peak and largest active platform thread count, the thread starts; per service and attempt: the item 1a counts per prefix and the total from /proc before the measure step"
+    },
+    "superseded_designs": [
+      {
+        "file": "superseded/design-s1.json",
+        "segments": [
+          "s1"
+        ],
+        "sha256": "9c7ce6d9f121cbe4592138fd9bdaa9ab7f04c6a80f78ed44cc7802e611c07a17",
+        "why": "design.json before P5-7 AM2: segment s1's six calibration attempts (p128 and c100 at the lab's 256 MiB) ran under it; AM2 changes no rule those attempts were run or classified by, so they stay valid under this design (P5-7 AM2.3, AM2.4)"
+      },
+      {
+        "file": "superseded/design-s2.json",
+        "segments": [
+          "s2"
+        ],
+        "sha256": "93d348037335ec6b75ce3085614777e0b6ee536771bc4b591bde560da56a1a59",
+        "why": "design.json before P5-7 AM3: segment s2's four 100-session attempts and its c100-held decision (L = 320 MiB) stand, AM3 changes no rule they were run or classified by; its six calibration sweeps stay in the ledger, the evidence and the denominator but do not enter AM1.9 or AM1.10 (calibration.superseded_sweeps; P5-7 AM3.5)"
+      },
+      {
+        "file": "superseded/design-s3.json",
+        "segments": [
+          "s3"
+        ],
+        "sha256": "ca264ce625bafeecec0fb8a6d1e9945f2826572a34d727815f8ddebbcd4aab62",
+        "why": "design.json before P5-7 AM4: segment s3's four calibration sweeps, its csw-held decision and its fit attempts stand, AM4 changes no rule they were run or classified by; its five fit attempts from step 1 on count in the fit search at the limits they ran at, not at the step number in their labels (calibration.s3_fit; P5-7 AM4.2)"
+      }
+    ],
+    "sweep": {
+      "level_holds": "P5-1 sweep.py: attempt exit 0, summary not void and without failure, steady-window ack p99 at most the threshold, no timeout, no receipt-less failure and no error",
+      "level_reading": {
+        "basis": "P5-7 AM3.1-AM3.4, applied identically by check.py (read_sweep, next_action, sweep_side, sweep_status, the held values) and cal.py (run_sweep) to calibration and counted sweeps in both modes",
+        "beyond_at_break": "a level's instrument_verdict beyond counts as the load generator beyond its limits (AM1.8's Escalate in counted sweeps, AM1.10's halving in calibration) only when the level is not a break of the measured system: one of the four Java services (control-api, the dispatcher, the gateways) killed at or exiting on its memory limit, or a gateway refusing streams for want of a session thread (the platform mode's permit refusal, gRPC RESOURCE_EXHAUSTED \"stream thread limit reached\" in the load generator's grpc_status_details; another RESOURCE_EXHAUSTED description is not a refusal; the by-kind count stands in only for details capped under \"other\"); at such a break the beyond is recorded beside it, the level's kind is the break's, and nothing else follows from it; device reconnections alone are not a refusal (the load generator's own sessions reconnect when it saturates) and leave the beyond counting (AM3.1)",
+        "beyond_warm_up": "a beyond whose reasons in loadgen/check.json all concern the warm-up window (the steady window within the load generator's limits) does not count for AM1.8 and AM1.10; it is recorded and P5-7.md lists the level with its warm-up sample count and value; a beyond with any other reason still counts, subject to AM3.1 (AM3.2)",
+        "jvm_records": "a stopping level whose runner failure is the jvm-records step, at which no service was killed or restarted and the load metrics are within the level rule, is not a thread-model break: in counted sweeps the side is failed (both sides of the pair run again, at most three repetitions per pair, a fourth failure is an Escalate); a calibration sweep stopped this way runs again at the same rate, at most 3 times, a fourth is an Escalate; with a service killed it is a memory break (AM3.3)",
+        "memory_kill": "a level at which one of the four Java services was killed at or exited on its memory limit (check.py killed_at_limit, the test cal.py's classify_attempt applies at the 100-session step) does not hold, with kind memory and the killed services named, even when the runner's level rule passed it; the sweep's held value is the highest level below the first such level; levels the runner ran above it are recorded as run after the break and count for nothing (AM3.4)",
+        "outside_kill": "a level at or below the sweep's stopping level at which a service outside the four Java services (postgres, redis, a device) was killed at or exited on its memory limit is not a break of the measured system: it is AM2.1's Escalate, in calibration and counted sweeps alike (AM3.1, AM3.4)"
+      },
+      "lower_bound": "a sweep whose schedule is exhausted reports its last level as a lower bound",
+      "memory": "the sweep runs at the memory limits the 100-session calibration step found (P5-7 AM2.2: calibration.c100_memory_step), the same in both modes: a level that breaks because a service is killed at its memory limit is a result (cause memory), never stepped, so both modes break under one rule",
+      "metric": "ack",
+      "rate_per_session": 0.05,
+      "rate_rule": "P4-5's 1,000-session rate (50 commands/s) divided per session; calibration halves it (at most 4 times) only when a calibration sweep level shows the load generator beyond its self-saturation limits in a way that counts (sweep.level_reading: not beside a break on a Java service's memory limit or a stream refusal, not in the warm-up only)",
+      "records": {
+        "jfr_maxsize_mib": 16,
+        "kinds": [
+          "jfr"
+        ],
+        "note": "the fit cells record nothing (their subject is memory)",
+        "services": [
+          "control-api",
+          "dispatcher",
+          "gateway-a",
+          "gateway-b"
+        ],
+        "settings": "java/perf/jvmrec-default.jfc"
+      },
+      "schedule": [
+        100,
+        250,
+        500,
+        1000,
+        2000,
+        3000,
+        5000
+      ],
+      "thread_counts": {
+        "fixed": "from the merged tree, before calibration (P5-7 AM1.6)",
+        "rule": "JFR with P5-1's default settings file on all four Java services, equal in both modes, for the thread counts under load (jdk.JavaThreadStatistics peak and largest active count, jdk.ThreadStart), because the tree has no /proc reading while the sessions are held: item 1a's reading after the measurement (run.json jvm_checks_after, P5-15 AM4.1) is taken once the measure step has returned, after the load generator has closed its sessions, and is reported as the count after the load. A level whose JFR thread statistics are missing for a service is reported with that reason and no count; it is not a failed level and it is not repeated; the doc lists every such gap (P5-7 AM1.12 applied to this source)",
+        "source": "jfr"
+      },
+      "threshold_rule": "absolute: 3 s, the ACK deadline (contract-inventory section 7); fixed here, before any calibration, the same for both modes (the other proposal, a multiple of the virtual mode's 100-session p99, would depend on a calibration figure)",
+      "threshold_us": 3000000
+    },
+    "thread_comparison": {
+      "basis": "P5-7 AM1.13 (one level, its figure, the case without a level); AM1.12 at that level (gaps)",
+      "figure": "per Java service, each mode's median over its counted sweeps of the thread count under load at that level (the design's thread-count source); stated in the conclusion next to the decision, never part of the decision rule (P5-7 AM1.13)",
+      "fixed": "this rule is part of design.json, written before calibration, and prereg.json copies it unchanged (P5-7 AM1.13)",
+      "gaps": "a service and level without a count (the reading after the measurement failed, P5-15 AM4.1) shows no number in the table, with the recorded reason; the level is not voided or repeated and its held result stands; the doc lists every such gap; a gap at the comparison level means that service is not compared, the conclusion says so, and no other level is used in its place (P5-7 AM1.12, AM1.13)",
+      "level": "the highest schedule level that every counted sweep of both modes held (the minimum of the counted sweeps' held-sessions results), computed by check.py from the counted sweeps; when a counted sweep held no level the conclusion makes no thread comparison and says why (P5-7 AM1.13)"
+    },
+    "throttle": {
+      "rule": "per gateway and level: the nr_throttled increase over the steady window divided by the number of CFS periods in the window (period from the verified cgroup cpu.max, else 100 ms recorded as the default), as P5-6 AM1.6; a breaking level whose gateway exceeds the share (strictly) is reported as CPU-bound, not as a thread-model limit",
+      "share": 0.1
+    },
+    "variant_key": "java_opts_append[control-api,dispatcher,gateway-a,gateway-b]",
+    "variant_key_note": "P5-15's canonical spelling of the contract's group (services in sorted order)",
+    "variant_rule": "the two modes differ only in -Dfleetrelay.threads, appended to all four Java services; the virtual arm sets it explicitly so both arms carry one option; both carry the same pids_limit, memory limits, thread prefixes and item 1a expectations (per-variant counts are the only mode-dependent value, implied by the variant key)",
+    "window_order": "fit cells in ascending count, then sweep and aa-sweep pair by pair (sweep p0, aa-sweep p0, sweep p1, ...)"
+  },
+  "design_sha256": "9a81634f838180c16a1fb7e2bad53a5bec2b573ec8d9715bb24d54b00676a249",
+  "device_side": "go",
+  "experiment_parameter_values": {
+    "basis": "P5-7 AM2.1: the limits found are results and experiment parameters; MaxRAMPercentage and every other JVM option are unchanged, so MaxHeapSize follows the limit, equal in both modes (not in experiment_parameters: the runner compares the two PrintFlagsFinal runs of one service under the same limit, where the heap does not change)",
+    "fit": {
+      "found_by": "calibration fit (design fit.limit_rule)",
+      "labels": [
+        "p5-7-cal-fit-virtual-n2500-s2-t1",
+        "p5-7-cal-fit-virtual-n2500-s2-t2",
+        "p5-7-cal-fit-platform-n2500-s2-t1",
+        "p5-7-cal-fit-platform-n2500-s4-t1"
+      ],
+      "max_heap_bytes": {
+        "control-api": 167772160,
+        "dispatcher": 134217728,
+        "gateway-a": 268435456,
+        "gateway-b": 268435456
+      },
+      "memory_limits_mib": {
+        "control-api": 320,
+        "dispatcher": 256,
+        "gateway-a": 512,
+        "gateway-b": 512
+      }
+    },
+    "sweep": {
+      "found_by": "calibration c100 (design calibration.c100_memory_step)",
+      "labels": [
+        "p5-7-cal-c100-virtual-s1-t1",
+        "p5-7-cal-c100-virtual-s1-t2",
+        "p5-7-cal-c100-platform-s1-t1",
+        "p5-7-cal-c100-platform-s1-t2"
+      ],
+      "max_heap_bytes": {
+        "control-api": 134217728,
+        "dispatcher": 134217728,
+        "gateway-a": 167772160,
+        "gateway-b": 167772160
+      },
+      "memory_limits_mib": {
+        "control-api": 256,
+        "dispatcher": 256,
+        "gateway-a": 320,
+        "gateway-b": 320
+      },
+      "step": 1
+    }
+  },
+  "experiment_parameters": [],
+  "fingerprint": "b94b9e70d37f3a40f515093a7e4895948a48522c6ee6ee384296af2b9b54e6eb",
+  "fit": {
+    "counts": [
+      0,
+      100,
+      1000,
+      2500
+    ],
+    "left_out": {},
+    "limits_mib": {
+      "control_api_mem_limit_mib": 320,
+      "gateway_mem_limit_mib": 512
+    },
+    "top": 250
+  },
+  "git_sha": "d4f88388646749b4632f1aa08d1e5ac6734be99a",
+  "git_status_outside_docs": [],
+  "image_ids": {
+    "fleetrelay-perf-control-api:go-b94b9e70d37f": "sha256:e373a63d97a64580608569574b116fd31ecdf83698d36cc8da53bd98f4d3b4e4",
+    "fleetrelay-perf-control-api:java-b94b9e70d37f": "sha256:d7acd180600d724c5967a6ab7f934438a77769ab5d5d729d528b40d7cceaa53a",
+    "fleetrelay-perf-device-sim:go-b94b9e70d37f": "sha256:f81e69b444f48b60e11148ca8da32b63f76514033c60581e594e62beacea54b8",
+    "fleetrelay-perf-device-sim:java-b94b9e70d37f": "sha256:ecb8edf2333d1d93cbafb983b4f608895350c59a4894e99e0d68eaa8c857bd5f",
+    "fleetrelay-perf-dispatcher:go-b94b9e70d37f": "sha256:6f045c79deeca2eafacc5044975587ac4e87ede470fea06b480a8214e310c867",
+    "fleetrelay-perf-dispatcher:java-b94b9e70d37f": "sha256:2e131c8e4b125e93f41b77c79eb1a55dcb46a05e8c65772f179b0c82540e4701",
+    "fleetrelay-perf-stream-gateway:go-b94b9e70d37f": "sha256:035a2500422f875475127b3f984071d1fb54d16c069c12b61758bd9c3de25620",
+    "fleetrelay-perf-stream-gateway:java-b94b9e70d37f": "sha256:9f567a59d23e2e88c69f34e16d393b74dd1cea83854dc8caec3215a2cbe0ee00"
+  },
+  "images": "docs/evidence/2026-12-08-phase5-threads/images.json",
+  "images_sha256": "ab96779767e6ea5cc26f2060cc2f18b50895eda7ec86b9fe2cb166783d215f28",
+  "kind": "java-only",
+  "label_prefixes": {
+    "aa-sweep": "p5-7-swaa-",
+    "fit-0": "p5-7-f0-",
+    "fit-100": "p5-7-f100-",
+    "fit-1000": "p5-7-f1000-",
+    "fit-2500": "p5-7-f2500-",
+    "sweep": "p5-7-sw-"
+  },
+  "limits": {
+    "control-api": {
+      "cpuset": "0-1",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 5440
+    },
+    "device-1": {
+      "cpuset": "16",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-2": {
+      "cpuset": "17",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-3": {
+      "cpuset": "18",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-4": {
+      "cpuset": "19",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "dispatcher": {
+      "cpuset": "2-3",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 5440
+    },
+    "gateway-a": {
+      "cpuset": "4-5",
+      "memory": 335544320,
+      "nano_cpus": 1000000000,
+      "pids_limit": 5440
+    },
+    "gateway-b": {
+      "cpuset": "6-7",
+      "memory": 335544320,
+      "nano_cpus": 1000000000,
+      "pids_limit": 5440
+    },
+    "migrate": {
+      "cpuset": "8-11",
+      "memory": 0,
+      "nano_cpus": 0,
+      "pids_limit": 0
+    },
+    "postgres": {
+      "cpuset": "8-11",
+      "memory": 536870912,
+      "nano_cpus": 2000000000,
+      "pids_limit": 0
+    },
+    "redis": {
+      "cpuset": "12-13",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 0
+    }
+  },
+  "limits_of_comparison": [
+    "the platform mode keeps Ctx.call I/O workers, the pgjdbc connect executor and Hikari's maintenance threads virtual (P5-3 AM1, AM2)",
+    "only the platform mode carries the store deadline's 10 ms interrupt bridge",
+    "C follows the pids override; the platform mode's idle memory includes C prestarted callback threads",
+    "the sweep's memory limit is the one the 100-session step found (P5-7 AM2); part of the platform mode's memory at the pids override is the C grpc-pt- threads P5-3's formula derives from pids.max, so its cost there is not its cost at the lab's pids_limit 128 (where it cannot hold 100 sessions on pids)",
+    "the sweep carries JFR on all four services in both modes (its own cost is on both sides)",
+    "a sweep's held value is the whole lab's at these limits, not a gateway's capacity alone: P5-7.md names, for every sweep, the service that broke it and the limit it broke at (control-api keeps 256 MiB unless the 100-session step stepped it; P5-7 AM3.6)",
+    "P5-14's shared request-close poller runs in both modes alike",
+    "session setup and teardown churn is not measured; control-api runs the same mode as the gateways"
+  ],
+  "overrides": {},
+  "package": "P5-7",
+  "parameters": {},
+  "pids": {
+    "a": 5042,
+    "c": 316,
+    "lab_binds": true,
+    "lab_evidence": [
+      "p5-7-cal-p128-virtual-t1",
+      "p5-7-cal-p128-platform-t1"
+    ],
+    "limit": 5440
+  },
+  "pools_in_effect": {
+    "ForkJoinPool-": {
+      "platform": 3,
+      "virtual": 3
+    },
+    "connect-": {
+      "platform": [
+        1,
+        5
+      ],
+      "virtual": 0
+    },
+    "grpc-pt-": {
+      "platform": 316,
+      "virtual": 0
+    },
+    "http-pt-": {
+      "platform": 24,
+      "virtual": 0
+    }
+  },
+  "recording": {
+    "fit": null,
+    "services": [
+      "control-api",
+      "dispatcher",
+      "gateway-a",
+      "gateway-b"
+    ],
+    "sweep": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCPhasePause#enabled=true,+jdk.GCPhasePause#threshold=0ms,+jdk.GarbageCollection#enabled=true,+jdk.GarbageCollection#threshold=0ms,+jdk.VirtualThreadPinned#enabled=true,+jdk.VirtualThreadPinned#stackTrace=true,+jdk.VirtualThreadPinned#threshold=20ms,+jdk.ThreadStart#enabled=true,+jdk.ThreadStart#stackTrace=false,+jdk.ThreadEnd#enabled=true,+jdk.JavaThreadStatistics#enabled=true,+jdk.JavaThreadStatistics#period=1s"
+  },
+  "schema": "p5-7-prereg-1",
+  "shared_code": {
+    "common.py": {
+      "sha256": "ea6aba94de805a4c444a182df255e10cc7118e5aa036494c3c6b77792c1fca12",
+      "source": "P5-6's check.py (the shared counted-run bookkeeping)"
+    }
+  },
+  "sweep": {
+    "calibration_held": {
+      "platform": [
+        500,
+        500
+      ],
+      "virtual": [
+        250,
+        250
+      ]
+    },
+    "halvings": 0,
+    "metric": "ack",
+    "rate_per_session": 0.05,
+    "schedule": [
+      100,
+      250,
+      500,
+      1000,
+      2000,
+      3000,
+      5000
+    ],
+    "threshold_us": 3000000
+  },
+  "thread_comparison": {
+    "basis": "P5-7 AM1.13 (one level, its figure, the case without a level); AM1.12 at that level (gaps)",
+    "figure": "per Java service, each mode's median over its counted sweeps of the thread count under load at that level (the design's thread-count source); stated in the conclusion next to the decision, never part of the decision rule (P5-7 AM1.13)",
+    "fixed": "this rule is part of design.json, written before calibration, and prereg.json copies it unchanged (P5-7 AM1.13)",
+    "gaps": "a service and level without a count (the reading after the measurement failed, P5-15 AM4.1) shows no number in the table, with the recorded reason; the level is not voided or repeated and its held result stands; the doc lists every such gap; a gap at the comparison level means that service is not compared, the conclusion says so, and no other level is used in its place (P5-7 AM1.12, AM1.13)",
+    "level": "the highest schedule level that every counted sweep of both modes held (the minimum of the counted sweeps' held-sessions results), computed by check.py from the counted sweeps; when a counted sweep held no level the conclusion makes no thread comparison and says why (P5-7 AM1.13)"
+  },
+  "throttle_share": 0.1,
+  "window_order": [
+    "fit-0",
+    "fit-100",
+    "fit-1000",
+    "fit-2500",
+    "sweep:p0",
+    "aa-sweep:p0",
+    "sweep:p1",
+    "aa-sweep:p1",
+    "sweep:p2",
+    "aa-sweep:p2",
+    "sweep:p3",
+    "aa-sweep:p3",
+    "sweep:p4",
+    "aa-sweep:p4"
+  ]
+}
