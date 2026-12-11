@@ -1,0 +1,171 @@
+{
+  "amendments": "P5-9 AM1 (AM1.1-AM1.13), AM2, AM3, AM4 (the reduced window); the classload JVM record of P5-15 AM5.1; P5-2 AM4 (app_jar_sha256)",
+  "calibration": {
+    "classload": {
+      "compare": "the coverage table reports the window's ratio next to P5-2's archive-coverage.json for the same service and cache, and whether the application is the same (the images' app_sha256 against P5-2's images records, the class index SHA-256 against P5-2's index_sha256)",
+      "escalate": "an archive variant with no application class loaded from the archive for any service",
+      "fields": "run.json jvm_records.<service>.classload: file, sha256, files, tags, index {path, sha256}, summary {classes, sources {archive, jrt, app_jar, other}, archives [{path, tag, layer, jdk_default, mapped, regions, unusable}], app_archive_mapped, aot_linked_classes, app {index_classes, total, archived, ratio, fr_total, fr_archived, fr_ratio, generated_total, jdk_total}, errors}",
+      "images": {
+        "aot": "aot",
+        "cds": "cds",
+        "plain": "plainref"
+      },
+      "label": "p5-9-cal-2-classload-<plain|cds|aot>-t<n>",
+      "load": {
+        "rate": 10,
+        "sessions": 20,
+        "steady_s": 10,
+        "warmup_s": 5,
+        "why": "the shortest open-load run the class-load record has run on the real stack (the phase-5 instruments self-test); the share it reports covers start-up and a light command load, close to P5-2's proof runs, which load no commands"
+      },
+      "repeat": "a failed or void run is repeated (try t+1), at most three repeats, then escalate",
+      "rule": "P5-9 AM1.4: before the preregistration, one descriptive single run per variant through the loadgen runner with the classload JVM record (P5-15 AM5.1) on the three Java services; counted runs carry no class-load logging (it changes the start-up they time)",
+      "services": [
+        "control-api",
+        "dispatcher",
+        "gateway-a"
+      ],
+      "tool": "java/loadgen/selftest/run open --label <label> --side java --images E/images/<file>.json --sessions 20 --rate 10 --warmup 5 --steady 10 --jvm-record control-api=classload --jvm-record dispatcher=classload --jvm-record gateway-a=classload (one attempt; the tag set follows the images' Java features)",
+      "used": "an archive variant is used at run time for a service when its record shows app_archive_mapped true and app.archived >= 1; the plain variant must show app_archive_mapped false and app.archived 0"
+    },
+    "r17": {
+      "attempt_holds": "the attempt passes, no repetition is void, and every repetition records its variant and the images file and image ids of that variant in the calibration cell r17-<cds|aot>",
+      "comparisons": [
+        "plain-vs-cds",
+        "plain-vs-aot"
+      ],
+      "fails": "three failed attempts of a comparison: a tooling fix package; preregistration waits for it (Scope 1)",
+      "held": "the step of a comparison holds when two consecutive attempts hold (Scope 1, P4-5 AM6); a failed attempt breaks the run; every attempt is kept",
+      "label": "p5-9-cal-2-r17-<cds|aot>-t<n>",
+      "tool": "startup service --service control-api --reps 1",
+      "void": "P5-9 AM3.1: an attempt with a quiet-window hit (its subprocess's wall times) is void and repeated, whatever it recorded; a void attempt is kept, neither holds, breaks the run nor counts as failed (the attempt after it takes its place); a fourth void attempt of a comparison escalates (the host is not quiet)"
+    },
+    "reps": {
+      "fixed": 4,
+      "ladder": [],
+      "measurements": [],
+      "rule": "not run (reductions.repetition_calibration): the count is fixed at `fixed`"
+    }
+  },
+  "choice": "which image the measurement recommends (check.py recommendation()). An archive variant qualifies when its start to /readyz is shorter than plain's beyond the A/A noise for at least two of the three services, and no start-to-/readyz or first-command row is longer beyond the noise. No variant qualifies: plain. One qualifies: that one. Both qualify: the one with the larger saving, the sum over the three services of plain minus variant in the start-to-/readyz medians; when the two sums differ by no more than the sum of the three noise ranges, the one whose three images are smaller. Memory and image size are the reported cost and do not enter the rule otherwise.",
+  "comparisons": {
+    "aa": {
+      "A": "plain",
+      "B": "plain",
+      "kind": "java-aa"
+    },
+    "plain-vs-aot": {
+      "A": "plain",
+      "B": "aot",
+      "kind": "java-only"
+    },
+    "plain-vs-cds": {
+      "A": "plain",
+      "B": "cds",
+      "kind": "java-only"
+    }
+  },
+  "decision": "a difference counts only when strictly greater than the aa noise range of the same statistic",
+  "escalate": [
+    "an archive is not used at run time",
+    "a variant fails readiness"
+  ],
+  "group": "a startup attempt (one pair of the cell: R AB/BA repetitions inside); in the memory cell one AB/BA pair (the P5-9 contract's quiet-window group, \"an AB/BA pair\"): the first try runs the cell's five pairs under the prefix of try 1, one --only-pair K call per pair (the pair's own index and order), and a pair without a valid try is repeated alone under the prefix of its next try, so each pair has its own tries",
+  "i4": [
+    "app_sha256 and app_jar_sha256 of a service equal in plain (plainref's copied record), cds and aot (P5-9 AM1.5)",
+    "plainref's copied records: the plain set's tags and image ids",
+    "archive: none in plain; kind cds / aot with a SHA-256 in the variant's record",
+    "build arguments: cds and aot differ from {} only in JVM_CACHE",
+    "runtime java_version equal",
+    "the Go device-simulator record identical in every file"
+  ],
+  "image_service": {
+    "control-api": "control-api",
+    "dispatcher": "dispatcher",
+    "gateway-a": "stream-gateway"
+  },
+  "images": {
+    "aot": "java/perf/images --variant aot --build-arg JVM_CACHE=aot --service control-api --service dispatcher --service stream-gateway --base E/images/plain.json --out E/images/aot.json",
+    "cds": "java/perf/images --variant cds --build-arg JVM_CACHE=cds --service control-api --service dispatcher --service stream-gateway --base E/images/plain.json --out E/images/cds.json",
+    "plain": "java/perf/images --side both --out E/images/plain.json",
+    "plainref": "java/perf/images --variant plainref --build-arg JVM_CACHE=none --service device-sim --base E/images/plain.json --out E/images/plainref.json",
+    "why_plainref": "the plain set's records carry no app_sha256; building one unmeasured service with --base makes the images tool copy and probe the plain records of the three measured services, which records their app_sha256, app_jar_sha256 (P5-2 AM4) and app_class_index under the same tags and image ids; the device-simulator image built for it is never measured (P5-9 AM1.5)"
+  },
+  "label_prefix": "p5-9-",
+  "measurements": {
+    "first-command": {
+      "compared": true,
+      "pairs": 5,
+      "per_service": false,
+      "reps": 4,
+      "statistics": [
+        "submit_to_succeeded_ms",
+        "all_ready_to_succeeded_ms"
+      ],
+      "tool": "startup first-command"
+    },
+    "memory": {
+      "compared": true,
+      "duration_seconds": 1,
+      "mode": "idle",
+      "pairs": 5,
+      "per_service": false,
+      "pre_idle_seconds": 60,
+      "reading": "P5-9 AM1.6: one loadgen-runner pairs cell per comparison; both variants are the Java image set (--images-a/--images-b and --image-set-a/--image-set-b java). Mode idle with sessions 0 is a hold with no load generator and no commands. The runner requires duration_seconds > 0 for that hold, so the cell names duration_seconds 1; the hold is not the measured window. The statistic is, per run and application service, the mean memory.current (MiB, bytes/1048576) of the cgroup samples whose mono_ns lies inside the run's pre_idle window (from_ns and until_ns, inclusive, the 60 s recorded before the hold); per side the median of the five pairs; the A/A noise rule of AM1.8.",
+      "services": [
+        "control-api",
+        "dispatcher",
+        "gateway-a",
+        "gateway-b"
+      ],
+      "sessions": 0,
+      "statistics": [
+        "memory_current_mib"
+      ],
+      "tool": "java/loadgen/selftest/run pairs"
+    },
+    "readyz": {
+      "compared": true,
+      "pairs": 5,
+      "per_service": true,
+      "reps": 4,
+      "statistics": [
+        "started_at_to_ready_ms",
+        "first_log_line_ms"
+      ],
+      "tool": "startup service"
+    }
+  },
+  "package": "P5-9",
+  "pair_order": "every startup attempt runs --order AB with an even --reps R: inside it perfkit.pairs alternates AB and BA, so each attempt is balanced and the cell's parameters (which include the order) are the same for its five attempts; the attempts of the three comparisons are interleaved, and their order is reversed on every second attempt; the memory cell's loadgen pairs run the cell's 5 pairs in AB/BA order",
+  "question": "should the CDS archive or the AOT cache become the default image, and how much start time does it save",
+  "reductions": {
+    "kept": "the three services, both comparisons, the A/A cell, five attempts per cell, the alternating order, the two plain-against-variant pairs before the preregistration, the class-load runs, the memory cell and the image sizes",
+    "not_measured": {
+      "failover": "Gateway failover recovery. The failover timer kills gateway-a and does not restart it. Recovery then runs on gateway-b, which is already up. An archive acts only when a JVM starts, so this timer cannot show what an archive saves. The time a restarted gateway needs is bounded by the start-to-/readyz and first-command rows.",
+      "sigterm": "SIGTERM to exit. An archive is read when the JVM starts and loads classes; the stop path does not depend on it. The earlier figure for the plain image stays a carry-over.",
+      "silent-pg": "Start against a paused PostgreSQL. This part was descriptive and had no decision rule. The instruments self-test (P5-1) already recorded it for the plain images of two services: control-api exits after about 12 s and gateway-a is still up after 300 s. The dispatcher and the two archive variants are not measured."
+    },
+    "repetition_calibration": "Not run. Each startup attempt runs 4 repetitions per side, fixed here, instead of a count calibrated from 10 upward. Five attempts give 20 starts per side and cell, twice the 10 per service and side of P4-5. The A/A cell runs with the same count, so its noise range is the one of this design. Fewer repetitions make that range wider: a small difference is more likely to be reported as within the noise.",
+    "why": "P5-9 AM4: the full design needed about 15 h of exclusive host time in three segments. The window was cut to one segment of about 4 h. Every cut was made before any calibration or counted attempt."
+  },
+  "repeat": "a failed or void attempt (a void repetition stops the attempt, exit 1) or one with a quiet-window hit is kept and repeated as try t+1, at most three repeats, then escalate (as P5-6 item 3)",
+  "services": [
+    "control-api",
+    "dispatcher",
+    "gateway-a"
+  ],
+  "statistic": {
+    "attempt_side": "median and p90 over the attempt's repetitions of one side",
+    "cell": "median over the cell's used attempts of each side's attempt median; difference = B - A",
+    "noise": "largest |B - A| of the same statistic over the aa cell's used attempts (P4-4)",
+    "p90": "per used attempt and side the nearest-rank p90 of its repetitions; per cell and side the median of those p90s; reported beside the medians (contract Scope 2), never judged (the decision rule, P5-9 AM1.8, uses the medians)"
+  },
+  "topic": "phase5-startup",
+  "variant_key": "image_set",
+  "window_order": [
+    "readyz",
+    "first-command",
+    "memory"
+  ]
+}

@@ -1,0 +1,314 @@
+{
+  "configs": {
+    "c-tuned": "image caps, collector of P5-6, thread mode of P5-7",
+    "heap-<N>": "c-tuned with -Xmx<N>m on every Java service"
+  },
+  "dropped": {
+    "OOM threshold per service": "the limit ladders end at the first killed step, which is that threshold for control-api and the gateways; no published run killed the dispatcher at 256 MiB",
+    "a-jvm-defaults and b-ram75 with their A/B pairs": "neither is a candidate default: the question is the heap and limit of the image's own setting",
+    "header buffers": "the choice of heap and limit does not need a cost per connection",
+    "lab per configuration": "P5-12 runs the lab, the cross matrix and the failover on the defaults chosen here; a lab run per configuration would repeat that",
+    "levels with 100 and 5000 sessions": "P4-5 and P5-7 published runs at other session counts; the registered load is 1000 sessions",
+    "recording overhead": "P5-15 compared runs with and without the native-memory records"
+  },
+  "image_caps": [
+    "-XX:MaxRAMPercentage=50",
+    "-XX:InitialRAMPercentage=25",
+    "-Xss512k",
+    "-XX:MaxDirectMemorySize=32m",
+    "-XX:ReservedCodeCacheSize=48m",
+    "-XX:MaxMetaspaceSize=128m"
+  ],
+  "levels": {
+    "idle-1000": {
+      "duration_seconds": 60,
+      "mode": "idle",
+      "sessions": 1000
+    },
+    "open-1000": {
+      "mode": "open",
+      "rate": 50,
+      "sessions": 1000,
+      "steady_seconds": 120,
+      "warmup_seconds": 60
+    },
+    "open-1000-short": {
+      "mode": "open",
+      "rate": 50,
+      "sessions": 1000,
+      "steady_seconds": 60,
+      "warmup_seconds": 60
+    }
+  },
+  "margin_mib": 16,
+  "max_voids_in_a_row": 3,
+  "package": "P5-11",
+  "phases": [
+    {
+      "attempts": 3,
+      "config": "c-tuned",
+      "level": "idle-1000",
+      "name": "budget-idle",
+      "optional": false,
+      "records": [
+        "nmt",
+        "native"
+      ],
+      "rule": "first-held",
+      "stepped": [
+        "control-api",
+        "dispatcher",
+        "gateway-a",
+        "gateway-b"
+      ],
+      "steps": [
+        {
+          "limits": {
+            "control-api": 320
+          },
+          "step": "m320"
+        },
+        {
+          "limits": {
+            "control-api": 384,
+            "gateway-a": 320,
+            "gateway-b": 320
+          },
+          "step": "m384"
+        }
+      ]
+    },
+    {
+      "attempts": 3,
+      "config": "c-tuned",
+      "level": "open-1000",
+      "name": "budget-open",
+      "optional": false,
+      "records": [
+        "nmt",
+        "native"
+      ],
+      "rule": "first-held",
+      "stepped": [
+        "control-api",
+        "dispatcher",
+        "gateway-a",
+        "gateway-b"
+      ],
+      "steps": [
+        {
+          "limits": {
+            "control-api": 320
+          },
+          "step": "m320"
+        },
+        {
+          "limits": {
+            "control-api": 384,
+            "gateway-a": 320,
+            "gateway-b": 320
+          },
+          "step": "m384"
+        }
+      ]
+    },
+    {
+      "attempts": 8,
+      "config": "c-tuned",
+      "level": "open-1000-short",
+      "name": "ca-limit",
+      "optional": false,
+      "records": [],
+      "rule": "first-held",
+      "stepped": [
+        "control-api"
+      ],
+      "steps": [
+        {
+          "limits": {
+            "control-api": 256
+          },
+          "step": "m256"
+        },
+        {
+          "limits": {
+            "control-api": 272
+          },
+          "step": "m272"
+        },
+        {
+          "limits": {
+            "control-api": 288
+          },
+          "step": "m288"
+        },
+        {
+          "limits": {
+            "control-api": 304
+          },
+          "step": "m304"
+        },
+        {
+          "limits": {
+            "control-api": 320
+          },
+          "step": "m320"
+        },
+        {
+          "limits": {
+            "control-api": 352
+          },
+          "step": "m352"
+        },
+        {
+          "limits": {
+            "control-api": 384
+          },
+          "step": "m384"
+        }
+      ]
+    },
+    {
+      "attempts": 3,
+      "level": "open-1000-short",
+      "name": "heap",
+      "optional": false,
+      "records": [],
+      "rule": "failed-after-held",
+      "stepped": [
+        "control-api",
+        "dispatcher",
+        "gateway-a",
+        "gateway-b"
+      ],
+      "steps": [
+        {
+          "config": "heap-112",
+          "limits": {},
+          "step": "x112"
+        },
+        {
+          "config": "heap-96",
+          "limits": {},
+          "step": "x96"
+        },
+        {
+          "config": "heap-80",
+          "limits": {},
+          "step": "x80"
+        },
+        {
+          "config": "heap-64",
+          "limits": {},
+          "step": "x64"
+        },
+        {
+          "config": "heap-48",
+          "limits": {},
+          "step": "x48"
+        }
+      ]
+    },
+    {
+      "attempts": 7,
+      "candidates_from": "heap",
+      "level": "open-1000",
+      "name": "confirm",
+      "optional": false,
+      "records": [],
+      "rule": "first-held",
+      "stepped": [
+        "control-api",
+        "dispatcher",
+        "gateway-a",
+        "gateway-b"
+      ],
+      "steps": [
+        {
+          "config": "heap-112",
+          "limits": {},
+          "step": "x112"
+        },
+        {
+          "config": "heap-96",
+          "limits": {},
+          "step": "x96"
+        },
+        {
+          "config": "heap-80",
+          "limits": {},
+          "step": "x80"
+        },
+        {
+          "config": "heap-64",
+          "limits": {},
+          "step": "x64"
+        },
+        {
+          "config": "heap-48",
+          "limits": {},
+          "step": "x48"
+        }
+      ]
+    },
+    {
+      "attempts": 3,
+      "config": "c-tuned",
+      "level": "open-1000-short",
+      "name": "gw-limit",
+      "optional": true,
+      "records": [],
+      "rule": "first-failed",
+      "stepped": [
+        "gateway-a",
+        "gateway-b"
+      ],
+      "steps": [
+        {
+          "limits": {
+            "control-api": 320,
+            "gateway-a": 224,
+            "gateway-b": 224
+          },
+          "step": "g224"
+        },
+        {
+          "limits": {
+            "control-api": 320,
+            "gateway-a": 192,
+            "gateway-b": 192
+          },
+          "step": "g192"
+        },
+        {
+          "limits": {
+            "control-api": 320,
+            "gateway-a": 160,
+            "gateway-b": 160
+          },
+          "step": "g160"
+        },
+        {
+          "limits": {
+            "control-api": 320,
+            "gateway-a": 128,
+            "gateway-b": 128
+          },
+          "step": "g128"
+        }
+      ]
+    }
+  ],
+  "rules": {
+    "confirm": "the middle accepted heap step (the larger of the two middle ones), then the next smaller accepted one",
+    "failed-after-held": "steps in order until one is rejected after one was accepted",
+    "first-failed": "steps in order until one is rejected; the result is the last accepted step",
+    "first-held": "steps in order until one is accepted",
+    "held": "the runner exits 0 with verdict passed and no Java service died or failed to start in its limit",
+    "outside": "a Java service the phase does not step was killed: repeated like a void attempt and listed, because it says nothing about the stepped limit",
+    "recommendation": "the confirmed heap size with every Java service at 256 MiB; when no heap size is confirmed, the image's own heap setting with control-api at its smallest accepted limit plus 16 MiB and the other services at 256 MiB",
+    "step": "accepted when every attempt of the step held; rejected at the first killed or failed attempt",
+    "void": "repeated, never a result: a quiet-window hit (read before a kill), no run record, an interrupted attempt, a failure before the load, an instrument failure, or a memory or load record that cannot be read; three voids in a row end the window"
+  },
+  "statistic": "median over a step's held attempts; memory figures are means over the attempt's hold or steady window"
+}

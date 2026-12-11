@@ -1,0 +1,203 @@
+{
+  "A": "java21",
+  "B": "java25",
+  "aa_rule": "one A/A cell per load level, Java 21 against Java 21 (the runtime with pinned events to expect, so the noise range of every pinned-event statistic is the noise of a runtime that pins); a level's difference is judged only against its own A/A cell; a level that is not run has no A/A cell (P5-8 AM1.1)",
+  "aa_variant": "java21",
+  "amendments": "P5-8 AM1 (open points settled before calibration); each rule below that it settles cites its item as \"P5-8 AM1.n\"",
+  "calibration": {
+    "arm_order": "java21, java25, java21, java25 within a step (interleaved)",
+    "bound_rule": "the memory step stops at ceiling_mib: a step that would raise a limit above it ends the phase as not held; at level 1 that escalates (the Java 21 image, or the Java 25 image, does not hold the load), and at a level-3 step it ends the search (P5-8 AM1.2, AM1.3)",
+    "ceiling_mib": 1024,
+    "consecutive": 2,
+    "escalate": "at level 1 only: a limit above ceiling_mib (1024 MiB) for any service, two rate or JFR failures at one step, or four attempts of one variant at one step without two consecutive holds; the same at a level-3 step ends the search",
+    "holds": "runner exit 0; loadgen summary not void and without failure; instrument_verdict within; zero timeouts, zero receipt-less failures, zero errors; every session connected; no service event and no restart or OOM kill in the container state; both gateways' GC log and JFR read out complete (the GC log not rotated; the JFR record's retained span covers the steady window)",
+    "host_interference": "an attempt classified as host interference, or that failed for any other reason (an interrupted run, an unreadable record), does not hold; the arm runs again at the same step (its consecutive count starts again)",
+    "java21_readout": "the first held java21 attempt shows P5-1's GC-log and JFR read-out complete on the Java 21 image (both gateways' records present, parsed, the GC log's collector line found)",
+    "jfr_capacity": "an attempt whose JFR record lost events from the steady window (the retained span starts after the steady window starts, or ends before its end) is treated as a rate failure: run again once, and the second one at the same step ends the phase (P5-8 AM1.6)",
+    "labels": "p5-8-cal-<l1|l3s<k>>-<java21|java25>-s<step>-t<try>",
+    "max_attempts_per_arm_step": 4,
+    "memory_step": "an attempt that does not hold because a gateway was killed at or exited on its memory limit, did not become healthy at start-up, or rotated its GC log raises both gateways' limit by 64 MiB in both variants and repeats the phase at the new limits; the same for control-api's limit when control-api is the service; limits only rise; both variants are compared at the limits found, which is a result (P5-8 AM1.2)",
+    "phases": "l1 (level 1's sessions and rate), then the level-3 search l3s1, l3s2, l3s3 at level 1's rate times 2, 4, 8, each at 1,000 sessions; every phase starts at the limits the previous phase held at",
+    "published_under": "calibration/",
+    "rate_failure": "timeouts, sender lag or instrument_verdict beyond without a memory event: one such attempt is run again; the second one at the same step ends the phase as not held; in l1 that escalates (the Java 21 image does not hold the load, or the Java 25 image does not); in a level-3 step the search stops and level 3 is the last search step both variants held (no held step: level 3 is dropped, recorded) (P5-8 AM1.2, AM1.3)",
+    "search_cap": "the level-3 search stops before a rate above P5-7's highest held rate where P5-7 has measured one (its value and source in prereg.json), and after three doublings; a step holds when both variants hold it in two consecutive attempts each (P5-8 AM1.3)",
+    "start": {
+      "control_api_mem_limit_mib": 384,
+      "gateway_mem_limit_mib": 384,
+      "source": "the limits P5-6 calibrated for 1,000 sessions at level 1's rate"
+    },
+    "step_held": "a step holds when each variant has two consecutive holding attempts at its rate and limits; every attempt is kept"
+  },
+  "calibration_code": {
+    "fingerprint": "b94b9e70d37f3a40f515093a7e4895948a48522c6ee6ee384296af2b9b54e6eb",
+    "git_sha": "51a4b701c493af0726c41ed1cc26590b2ab1d0da"
+  },
+  "cells": {
+    "aa-l1": {
+      "A": "java21",
+      "B": "java21",
+      "kind": "java-aa",
+      "label_prefix": "p5-8-aal1-",
+      "level": "l1"
+    },
+    "aa-l3": {
+      "A": "java21",
+      "B": "java21",
+      "kind": "java-aa",
+      "label_prefix": "p5-8-aal3-",
+      "level": "l3"
+    },
+    "l1": {
+      "A": "java21",
+      "B": "java25",
+      "kind": "java-only",
+      "label_prefix": "p5-8-l1-",
+      "level": "l1"
+    },
+    "l3": {
+      "A": "java21",
+      "B": "java25",
+      "kind": "java-only",
+      "label_prefix": "p5-8-l3-",
+      "level": "l3"
+    }
+  },
+  "conclusion_rules": [
+    "zero pinned events at a level is reported only as \"no pinned event observed at this load and threshold\", next to the positive control's outcome on the same image, never as \"no pinning\"",
+    "monitor-entry contention, which JEP 491 also removes, is not reported as a pinned event on Java 21 (the positive control's monitor-entry case shows what the recording sees: no event, the probe delayed), so a latency difference beyond the A/A range without a pinned-event difference is reported as such and attributed to the runtime as a whole, not to pinning",
+    "monitor-entry contention, which JEP 491 also removes, is not reported as a pinned event on Java 21; the limit rests on the JDK's implementation notes rather than on this observation, and the doc gives the positive control's readings, so a latency difference beyond the A/A range without a pinned-event difference is reported as such and attributed to the runtime as a whole, not to pinning",
+    "session setup and teardown (connect and disconnect churn) are not measured; control-api and the dispatcher run Java 25 in both variants; the closed-loop workload is not run",
+    "a pin site in this repository's code that remains on Java 25 is a note for phase 6, not fixed here"
+  ],
+  "decision_rule": {
+    "after_data": "the rule is not changed after seeing the data",
+    "noise": "for each statistic: the largest absolute per-pair difference (A minus B) over the used pairs of the same level's A/A cell (as P5-6 AM1.3)",
+    "pairs_needed": "a verdict needs at least min_used_pairs used pairs in the compared cell and in its A/A cell; with fewer the table gives the figures and no verdict",
+    "per_pair_value": "each statistic is one value per run; per variant the median over the used pairs",
+    "rule": "B median minus A median is a difference when its magnitude is strictly greater than the noise of the same statistic (equal is within noise); every table shows the noise next to the difference"
+  },
+  "durations": {
+    "min_counted_commands": 10000,
+    "pre_idle_seconds": 30,
+    "steady_rule": "steady_seconds = ceil(10000 / rate) rounded up to whole tens of seconds, at least 60 s; calibration runs the same durations as the counted runs of its level",
+    "timeout_ms": 10000,
+    "warmup_seconds": 60
+  },
+  "host": {
+    "marker": "the host-marker rules (a) to (d) of Common to phase 5",
+    "quiet_window": "java/perf/quietwatch with prefix p5-8- for every segment, the manifest exported",
+    "summaries": "window/hostyield-<segment>.jsonl and window/quiet-<segment>.jsonl (neutral summaries)"
+  },
+  "load_rule": "open loop only; each level's total arrival rate and rate per session are written in prereg.json; level 2 is not run; level 3 is the contention level, more than one command per session in flight on the stream path more often",
+  "loads": {
+    "l1": {
+      "rate": "P5-6's preregistered rate (prereg.json cells.g1-vs-zgc.parameters.rate)",
+      "sessions": 1000
+    },
+    "l3": {
+      "rate": "the highest total rate of the doubling search that both runtimes held",
+      "sessions": 1000
+    }
+  },
+  "min_used_pairs": 3,
+  "overhead": {
+    "cells": {
+      "oh-default": {
+        "label_prefix": "p5-8-ohd-",
+        "settings": "default",
+        "threshold": "20ms"
+      },
+      "oh-pinning": {
+        "label_prefix": "p5-8-ohp-",
+        "settings": "pinning",
+        "threshold": "0ms"
+      }
+    },
+    "image_set": "java25 on both sides of both cells; level 1's sessions, rate and limits",
+    "order": "oh-default p0, oh-pinning p0 (two runs of each)",
+    "pairs": 1,
+    "rule": "described side by side as the recording's own cost at the threshold; never judged as a variant pair (a variant pair carries the same recording options); run after preregistration and before the counted cells; prereg.json marks both cells descriptive (P5-8 AM1.4)",
+    "statistics": "per cell, the median and range over its two runs of steady p99 and p99.9, gateway CPU seconds per 1,000 commands, gateway memory mean, and the JFR record's bytes"
+  },
+  "package": "P5-8",
+  "pair_order": "pair k runs A first when k is even and B first when k is odd (first = A)",
+  "pairs": 4,
+  "positive_control": {
+    "binding": "each run's image id equals the counted runs' stream-gateway image id of its variant; its settings SHA-256 equals prereg.json's settings SHA-256 and its threshold equals prereg.json's",
+    "command": "java/perf/pincontrol --image <the variant's stream-gateway tag> --settings <pinning.jfc> --threshold 0ms --label <label>",
+    "failure": "a positive control that does not show the required events escalates (the recording cannot tell no pin from not recorded); a run that fails as an instrument (exit 1 or 2) is kept in the ledger and repeated at most twice (P5-8 AM1.8)",
+    "labels": "p5-8-cal-pc-<java21|java25>-<pre|post>[-t<try>]",
+    "must_show": "on java21 pinned events in the monitor-park case and the class-init case; on java25 pinned events in the class-init case; every case reports the event as enabled",
+    "order": "post runs only after the last counted run, repetitions included, has ended; check.py checks the order by the ledger's times (P5-8 AM1.8)",
+    "reported": "every other case's outcome, both monitor-entry settings (lab default and parallelism 2) with their probe delays and carrier counts, and the run's expectations_hold",
+    "when": "pre: after calibration and before prereg.json; post: after the last counted run"
+  },
+  "records": {
+    "gc_filecount": 2,
+    "gc_filesize_mib": 4,
+    "jfr_maxsize_mib": 16,
+    "kinds": [
+      "gc",
+      "jfr"
+    ],
+    "note": "GC log and JFR on both gateways in every cell; JFR with this package's settings file (P5-1's default events, jdk.VirtualThreadPinned enabled with stack traces at the threshold below); the recording options are one string appended to gateway-a and gateway-b, equal in both variants; control-api and the dispatcher record nothing; P5-1's default GC log size and JFR maxsize 16 MiB in the container's /tmp in every cell, calibration included (P5-8 AM1.6)",
+    "services": [
+      "gateway-a",
+      "gateway-b"
+    ],
+    "settings": "pinning.jfc"
+  },
+  "reduced_before_calibration": [
+    "level 2 (5,000 sessions at level 1's total rate) is not run: it has the lowest rate per session, so it is the level least likely to pin, and it would add about three hours to the window",
+    "four pairs per cell in place of five, in the compared cells and in the A/A cells",
+    "one pair per overhead cell in place of three (two runs of each): a rough figure of the recording's cost",
+    "calibration starts at the memory limits that P5-6 held this load at (384 MiB), not at the lab's 256 MiB: the smallest limit that holds is not a result of this package",
+    "the level-3 search stops after three doublings in place of four",
+    "a pair is repeated at most twice in place of three times, and a pair without a valid run is left out and listed"
+  ],
+  "repeat": {
+    "failed": "runner exit not 0, instrument_verdict not within, any service event, a restart or OOM kill in the container state, an incomplete JVM record, a rotated GC log, or a JFR record whose retained span does not cover the steady window: the run stays, the pair is repeated whole; timeouts, receipt-less failures and errors in a counted run are results (reported per run), not a failure (as P5-6 AM1.5); a run that was interrupted, or whose load-generator, sampler or JFR record cannot be read, failed",
+    "label": "<cell prefix>t<r>-p<k>-<a|b> through --only-pair k, r = 2, 3",
+    "left_out": "a pair without a valid try after its last repeat, or that the window's end did not let start, is left out of the medians and listed with its cause; it stops neither the window nor publication",
+    "max_repeats_per_pair": 2,
+    "repeated": "every failed or void pair, whatever the cause, the overhead cells included; a pair that never started runs as its first try",
+    "used_try": "the first valid try of the pair; a try after a valid try is a check failure",
+    "void": "quiet.voided_groups: a quiet-window hit, a sample gap longer than three intervals, or no sample in the pair's span; also a span whose first or last 30 seconds have no sample"
+  },
+  "schema": "p5-8-design-1",
+  "shared_code": {
+    "files": {
+      "common.py": "P5-6's check.py (the shared counted-run bookkeeping)"
+    },
+    "rule": "copied into this evidence directory at staging, never loaded by path from P5-6's evidence directory; its SHA-256 is written in prereg.json's shared_code next to design_sha256, and check.py refuses a copy whose SHA-256 differs (P5-8 AM1.9)"
+  },
+  "statistics": {
+    "cpu_memory": "gateway CPU seconds per 1,000 acknowledged commands and memory as P5-6, context only",
+    "frames": "per cell and variant, the first stack frame outside the JDK's parking and sleeping code of every steady-window event (the positive control's rule), ranked by count over the used runs, each marked as this repository's code (dev.fleetrelay.) or library or JDK code",
+    "latency": "steady-window p99 and p99.9 of submission to acknowledgement from the CO-corrected ack.hlog intervals (as P5-6)",
+    "outside_window": "events outside the steady window (start-up, warm-up, shutdown) are counted per run and reported, never in a compared statistic",
+    "pinned": "per run, the jdk.VirtualThreadPinned events of both gateways whose start time falls in the steady window: count, count per 1,000 acknowledged commands of the steady window (the acknowledgement histogram's count), total duration ms, nearest-rank p99 duration ms (none without events), and per gateway the same count (P5-8 AM1.7)"
+  },
+  "threshold": "0ms",
+  "threshold_rule": "jdk.VirtualThreadPinned#threshold=0ms written without white space in pinning.jfc, so every pin is recorded; its cost is the overhead cells' subject (P5-8 AM1.5)",
+  "variant_key": "image_set",
+  "variant_rule": "the two images.json files are P5-2's images tool output for variants java21 and java25 from one commit (one --base): they differ only in the stream-gateway record, which both gateways run; control-api, the dispatcher and the device side run the same default Java 25 and Go images in both variants; the gateway records carry equal app_sha256 and app_jar_sha256 (the same release-21 jar) and runtime features 21 and 25",
+  "variants": {
+    "java21": {
+      "images": "images-java21.json",
+      "runtime_feature": 21
+    },
+    "java25": {
+      "images": "images-java25.json",
+      "runtime_feature": 25
+    }
+  },
+  "window_order": [
+    "oh-default",
+    "oh-pinning",
+    "aa-l1",
+    "l1",
+    "aa-l3",
+    "l3"
+  ]
+}
