@@ -1,0 +1,64 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from go-service.Dockerfile
+#1 transferring dockerfile: 767B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/golang:1.26.8-alpine
+#2 ...
+
+#3 [internal] load metadata for docker.io/library/alpine:3.22
+#3 DONE 0.3s
+
+#2 [internal] load metadata for docker.io/library/golang:1.26.8-alpine
+#2 DONE 0.3s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 181B done
+#4 DONE 0.0s
+
+#5 [stage-1 1/3] FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+#5 resolve docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f 0.0s done
+#5 DONE 0.0s
+
+#6 [build 1/7] FROM docker.io/library/golang:1.26.8-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c
+#6 resolve docker.io/library/golang:1.26.8-alpine@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c 0.0s done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 24.70MB 0.5s done
+#7 DONE 0.5s
+
+#8 [build 4/7] COPY go.mod go.sum ./
+#8 CACHED
+
+#9 [build 2/7] WORKDIR /src
+#9 CACHED
+
+#10 [build 3/7] RUN apk add --no-cache ca-certificates git
+#10 CACHED
+
+#11 [build 5/7] RUN go mod download
+#11 CACHED
+
+#12 [build 6/7] COPY . .
+#12 DONE 0.6s
+
+#13 [build 7/7] RUN test -n "stream-gateway" && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/service "./cmd/stream-gateway"
+#13 DONE 6.3s
+
+#14 [stage-1 2/3] RUN apk add --no-cache ca-certificates tzdata wget && addgroup -S fleetrelay && adduser -S -G fleetrelay fleetrelay     && mkdir -p /var/lib/fleetrelay && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#14 CACHED
+
+#15 [stage-1 3/3] COPY --from=build /out/service /usr/local/bin/fleetrelay
+#15 CACHED
+
+#16 exporting to image
+#16 exporting layers done
+#16 exporting manifest sha256:e44f3b96d48243c8969318be6d1c863103223747ee2fe3972dcb34921c4e75d4 done
+#16 exporting config sha256:652bbaddbe7b60a3bae6c96f45e8b78f9d796b1a3dba5a80d937b82544c14728 done
+#16 exporting attestation manifest sha256:d6489334bd77279c1b83fec4c900f559b71c27a0f5f522d38b9f09434bf28311 0.0s done
+#16 exporting manifest list sha256:e916e98e5d8a23d7a7c9ea71ff19fa604b13cb4ef06a8e1f20997a87f387fc73 0.0s done
+#16 naming to docker.io/library/fleetrelay-lab-stream-gateway:candidate done
+#16 unpacking to docker.io/library/fleetrelay-lab-stream-gateway:candidate done
+#16 DONE 0.1s

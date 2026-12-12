@@ -25,10 +25,12 @@ DOCKERFILE = REPO / "deploy" / "docker" / "java-service.Dockerfile"
 ID12 = "abcdef123456"
 IDENTITY = {"kind": "fingerprint", "value": "f" * 64, "id12": "f" * 12, "git_sha": "c" * 40, "fingerprint": "f" * 64}
 RELEASE = "MAVEN_ARGS=-Dmaven.compiler.release=21 -Djava.version=21"
-# The default image's JAVA_TOOL_OPTIONS before this package (java-service.Dockerfile at the phase-4 base).
+# The default image's JAVA_TOOL_OPTIONS: the caps of ADR-022 and the switches that P6-9 turns on.
 TODAY_JTO = ('ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k '
              '-XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m '
-             '-XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m"')
+             '-XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m '
+             '-Dfleetrelay.store.notify-on-create=true -Dfleetrelay.dispatcher.listen-notify=true '
+             '-Dfleetrelay.control-api.terminal-cache=true"')
 JAVA25 = ['openjdk version "25.0.1" 2025-10-21 LTS', 'OpenJDK Runtime Environment Temurin-25.0.1+8 (build 25.0.1+8-LTS)',
           'OpenJDK 64-Bit Server VM Temurin-25.0.1+8 (build 25.0.1+8-LTS, mixed mode, sharing)']
 JAVA21 = ['openjdk version "21.0.9" 2025-10-21 LTS', 'OpenJDK Runtime Environment Temurin-21.0.9+10 (build 21.0.9+10-LTS)',

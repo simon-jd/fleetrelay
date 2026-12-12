@@ -92,7 +92,11 @@ COPY --from=build /src/extracted/application/ ./
 # JAVA_TOOL_OPTIONS drops every cap below.
 # -Xmx80m is the heap that held 1,000 open-loop sessions with every Java service at 256 MiB (ADR-022). It wins over
 # MaxRAMPercentage, so the heap does not grow with the container limit. JDK_JAVA_OPTIONS can set another -Xmx.
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m"
+# The three -Dfleetrelay switches are the candidates that P6-2 kept (docs/java-port/phase6/P6-2.md): control-api
+# notifies the dispatcher in the transaction that creates a command (notify-on-create) and caches finished commands
+# (terminal-cache); the dispatcher listens for that notification and keeps its timed scan (listen-notify). Each switch
+# is read only by the service it names; the code default of each is off.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m -Dfleetrelay.store.notify-on-create=true -Dfleetrelay.dispatcher.listen-notify=true -Dfleetrelay.control-api.terminal-cache=true"
 USER fleetrelay
 # java.library.path=/app/native lets Netty load the pre-unpacked epoll library from the read-only image (see the build
 # stage); it sits here, not in JAVA_TOOL_OPTIONS, so a variant that replaces those options keeps epoll.

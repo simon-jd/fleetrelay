@@ -1,0 +1,65 @@
+{
+  "description": "Instrument self-test at low rates. These cells are not service results. Cells of 1,000 sessions or more raise the gateway memory limit through the preregistered gateway_mem_limit_mib override, the same value on both sides, because the lab's 256 MiB gateway did not hold them (first self-test).",
+  "sides": [
+    "go",
+    "java"
+  ],
+  "cells": [
+    {
+      "name": "{side}-open-100",
+      "mode": "open",
+      "sessions": 100,
+      "rate": 20,
+      "warmup_seconds": 10,
+      "steady_seconds": 30,
+      "timeout_ms": 10000
+    },
+    {
+      "name": "{side}-open-1000",
+      "mode": "open",
+      "sessions": 1000,
+      "rate": 50,
+      "warmup_seconds": 10,
+      "steady_seconds": 30,
+      "timeout_ms": 10000,
+      "gateway_mem_limit_mib": 2048
+    },
+    {
+      "name": "{side}-open-5000",
+      "mode": "open",
+      "sessions": 5000,
+      "rate": 100,
+      "warmup_seconds": 10,
+      "steady_seconds": 30,
+      "timeout_ms": 10000,
+      "gateway_mem_limit_mib": 2048
+    },
+    {
+      "name": "{side}-idle-100",
+      "mode": "idle",
+      "sessions": 100,
+      "duration_seconds": 30
+    },
+    {
+      "name": "{side}-idle-1000",
+      "mode": "idle",
+      "sessions": 1000,
+      "duration_seconds": 30,
+      "gateway_mem_limit_mib": 2048
+    },
+    {
+      "name": "{side}-idle-2500",
+      "mode": "idle",
+      "sessions": 2500,
+      "duration_seconds": 30,
+      "gateway_mem_limit_mib": 2048
+    },
+    {
+      "name": "{side}-rest",
+      "mode": "rest",
+      "clients": 8,
+      "duration_seconds": 30,
+      "rest_read": true
+    }
+  ]
+}
