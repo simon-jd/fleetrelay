@@ -1,0 +1,190 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from java-service.Dockerfile
+#1 transferring dockerfile: 12.47kB done
+#1 WARN: InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 118)
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/eclipse-temurin:25-jdk
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 181B done
+#4 DONE 0.0s
+
+#5 [build 1/7] FROM docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3
+#5 resolve docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 0.0s done
+#5 DONE 0.0s
+
+#6 [runtime 1/8] FROM docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+#6 resolve docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa 0.0s done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 13.86MB 0.1s done
+#7 DONE 0.1s
+
+#8 [build 3/7] WORKDIR /src
+#8 CACHED
+
+#9 [build 2/7] RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+#9 CACHED
+
+#10 [build 4/7] COPY api/ api/
+#10 CACHED
+
+#11 [build 5/7] COPY java/ java/
+#11 DONE 0.1s
+
+#12 [build 6/7] RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked     test -n "control-api"  && chmod +x java/mvnw  && java/mvnw -f java/pom.xml -B -q  -pl "control-api" -am package -DskipTests  && set -- $(find "java/control-api/target" -maxdepth 1 -type f -name '*.jar')  && test "$#" -eq 1  && cp "$1" /src/app.jar  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
+#12 DONE 6.5s
+
+#13 [build 7/7] RUN set -eu;     mkdir -p /src/native /src/native-jars;     for jar in /src/extracted/*/lib/netty-transport-native-epoll-*-linux-*.jar; do       [ -e "$jar" ] || continue;       (cd /src/native-jars && jar xf "$jar");     done;     find /src/native-jars -name 'libnetty_transport_native_epoll_*.so' -exec cp {} /src/native/ \; ;     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ;     ls -l /src/native
+#13 0.223 total 108
+#13 0.223 -rwxr-xr-x 1 root root 106704 Dec 11 23:20 libnetty_transport_native_epoll_x86_64.so
+#13 DONE 0.2s
+
+#14 [runtime 2/8] RUN apt-get update  && apt-get install -y --no-install-recommends wget  && rm -rf /var/lib/apt/lists/*  && groupadd --system --gid 101 fleetrelay  && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay  && mkdir -p /var/lib/fleetrelay /app  && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#14 CACHED
+
+#15 [runtime 3/8] WORKDIR /app
+#15 CACHED
+
+#16 [runtime 4/8] COPY --from=build /src/native/ /app/native/
+#16 CACHED
+
+#17 [runtime 5/8] COPY --from=build /src/extracted/dependencies/ ./
+#17 CACHED
+
+#18 [runtime 6/8] COPY --from=build /src/extracted/spring-boot-loader/ ./
+#18 CACHED
+
+#19 [runtime 7/8] COPY --from=build /src/extracted/snapshot-dependencies/ ./
+#19 CACHED
+
+#20 [runtime 8/8] COPY --from=build /src/extracted/application/ ./
+#20 DONE 0.0s
+
+#21 [train 1/1] RUN --network=none <<'TRAIN' (set -eu...)
+#21 2.118 Picked up JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m
+#21 2.118 {"time":"2026-12-11T23:20:45.684433402Z","level":"WARN","msg":"using in-memory store; state is not durable"}
+#21 2.118 {"time":"2026-12-11T23:20:46.088289977Z","level":"INFO","msg":"control-api listening","addr":":8080"}
+#21 2.118 [0.772s][warning][cds] class org/springframework/core/type/classreading/ClassFileMetadataReaderFactory cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [0.834s][warning][cds] class org/springframework/core/type/classreading/ClassFileMetadataReader cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [0.835s][warning][cds] class org/springframework/core/type/classreading/ClassFileAnnotationMetadata cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [0.835s][warning][cds] class org/springframework/core/type/classreading/ClassFileAnnotationMetadata$Builder cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [0.836s][warning][cds] class org/springframework/core/type/classreading/ClassFileMethodMetadata cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [0.837s][warning][cds] class org/springframework/core/type/classreading/ClassFileMethodMetadata$Source cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [0.838s][warning][cds] class org/springframework/core/type/classreading/ClassFileAnnotationDelegate cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [0.839s][warning][cds] class org/springframework/core/type/classreading/ClassFileAnnotationDelegate$Source cannot be archived because it was not defined from /app/lib/spring-core-7.0.11.jar as claimed
+#21 2.118 [1.392s][warning][cds] Preload Warning: Verification failed for org.springframework.boot.logging.log4j2.Log4J2LoggingSystem
+#21 2.118 [1.418s][warning][cds] Preload Warning: Verification failed for io.lettuce.core.metrics.DefaultCommandLatencyCollector$CummulativeLatencies
+#21 2.118 [1.458s][warning][cds] Preload Warning: Verification failed for org.springframework.web.servlet.view.freemarker.FreeMarkerView
+#21 2.118 [1.489s][warning][cds] Skipping jdk/proxy2/$Proxy20: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy35: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy1/$Proxy0: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy48: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy47: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy26: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/internal/event/SecurityProviderServiceEvent: JFR event class
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy21: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping com/sun/proxy/jdk/proxy1/$Proxy51: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy13: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/$Proxy9: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy33: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy14: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/web/servlet/view/freemarker/FreeMarkerView: Failed verification
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy46: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy57: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileMethodMetadata$Source: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy1/$Proxy5: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy54: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy37: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileMetadataReaderFactory: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy22: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping dev/fleetrelay/controlapi/ControlApiApplication$$SpringCGLIB$$FastClass$$0: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy10: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy1: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping dev/fleetrelay/controlapi/ControlApiApplication$$SpringCGLIB$$FastClass$$1: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy28: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileMetadataReader: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy11: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy38: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileAnnotationMetadata: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/internal/event/SecurityPropertyModificationEvent: JFR event class
+#21 2.118 [1.490s][warning][cds] Skipping io/lettuce/core/metrics/DefaultCommandLatencyCollector$CummulativeLatencies: Failed verification
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy29: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy1/$Proxy16: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/internal/event/Event: JFR event class
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy31: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileAnnotationMetadata$Builder: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy1/$Proxy30: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy32: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy56: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy1/$Proxy12: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy1/$Proxy7: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy23: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/$Proxy53: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy34: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileMethodMetadata: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy2: Unsupported location
+#21 2.118 [1.490s][warning][cds] Skipping jdk/proxy2/$Proxy45: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy27: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy1/$Proxy3: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy25: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping dev/fleetrelay/controlapi/ControlApiApplication$$SpringCGLIB$$0: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy55: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy4: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping org/springframework/boot/logging/log4j2/Log4J2LoggingSystem: Failed verification
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy19: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/jfr/Event: JFR event class
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy17: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy24: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy8: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy40: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy50: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy49: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileAnnotationDelegate$Source: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy15: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy58: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy43: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy52: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping org/springframework/core/type/classreading/ClassFileAnnotationDelegate: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy39: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy6: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy44: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy36: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/internal/event/ThreadSleepEvent: JFR event class
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy41: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy42: Unsupported location
+#21 2.118 [1.491s][warning][cds] Skipping jdk/proxy2/$Proxy18: Unsupported location
+#21 2.143 Picked up JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m
+#21 2.168 openjdk version "25.0.5.1" 2026-11-17 LTS
+#21 2.168 OpenJDK Runtime Environment Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS)
+#21 2.168 OpenJDK 64-Bit Server VM Temurin-25.0.5.1+2 (build 25.0.5.1+2-LTS, mixed mode, sharing)
+#21 2.206 total 43976
+#21 2.206 -r--r--r-- 1 fleetrelay fleetrelay 44949504 Dec 11 23:20 app.jsa
+#21 2.206 -r--r--r-- 1 fleetrelay fleetrelay    59098 Dec 11 23:20 train-flags.txt
+#21 2.206 -r--r--r-- 1 fleetrelay fleetrelay    13714 Dec 11 23:20 train-jvm-9.log
+#21 2.206 -r--r--r-- 1 fleetrelay fleetrelay      310 Dec 11 23:20 train.txt
+#21 DONE 2.2s
+
+#22 [cache-cds 1/1] COPY --from=train --chown=0:0 /tmp/train/out/ /app/cache/
+#22 DONE 0.0s
+
+#23 exporting to image
+#23 exporting layers
+#23 exporting layers 1.0s done
+#23 exporting manifest sha256:2662696d782c8f039467b85eb7116a826670f339341e0c234d8f81c205c59bc8 done
+#23 exporting config sha256:8b5a94ebf264cd4342fd5c86396db212b23463eb23638dbeef0b1eb180509e04 done
+#23 exporting attestation manifest sha256:b9b5f23692100eb5a5afa765e03badebe582d932eb74d8fa81deb8bb36bf3c66 0.0s done
+#23 exporting manifest list sha256:f39a2d938a7f2a0e70f45a29d1591aade18517d6bb6d196d62751a0bb75047a6 0.0s done
+#23 naming to docker.io/library/fleetrelay-java-control-api:candidate done
+#23 unpacking to docker.io/library/fleetrelay-java-control-api:candidate 0.1s done
+#23 DONE 1.2s
+
+ [33m1 warning found (use docker --debug to expand):
+[0m - InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 118)

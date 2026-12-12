@@ -28,7 +28,7 @@ RELEASE = "MAVEN_ARGS=-Dmaven.compiler.release=21 -Djava.version=21"
 # The default image's JAVA_TOOL_OPTIONS before this package (java-service.Dockerfile at the phase-4 base).
 TODAY_JTO = ('ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k '
              '-XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m '
-             '-XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp"')
+             '-XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m"')
 JAVA25 = ['openjdk version "25.0.1" 2025-10-21 LTS', 'OpenJDK Runtime Environment Temurin-25.0.1+8 (build 25.0.1+8-LTS)',
           'OpenJDK 64-Bit Server VM Temurin-25.0.1+8 (build 25.0.1+8-LTS, mixed mode, sharing)']
 JAVA21 = ['openjdk version "21.0.9" 2025-10-21 LTS', 'OpenJDK Runtime Environment Temurin-21.0.9+10 (build 21.0.9+10-LTS)',
@@ -142,7 +142,8 @@ class FakeDocker:
         if script == images.TAR_SCRIPT:
             return 0, app_tar(), ""
         tag = argv[argv.index("/bin/sh") + 1]
-        kind = "none" if ":java-" in tag and not re.search(r":java-(cds|aot)-", tag) else self.kind
+        named = re.search(r":java-(cds|aot|v1|plain)-", tag)
+        kind = self.kind if named or ":java-" not in tag else images.default_cache(REPO)
         text = self.probe if self.probe is not None else probe_text(kind if kind else "none", self.java)
         return 0, text.encode(), ""
 
@@ -591,7 +592,7 @@ class DockerfileTextTest(unittest.TestCase):
         self.assertIn("FROM eclipse-temurin:${JAVA_VERSION}-jdk AS build", self.lines)
         self.assertIn("FROM eclipse-temurin:${RUNTIME_JAVA_VERSION}-jre AS runtime", self.lines)
         self.assertIn("ARG RUNTIME_JAVA_VERSION=${JAVA_VERSION}", self.lines)
-        self.assertIn("ARG JVM_CACHE=none", self.lines)
+        self.assertIn("ARG JVM_CACHE=cds", self.lines)
         tuned = self.lines.index("FROM final-${SERVICE} AS tuned")
         self.assertEqual(self.lines[tuned + 1], 'ARG JVM_EXTRA_OPTS=""')
         self.assertEqual(self.lines[tuned + 2],

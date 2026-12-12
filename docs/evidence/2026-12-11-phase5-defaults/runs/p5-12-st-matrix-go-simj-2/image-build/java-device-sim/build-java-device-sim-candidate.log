@@ -1,0 +1,86 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from java-service.Dockerfile
+#1 transferring dockerfile: 12.47kB done
+#1 WARN: InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 118)
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/eclipse-temurin:25-jre
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/eclipse-temurin:25-jdk
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 181B done
+#4 DONE 0.0s
+
+#5 [runtime 1/8] FROM docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+#5 resolve docker.io/library/eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa 0.0s done
+#5 DONE 0.0s
+
+#6 [build 1/7] FROM docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3
+#6 resolve docker.io/library/eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 0.0s done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 223.74kB 0.1s done
+#7 DONE 0.1s
+
+#8 [runtime 5/8] COPY --from=build /src/extracted/dependencies/ ./
+#8 CACHED
+
+#9 [runtime 4/8] COPY --from=build /src/native/ /app/native/
+#9 CACHED
+
+#10 [build 5/7] COPY java/ java/
+#10 CACHED
+
+#11 [build 2/7] RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+#11 CACHED
+
+#12 [runtime 8/8] COPY --from=build /src/extracted/application/ ./
+#12 CACHED
+
+#13 [runtime 6/8] COPY --from=build /src/extracted/spring-boot-loader/ ./
+#13 CACHED
+
+#14 [runtime 2/8] RUN apt-get update  && apt-get install -y --no-install-recommends wget  && rm -rf /var/lib/apt/lists/*  && groupadd --system --gid 101 fleetrelay  && useradd --system --uid 100 --gid 101 --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin fleetrelay  && mkdir -p /var/lib/fleetrelay /app  && chown fleetrelay:fleetrelay /var/lib/fleetrelay
+#14 CACHED
+
+#15 [train 1/1] RUN --network=none <<'TRAIN' (set -eu...)
+#15 CACHED
+
+#16 [build 4/7] COPY api/ api/
+#16 CACHED
+
+#17 [build 6/7] RUN --mount=type=cache,id=fleetrelay-java-m2,target=/root/.m2,sharing=locked     test -n "device-sim"  && chmod +x java/mvnw  && java/mvnw -f java/pom.xml -B -q  -pl "device-sim" -am package -DskipTests  && set -- $(find "java/device-sim/target" -maxdepth 1 -type f -name '*.jar')  && test "$#" -eq 1  && cp "$1" /src/app.jar  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/extracted
+#17 CACHED
+
+#18 [build 7/7] RUN set -eu;     mkdir -p /src/native /src/native-jars;     for jar in /src/extracted/*/lib/netty-transport-native-epoll-*-linux-*.jar; do       [ -e "$jar" ] || continue;       (cd /src/native-jars && jar xf "$jar");     done;     find /src/native-jars -name 'libnetty_transport_native_epoll_*.so' -exec cp {} /src/native/ \; ;     find /src/native -name 'libnetty_transport_native_epoll_*.so' -exec chmod 755 {} \; ;     ls -l /src/native
+#18 CACHED
+
+#19 [build 3/7] WORKDIR /src
+#19 CACHED
+
+#20 [runtime 3/8] WORKDIR /app
+#20 CACHED
+
+#21 [runtime 7/8] COPY --from=build /src/extracted/snapshot-dependencies/ ./
+#21 CACHED
+
+#22 [cache-cds 1/1] COPY --from=train --chown=0:0 /tmp/train/out/ /app/cache/
+#22 CACHED
+
+#23 exporting to image
+#23 exporting layers done
+#23 exporting manifest sha256:f2658b9bff1c996470ad3e5dad5cff26be531991d1d2d7e6ae1f7dce1c3aa3d0 done
+#23 exporting config sha256:34c0b9c1525769f98d615f92e3e23a22651af7dcb7802bafe094cfd9bfb01298 done
+#23 exporting attestation manifest sha256:82014f90b7587131ca163394a7759e3a523d28a7a91d823de12ed01d456a83e8 0.0s done
+#23 exporting manifest list sha256:8b832f8aa8b6a2b28d2d86edc3354d97538cd63502c1fb0296dc9137d168df5e done
+#23 naming to docker.io/library/fleetrelay-java-device-sim:candidate done
+#23 unpacking to docker.io/library/fleetrelay-java-device-sim:candidate done
+#23 DONE 0.1s
+
+ [33m1 warning found (use docker --debug to expand):
+[0m - InvalidDefaultArgInFrom: Default value for ARG final-${SERVICE} results in empty or invalid base image name (line 118)

@@ -17,21 +17,21 @@
 # `wget -q -O /dev/null http://127.0.0.1:PORT/readyz` on the HTTP services. Those images leave Healthcheck unset.
 # Only the device-sim image has a HEALTHCHECK: healthy after the first accepted session writes
 # /tmp/fleetrelay-device-sim.ready. SERVICE selects that stage (control-api, dispatcher, stream-gateway, device-sim,
-# spike). The global ARG is what `FROM final-${SERVICE}` reads; the lab and the spike build pass SERVICE and nothing else.
+# spike). The global ARG is what `FROM final-${SERVICE}` reads; the lab passes SERVICE and nothing
+# else. The spike build also passes JVM_CACHE=none: it has no training start.
 #
-# Image variants (java/perf/images --variant, java/scripts/lab-run --build-arg). With the defaults below the image
-# configuration is the same as without these arguments; only the History gains one ARG and one ENV entry (neither
-# adds a layer).
+# Image variants (java/perf/images --variant, java/scripts/lab-run --build-arg). JVM_CACHE=none builds the
+# image without an archive.
 #   RUNTIME_JAVA_VERSION  the runtime JRE (default: JAVA_VERSION). The build stage always uses the JAVA_VERSION JDK, so a
 #                         jar compiled with MAVEN_ARGS="-Dmaven.compiler.release=21 -Djava.version=21" runs on a 21 JRE.
-#   JVM_CACHE             none (default) | cds | aot. cds and aot run a training start of the service at build time,
+#   JVM_CACHE             none | cds (default) | aot. cds and aot run a training start of the service at build time,
 #                         without network, stopped at Spring's onRefresh (the dispatcher at its refused database open),
 #                         and put a dynamic CDS archive or an AOT cache in /app/cache, read-only, with the matching
 #                         option appended to JAVA_TOOL_OPTIONS. Classes first loaded after that point are not archived.
 #   JVM_EXTRA_OPTS        appended to JAVA_TOOL_OPTIONS after one space (default empty: the value is unchanged).
 ARG JAVA_VERSION=25
 ARG RUNTIME_JAVA_VERSION=${JAVA_VERSION}
-ARG JVM_CACHE=none
+ARG JVM_CACHE=cds
 ARG SERVICE
 
 FROM eclipse-temurin:${JAVA_VERSION}-jdk AS build
@@ -90,7 +90,9 @@ COPY --from=build /src/extracted/application/ ./
 # supplies the only selector. A selector in both JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS aborts with
 # "Multiple garbage collectors selected". @argfiles are not supported in JDK_JAVA_OPTIONS. Replacing
 # JAVA_TOOL_OPTIONS drops every cap below.
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp"
+# -Xmx80m is the heap that held 1,000 open-loop sessions with every Java service at 256 MiB (ADR-022). It wins over
+# MaxRAMPercentage, so the heap does not grow with the container limit. JDK_JAVA_OPTIONS can set another -Xmx.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -Xss512k -XX:MaxDirectMemorySize=32m -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp -Xmx80m"
 USER fleetrelay
 # java.library.path=/app/native lets Netty load the pre-unpacked epoll library from the read-only image (see the build
 # stage); it sits here, not in JAVA_TOOL_OPTIONS, so a variant that replaces those options keeps epoll.

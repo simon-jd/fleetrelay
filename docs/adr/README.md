@@ -25,6 +25,7 @@
 | [ADR-019](019-local-docker-recovery-and-bounded-dispatch.md) | Docker 故障证据、模拟器持久结果记录及有界 outbox 跟进发布 | Accepted（仅原型/模拟器范围） |
 | [ADR-020](020-java-port.md) | Java 25 / Spring Boot 4 实现线：契约不变、JdbcClient、Lettuce Streams、Spring gRPC、虚拟线程、256 MiB JVM 参数 | Accepted（java/ 实现线） |
 | [ADR-021](021-dispatcher-leadership-connection.md) | dispatcher 领导者选举：会话级 advisory lock 放在连接池外的专用连接上，每 1 s 检查一次 | Accepted（java/ 实现线） |
+| [ADR-022](022-java-jvm-defaults.md) | 第 5 阶段实验之后 Java 镜像的 JVM 默认值：收集器、线程模式、Java 版本、启动归档和堆 | Accepted（java/ 实现线） |
 
 ## 新 ADR 模板
 

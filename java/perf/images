@@ -362,8 +362,16 @@ def check_services(services):
     return chosen
 
 
-def cache_kind(build_args):
-    return build_args.get("JVM_CACHE", "none")
+def default_cache(root):
+    """The JVM_CACHE default of the Dockerfile."""
+    found = re.findall(r"^ARG JVM_CACHE=(\S+)$", (pathlib.Path(root) / DOCKERFILE).read_text(), re.M)
+    if len(found) != 1 or found[0] not in CACHES:
+        raise labkit.SetupError(f"{DOCKERFILE} has no single JVM_CACHE default")
+    return found[0]
+
+
+def cache_kind(build_args, root):
+    return build_args.get("JVM_CACHE") or default_cache(root)
 
 
 def runtime_version(build_args):
@@ -715,7 +723,7 @@ def build_variant(root, *, name, services, build_args, label, base=None, out=Non
     out = pathlib.Path(out) if out is not None else root / "build" / "perf" / "images" / f"variant-{name}" / "images.json"
     lock_path = pathlib.Path(lock) if lock is not None else labkit.lock_path(None, env)
     ident = plans[0]["identity"]
-    kind = cache_kind(args)
+    kind = cache_kind(args, root)
     runtime_ref = f"eclipse-temurin:{runtime_version(args)}-jre"
 
     def _build():
@@ -774,7 +782,7 @@ def build_variant(root, *, name, services, build_args, label, base=None, out=Non
             rec = dict(rec)
             rec["from_base"] = labkit.rel(root, base)
             if rec["side"] == "java":
-                fields = probe_image(docker, rec["tag"], label, counter, "none", out.parent)
+                fields = probe_image(docker, rec["tag"], label, counter, default_cache(root), out.parent)
                 rec["app_sha256"] = fields["app_sha256"]
                 rec["app_jar_sha256"] = fields["app_jar_sha256"]
                 rec["app_class_index"] = fields["app_class_index"]

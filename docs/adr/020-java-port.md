@@ -90,6 +90,7 @@ images have to run under those same limits.
    -XX:ReservedCodeCacheSize=48m -XX:MaxMetaspaceSize=128m -XX:+ExitOnOutOfMemoryError
    -XX:ErrorFile=/tmp/hs_err_pid%p.log -Djava.io.tmpdir=/tmp
    ```
+   Phase 5 changed these defaults. The current values are in [ADR-022](022-java-jvm-defaults.md).
    The entrypoint adds `--enable-native-access=ALL-UNNAMED` and `-Djava.library.path=/app/native`. The image
    unpacks Netty's epoll `.so` into `/app/native` at build time. `JAVA_TOOL_OPTIONS` does not select a
    collector and does not set `io.netty.native.workdir`.

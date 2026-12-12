@@ -22,7 +22,8 @@ def package_command(root=ROOT):
 def image_command(tag, root=ROOT):
     return ['docker', 'build', '--progress=plain', '-f',
             os.path.join(root, 'deploy', 'docker', 'java-service.Dockerfile'),
-            '--build-arg', 'SERVICE=spike', '--build-arg', 'MAVEN_ARGS=-Pspike', '-t', tag, root]
+            '--build-arg', 'SERVICE=spike', '--build-arg', 'JVM_CACHE=none',
+            '--build-arg', 'MAVEN_ARGS=-Pspike', '-t', tag, root]
 
 
 def main(argv=None, runner=subprocess.run):
