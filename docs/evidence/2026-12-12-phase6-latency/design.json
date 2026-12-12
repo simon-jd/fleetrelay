@@ -1,0 +1,238 @@
+{
+  "dropped": {
+    "closed loop": "its devices send the next command when the last one ends, so they stay in step with the dispatcher's 250 ms scan, and its client polls every 20 ms. The open loop decides",
+    "device list cache": "the instruments have no load of console subscriptions. The switch stays off",
+    "method tracing": "no candidate was chosen from the split inside the gateway, so no run is traced",
+    "scrape load": "the shared poller of P5-14 is merged, and no further change to it is planned"
+  },
+  "experiments": [
+    {
+      "blocks": [
+        [
+          "off1",
+          "wake",
+          "keepalive",
+          "reclaim",
+          "all",
+          "off2"
+        ],
+        [
+          "off2",
+          "all",
+          "reclaim",
+          "keepalive",
+          "wake",
+          "off1"
+        ],
+        [
+          "keepalive",
+          "reclaim",
+          "all",
+          "off2",
+          "off1",
+          "wake"
+        ],
+        [
+          "wake",
+          "off1",
+          "off2",
+          "all",
+          "reclaim",
+          "keepalive"
+        ]
+      ],
+      "name": "c50",
+      "parameters": {
+        "hop_readout": true,
+        "mode": "open",
+        "per_command_records": true,
+        "rate": 50,
+        "sessions": 1000,
+        "steady_seconds": 120,
+        "warmup_seconds": 60
+      }
+    },
+    {
+      "blocks": [
+        [
+          "off1",
+          "wake",
+          "off2"
+        ],
+        [
+          "off2",
+          "wake",
+          "off1"
+        ],
+        [
+          "off2",
+          "off1",
+          "wake"
+        ]
+      ],
+      "name": "c100",
+      "parameters": {
+        "hop_readout": true,
+        "mode": "open",
+        "per_command_records": true,
+        "rate": 100,
+        "sessions": 1000,
+        "steady_seconds": 120,
+        "warmup_seconds": 60
+      }
+    },
+    {
+      "blocks": [
+        [
+          "off1",
+          "cache",
+          "off2"
+        ],
+        [
+          "off2",
+          "cache",
+          "off1"
+        ],
+        [
+          "off2",
+          "off1",
+          "cache"
+        ],
+        [
+          "cache",
+          "off1",
+          "off2"
+        ]
+      ],
+      "name": "reads",
+      "parameters": {
+        "mode": "reads",
+        "rate": 200,
+        "read_ids": 1000,
+        "sessions": 100,
+        "steady_seconds": 60,
+        "warmup_seconds": 30
+      }
+    },
+    {
+      "blocks": [
+        [
+          "off1",
+          "cache",
+          "off2"
+        ],
+        [
+          "off2",
+          "cache",
+          "off1"
+        ],
+        [
+          "off2",
+          "off1",
+          "cache"
+        ]
+      ],
+      "name": "consoles",
+      "parameters": {
+        "mode": "reads",
+        "observer_rate": 0.02,
+        "observers": 1000,
+        "rate": 200,
+        "read_ids": 1000,
+        "sessions": 1000,
+        "steady_seconds": 60,
+        "warmup_seconds": 30
+      }
+    }
+  ],
+  "limits_mib": {
+    "control-api": 384,
+    "dispatcher": 320,
+    "gateway-a": 512,
+    "gateway-b": 512
+  },
+  "max_failed_in_a_row": 3,
+  "package": "P6-2",
+  "rules": {
+    "difference": "per block: the variant minus the mean of off1 and off2",
+    "failed": "a service died or the load failed; listed, and the same place in the schedule runs again",
+    "held": "the runner exits 0 with verdict passed and no Java service died",
+    "higher": "the difference is above zero in every block and its median is larger than the noise",
+    "keep": {
+      "all": "described, not judged",
+      "cache": "reads: the read latency is lower at p50 or p99, or the primary-key scans are lower, and neither percentile is higher; consoles: neither the read p50 and p99 nor the console's time to the final status at p50 and p99 is higher; no attempt with the switch failed",
+      "wake, also": "c100: the whole path and CPU per command are not higher, and no attempt with it failed",
+      "wake, keepalive, reclaim": "c50: the candidate's target segment is lower at p50 or p99 and higher at neither, the whole path is higher at neither p50 nor p99, CPU per command is not higher, and no attempt with the switch failed"
+    },
+    "lower": "the difference is below zero in every block and its median is larger than the noise",
+    "noise": "the largest |off2 - off1| over the blocks of the same experiment",
+    "stop": "three attempts in a row that did not hold end the window",
+    "void": "repeated, never a result: a quiet-window hit, no run record, an interrupted attempt, a failure before the load, an instrument failure or a record that cannot be read",
+    "whole path": "intended send of a command to the stored final status, from the hop rows of the steady window"
+  },
+  "switches": [
+    {
+      "candidate": "wake",
+      "property": "fleetrelay.store.notify-on-create",
+      "services": [
+        "control-api"
+      ]
+    },
+    {
+      "candidate": "wake",
+      "property": "fleetrelay.dispatcher.listen-notify",
+      "services": [
+        "dispatcher"
+      ]
+    },
+    {
+      "candidate": "keepalive",
+      "property": "fleetrelay.gateway.callback-keepalive",
+      "services": [
+        "gateway-a",
+        "gateway-b"
+      ]
+    },
+    {
+      "candidate": "reclaim",
+      "property": "fleetrelay.gateway.reclaim-off-read-path",
+      "services": [
+        "gateway-a",
+        "gateway-b"
+      ]
+    },
+    {
+      "candidate": "cache",
+      "property": "fleetrelay.control-api.terminal-cache",
+      "services": [
+        "control-api"
+      ]
+    }
+  ],
+  "targets": {
+    "keepalive": "ack_sent_us_to_ack_status_us",
+    "reclaim": "published_us_to_receipt_us",
+    "wake": "created_us_to_routed_us"
+  },
+  "variants": {
+    "all": [
+      "wake",
+      "keepalive",
+      "reclaim"
+    ],
+    "cache": [
+      "cache"
+    ],
+    "keepalive": [
+      "keepalive"
+    ],
+    "off1": [],
+    "off2": [],
+    "reclaim": [
+      "reclaim"
+    ],
+    "wake": [
+      "wake"
+    ]
+  }
+}
