@@ -137,6 +137,11 @@ public final class HttpStub implements AutoCloseable {
             if (q >= 0) {
                 path = path.substring(0, q);
             }
+            CallbackObserver observer = callbacks;
+            if (observer != null && path.startsWith("/v1/commands/") && path.endsWith("/ack")) {
+                serveCallbacks(socket, raw, observer);
+                return;
+            }
             if (path.endsWith("/ack") && (ackDelayMs > 0 || ackWatchEof)) {
                 ackReceivedNanos = System.nanoTime();
                 watchAck(socket, in);
@@ -198,6 +203,34 @@ public final class HttpStub implements AutoCloseable {
             out.flush();
         } catch (IOException ignored) {
             // The client disconnects on cancel.
+        }
+    }
+
+    @FunctionalInterface
+    public interface CallbackObserver {
+        void received(String path, Socket peer) throws IOException;
+    }
+
+    /** Optional persistent callback endpoint used by the child gateway's thread inventory. */
+    public volatile CallbackObserver callbacks;
+
+    private void serveCallbacks(Socket peer, byte[] raw, CallbackObserver observer) throws IOException {
+        while (raw != null) {
+            String wire = new String(raw, StandardCharsets.ISO_8859_1);
+            int head = wire.indexOf("\r\n\r\n");
+            if (head < 0 || contentLength(wire.substring(0, head)) <= 0
+                    || raw.length - head - 4 != contentLength(wire.substring(0, head))) {
+                throw new IOException("incomplete callback");
+            }
+            String[] line = wire.substring(0, wire.indexOf("\r\n")).split(" ");
+            if (line.length != 3 || !line[0].equals("POST") || !line[1].endsWith("/ack")) {
+                throw new IOException("unexpected callback request");
+            }
+            observer.received(line[1], peer);
+            peer.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                    .getBytes(StandardCharsets.US_ASCII));
+            peer.getOutputStream().flush();
+            raw = readHttp(peer.getInputStream());
         }
     }
 

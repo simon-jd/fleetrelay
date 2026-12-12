@@ -26,7 +26,9 @@ import tools.jackson.databind.JsonNode;
  * control-api calls. Non-2xx text is {@code control-api <status>: <body>}. A cancelled or expired {@link Ctx} is
  * reported as Go's {@code *url.Error}. The context listener disconnects the in-flight connection.
  */
-public final class ControlClient {
+public final class ControlClient implements AutoCloseable {
+
+    private final CallbackPool callbacks;
 
     private final String base;
     private final String internalToken;
@@ -34,9 +36,22 @@ public final class ControlClient {
     private final List<HttpURLConnection> inflight = new ArrayList<>();
 
     public ControlClient(String base, String internalToken, String operatorToken) {
+        this(base, internalToken, operatorToken,
+                Boolean.getBoolean("fleetrelay.gateway.callback-keepalive") ? new CallbackPool() : null);
+    }
+
+    ControlClient(String base, String internalToken, String operatorToken, CallbackPool callbacks) {
+        this.callbacks = callbacks;
         this.base = base;
         this.internalToken = internalToken;
         this.operatorToken = operatorToken;
+    }
+
+    @Override
+    public void close() {
+        if (callbacks != null) {
+            callbacks.close();
+        }
     }
 
     public DeviceSession openSession(Ctx ctx, Device device, String gatewayId) {
@@ -91,6 +106,17 @@ public final class ControlClient {
     private <T> T post(Ctx ctx, String path, byte[] bytes, Class<T> type, boolean bounded,
             Map<String, String> headers, boolean goDecoder) {
         String url = base + path;
+        if (bounded && callbacks != null) {
+            Ctx deadline = ctx.withTimeout(java.time.Duration.ofSeconds(3));
+            try {
+                callbacks.post(deadline, url, internalToken, bytes);
+                return null;
+            } catch (RuntimeException failure) {
+                throw describe(deadline, "Post", url, failure);
+            } finally {
+                deadline.cancel();
+            }
+        }
         try {
             return ctx.call(() -> exchange(ctx, "POST", url, bytes, type, null, bounded, headers, goDecoder));
         } catch (ControlCallException failure) {

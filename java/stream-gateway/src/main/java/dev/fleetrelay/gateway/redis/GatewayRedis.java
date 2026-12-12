@@ -182,7 +182,20 @@ public final class GatewayRedis implements AutoCloseable {
     }
 
     public List<io.lettuce.core.StreamMessage<String, String>> autoClaim(String stream, String consumerName) {
-        ClaimedMessages<String, String> claimed = consumer.sync().xautoclaim(
+        return autoClaim(consumer.sync(), stream, consumerName);
+    }
+
+    /**
+     * {@link #autoClaim} on the shared connection, so it does not wait for a blocked {@code XREADGROUP} on the
+     * consumer connection. {@code XAUTOCLAIM} does not block.
+     */
+    public List<io.lettuce.core.StreamMessage<String, String>> scheduledClaim(String stream, String consumerName) {
+        return autoClaim(shared.sync(), stream, consumerName);
+    }
+
+    private static List<io.lettuce.core.StreamMessage<String, String>> autoClaim(
+            RedisCommands<String, String> commands, String stream, String consumerName) {
+        ClaimedMessages<String, String> claimed = commands.xautoclaim(
                 stream,
                 XAutoClaimArgs.Builder.xautoclaim(
                                 Consumer.from(RedisKeys.DELIVERY_GROUP, consumerName),

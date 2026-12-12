@@ -77,14 +77,22 @@ PREREG_RULES = ((PREREG_REQUIRED_PREFIX, PREREG_EXEMPT_PREFIX), ("p4-7-", "p4-7-
 # Labels whose images path perfkit gets as the frozen P4-3/P4-16 runner gives it: resolved to an absolute path.
 ABSOLUTE_IMAGES_PREFIXES = ("p4-3-", "p4-16-")
 IMAGE_SETS = ("go", "java")
-MODES = ("open", "idle", "rest", "scrape")
+MODES = ("open", "idle", "rest", "scrape", "reads")
 # Parameters a prereg.json cell may hold for the loadgen runner. pairs and first are the pair schedule
 # (perfkit.run_pairs); the memory limits are overrides and live in the cell's overrides.
 CELL_PARAMETER_KEYS = (
     "mode", "sessions", "rate", "warmup_seconds", "steady_seconds", "duration_seconds", "timeout_ms", "clients",
     "rest_read", "pre_idle_seconds", "scrape_rate_per_endpoint", "window_seconds", "settle_seconds",
-    "scrape_order",
+    "scrape_order", "per_command_records", "hop_readout", "read_ids", "observers", "observer_rate",
+    "adapter_delay_ms",
 )
+# The parameters only a reads cell has (java/loadgen CacheProbe): the number of finished commands it reads, and the
+# console sockets with their request rate.
+READS_KEYS = ("read_ids", "observers", "observer_rate", "adapter_delay_ms")
+# CacheProbe's own pauses: four counter readings, each after its settle time, and one command created per second and
+# device, at most 50 per second.
+READS_PAUSE_S = 4 * 12
+READS_CREATE_RATE = 50
 SCHEDULE_KEYS = ("pairs", "first")
 OVERRIDE_FIELDS = ("gateway_mem_limit_mib", "control_api_mem_limit_mib")
 # P5-1 single-run options, accepted only with a later-phase label (I1: p3-/p4- invocations are unchanged).
@@ -202,6 +210,15 @@ def load_checker():
     return module
 
 
+def load_cachereads():
+    """java/perf/cachereads.py: the checks and figures of a reads attempt."""
+    directory = str(HERE.parents[1] / "perf")
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import cachereads
+    return cachereads
+
+
 def load_labkit(root: Path):
     """Load ``java/scripts/labkit.py`` from ``root``, or from this repository when that copy is absent.
 
@@ -284,6 +301,12 @@ class AttemptSpec:
         thread_prefixes: list | None = None,
         expect: dict | None = None,
         classload_features: list | None = None,
+        per_command_records: bool | None = None,
+        hop_readout: bool | None = None,
+        read_ids: int | None = None,
+        observers: int | None = None,
+        observer_rate: float | None = None,
+        adapter_delay_ms: int | None = None,
     ):
         self.label = label
         self.side = side
@@ -329,6 +352,12 @@ class AttemptSpec:
         self.expect = expect
         # P5-15 AM5.1: the Java features of the run's images (jvmrec.java_features), for the classload record's tags.
         self.classload_features = classload_features
+        self.per_command_records = per_command_records
+        self.hop_readout = hop_readout
+        self.read_ids = read_ids
+        self.observers = observers
+        self.observer_rate = observer_rate
+        self.adapter_delay_ms = adapter_delay_ms
 
     def copy(self, **changes) -> "AttemptSpec":
         values = dict(vars(self))
@@ -340,7 +369,7 @@ class AttemptSpec:
         return self.mode == "idle" and self.sessions == 0
 
     def starts_loadgen(self) -> bool:
-        return self.mode in ("open", "idle", "rest") and not self.hold()
+        return self.mode in ("open", "idle", "rest", "reads") and not self.hold()
 
     def output_dir(self) -> str:
         if self.mode == "scrape":
@@ -502,6 +531,10 @@ class AttemptSpec:
 
     def problem(self) -> str | None:
         """A new option with a value the runner cannot run, or None. Frozen P4-3 invocations are not checked."""
+        for key in ("per_command_records", "hop_readout"):
+            value = getattr(self, key)
+            if value is not None and (type(value) is not bool or self.mode != "open"):
+                return f"{key} must be a boolean on an open-loop command cell"
         if self.mode not in MODES:
             return f"mode {self.mode} is not one of {', '.join(MODES)}"
         later = self.later_problem()
@@ -518,6 +551,9 @@ class AttemptSpec:
             return "idle sessions must be an int >= 0"
         if self.hold() and (_not_number(self.duration_seconds) or self.duration_seconds <= 0):
             return "idle with 0 sessions needs duration_seconds > 0"
+        reads = self.reads_problem()
+        if reads:
+            return reads
         if self.mode == "scrape":
             scrape = _load_scrape()
             for key in ("scrape_rate_per_endpoint", "window_seconds", "settle_seconds"):
@@ -532,6 +568,30 @@ class AttemptSpec:
                 scrape.per_endpoint(self.scrape_rate_per_endpoint, self.window_seconds)
             except ValueError as exc:
                 return str(exc)
+        return None
+
+    def reads_problem(self) -> str | None:
+        """Why a reads cell cannot run as given, or why another mode may not have its parameters. CacheProbe has the
+        same rules; here they refuse the cell before a stack is started."""
+        given = [key for key in READS_KEYS if getattr(self, key) is not None]
+        if self.mode != "reads":
+            return f"{given[0]} goes with mode reads" if given else None
+        whole = ["sessions", "warmup_seconds", "steady_seconds", "read_ids"]
+        whole += [key for key in ("observers", "adapter_delay_ms") if key in given]
+        for key in whole:
+            value = getattr(self, key)
+            if _not_number(value) or value != int(value) or value < 1:
+                return f"reads needs {key} as a whole number of at least 1"
+        if _not_number(self.rate) or self.rate <= 0:
+            return "reads needs rate > 0"
+        if self.rate * self.warmup_seconds < self.read_ids:
+            return "the warm-up reads fewer than read_ids commands"
+        if (self.observers is None) != (self.observer_rate is None):
+            return "observers and observer_rate go together"
+        if self.observers is not None and self.observers > self.sessions:
+            return "observers must not exceed sessions"
+        if self.observer_rate is not None and (_not_number(self.observer_rate) or self.observer_rate <= 0):
+            return "observer_rate must be above 0"
         return None
 
     def parameters(self) -> dict:
@@ -556,7 +616,7 @@ class AttemptSpec:
             data["gateway_mem_limit_mib"] = self.gateway_mem_limit_mib
         # P4-16 keys appear only when set, so a P4-3 invocation keeps its frozen record.
         for key in ("control_api_mem_limit_mib", "pre_idle_seconds", "scrape_rate_per_endpoint", "window_seconds",
-                    "settle_seconds", "scrape_order"):
+                    "settle_seconds", "scrape_order", "per_command_records", "hop_readout", *READS_KEYS):
             value = getattr(self, key)
             if value is not None:
                 data[key] = value
@@ -898,8 +958,11 @@ def wall_limit(spec: AttemptSpec) -> float:
     sessions = spec.clients if spec.mode == "rest" and spec.clients is not None else spec.sessions
     grace = float(WALL_GRACE_S) + float(WALL_PER_SESSION_S) * float(sessions or 0)
     pre_idle = float(spec.pre_idle_seconds or 0)
-    if spec.mode == "open":
-        return float(spec.warmup_seconds or 0) + float(spec.steady_seconds or 0) + grace + pre_idle
+    if spec.mode in ("open", "reads"):
+        own = 0.0
+        if spec.mode == "reads":
+            own = READS_PAUSE_S + float(spec.read_ids) / min(READS_CREATE_RATE, spec.sessions)
+        return float(spec.warmup_seconds or 0) + float(spec.steady_seconds or 0) + grace + pre_idle + own
     if spec.mode == "scrape":
         scrape = _load_scrape()
         run = 2 * float(spec.window_seconds or 0) + float(spec.settle_seconds or 0) + scrape.LEAD_S
@@ -925,7 +988,7 @@ def build_argv(spec: AttemptSpec, run_dir: Path, root: Path, jar_record: dict, a
         f"-Xlog:gc*:file={gc}",
         "-cp",
         classpath,
-        "dev.fleetrelay.loadgen.Loadgen",
+        "dev.fleetrelay.loadgen." + ("CacheProbe" if spec.mode == "reads" else "Loadgen"),
         "--gc-log",
         gc,
         "--output",
@@ -953,9 +1016,35 @@ def build_argv(spec: AttemptSpec, run_dir: Path, root: Path, jar_record: dict, a
             "--duration",
             _number(duration),
         ]
+        if spec.per_command_records:
+            argv += ["--per-command-out", rel(root, run_dir / "per-command.csv.gz")]
         if spec.timeout_ms is not None:
             argv += ["--timeout-ms", str(spec.timeout_ms)]
         argv.append("--conn-csv-required")
+    elif spec.mode == "reads":
+        argv += [
+            "--control-api",
+            addresses["control_api"],
+            "--database-url",
+            addresses["database_url"],
+            "--operator-token",
+            addresses["operator_token"],
+            "--ids",
+            str(spec.read_ids),
+            "--rate",
+            _number(spec.rate),
+            "--warmup",
+            _number(spec.warmup_seconds),
+            "--steady",
+            _number(spec.steady_seconds),
+        ]
+        for flag, value in (("--timeout-ms", spec.timeout_ms), ("--adapter-delay-ms", spec.adapter_delay_ms)):
+            if value is not None:
+                argv += [flag, str(value)]
+        if spec.observers is not None:
+            ports = dict(SCRAPE_SERVICES)
+            argv += ["--observers", str(spec.observers), "--observer-rate", _number(spec.observer_rate), "--consoles",
+                     ",".join(f"{addresses[name]}:{ports[name]}" for name in ("gateway-a", "gateway-b"))]
     elif spec.mode == "idle":
         argv += ["--idle", "--duration", _number(spec.duration_seconds or 0), "--conn-csv-required"]
     else:
@@ -1111,6 +1200,14 @@ def run_measure(spec: AttemptSpec, attempt, records: dict, root: Path, images_pa
     try:
         with attempt.stage(spec.output_dir()):
             code = _measure_body(spec, attempt, records, root, run_dir, images_path)
+            if spec.hop_readout:
+                sys.path.insert(0, str(root / "java" / "perf"))
+                import hops
+                clients = {}
+                if spec.per_command_records:
+                    clients = hops.client_rows(run_dir / "per-command.csv.gz",
+                                               json.loads((run_dir / "summary.json").read_text()))
+                hops.collect(Path(attempt.out), hops.postgres_reader(records["postgres"]["name"]), clients)
     except Exception as exc:
         cause = str(exc)
         attempt.record["cause"] = cause
@@ -1317,12 +1414,16 @@ def _measure_body(spec: AttemptSpec, attempt, records: dict, root: Path, run_dir
     if not spec.starts_loadgen():
         return _finish_without_loadgen(spec, attempt, run_dir, checker, exit_code, timed_out, limit,
                                        service_problem, held)
-    result = checker.check_result(run_dir)
+    result = (load_cachereads() if spec.mode == "reads" else checker).check_result(run_dir)
+    if spec.mode == "reads" and not result.problems:
+        (run_dir / "reads.json").write_text(
+            json.dumps(load_cachereads().figures(run_dir), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     conn_problems = []
     summary_path = run_dir / "summary.json"
     if summary_path.is_file():
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        conn_problems = checker.check_connection_file(run_dir, summary)
+        if spec.mode != "reads":
+            conn_problems = checker.check_connection_file(run_dir, summary)
         if summary.get("void") is True:
             attempt.record["void"] = True
             void_reason = summary.get("void_reason") or "void"
@@ -2077,6 +2178,8 @@ def _add_new(parser: argparse.ArgumentParser, *, memory=True) -> None:
         parser.add_argument("--control-api-mem-limit-mib", type=int, default=None)
     parser.add_argument("--pre-idle-seconds", type=float, default=None,
                         help="hold this long after the service records and the connection sampler start")
+    parser.add_argument("--per-command-records", action="store_true", default=None)
+    parser.add_argument("--hop-readout", action="store_true", default=None)
     _add_prereg(parser)
     _add_later(parser)
 
@@ -2160,6 +2263,9 @@ def _new_values(args) -> dict:
     values = {"pre_idle_seconds": args.pre_idle_seconds, "prereg": args.prereg, "prereg_cell": args.prereg_cell}
     if hasattr(args, "control_api_mem_limit_mib"):
         values["control_api_mem_limit_mib"] = args.control_api_mem_limit_mib
+    for key in ("per_command_records", "hop_readout"):
+        if getattr(args, key, None) is not None:
+            values[key] = getattr(args, key)
     values.update(_later_values(args))
     return values
 
@@ -2205,6 +2311,19 @@ def main(argv: list[str] | None = None) -> int:
     scrape_p.add_argument("--settle", type=float, required=True, help="seconds between the two windows")
     scrape_p.add_argument("--order", required=True, choices=("control-first", "scrape-first"))
     _add_images(scrape_p)
+
+    reads_p = sub.add_parser("reads", help="one attempt of reads of finished commands at a fixed rate")
+    _add_common(reads_p)
+    reads_p.add_argument("--sessions", type=int, required=True)
+    reads_p.add_argument("--read-ids", type=int, required=True, help="finished commands the reads go through in turn")
+    reads_p.add_argument("--rate", type=float, required=True, help="reads per second")
+    reads_p.add_argument("--warmup", type=int, required=True)
+    reads_p.add_argument("--steady", type=int, required=True)
+    reads_p.add_argument("--timeout-ms", type=int, default=None)
+    reads_p.add_argument("--observers", type=int, default=None, help="console sockets, at most one per session")
+    reads_p.add_argument("--observer-rate", type=float, default=None, help="command requests per second and socket")
+    reads_p.add_argument("--adapter-delay-ms", type=int, default=None)
+    _add_images(reads_p)
 
     pairs_p = sub.add_parser("pairs", help="the AB/BA pair schedule of one prereg.json cell (default: A Go, B Java)")
     pairs_p.add_argument("--prereg", required=True, metavar="PATH")
@@ -2297,6 +2416,23 @@ def main(argv: list[str] | None = None) -> int:
             steady_seconds=args.steady,
             timeout_ms=args.timeout_ms,
             gateway_mem_limit_mib=args.gateway_mem_limit_mib,
+            **_new_values(args),
+        )
+    elif args.cmd == "reads":
+        spec = AttemptSpec(
+            label=args.label,
+            side=args.side,
+            mode="reads",
+            sessions=args.sessions,
+            rate=args.rate,
+            warmup_seconds=args.warmup,
+            steady_seconds=args.steady,
+            timeout_ms=args.timeout_ms,
+            gateway_mem_limit_mib=args.gateway_mem_limit_mib,
+            read_ids=args.read_ids,
+            observers=args.observers,
+            observer_rate=args.observer_rate,
+            adapter_delay_ms=args.adapter_delay_ms,
             **_new_values(args),
         )
     elif args.cmd == "idle":

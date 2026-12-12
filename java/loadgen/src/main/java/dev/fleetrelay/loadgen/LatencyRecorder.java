@@ -251,7 +251,7 @@ final class LatencyRecorder {
         return recordAgainstActualSend ? actualSend : intended;
     }
 
-    private boolean warmup(Instant intended) {
+    boolean warmup(Instant intended) {
         return intended.isBefore(t0.plus(warmup));
     }
 

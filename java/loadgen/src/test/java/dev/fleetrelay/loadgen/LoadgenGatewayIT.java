@@ -42,7 +42,7 @@ class LoadgenGatewayIT {
 
     private static final Duration EVENTUALLY = Duration.ofSeconds(30);
     private static final Duration POLL = Duration.ofMillis(50);
-    private static final Set<Integer> RESERVED = Set.of(8080, 8081, 8082, 8083, 9090, 3001);
+    static final Set<Integer> RESERVED = Set.of(8080, 8081, 8082, 8083, 9090, 3001);
     private static final JsonMapper MAPPER = JsonMapper.builder().build();
 
     enum GatewayKind {
@@ -158,7 +158,7 @@ class LoadgenGatewayIT {
         return out;
     }
 
-    private static ManagedProcess startJava(String service, Map<String, String> env) throws IOException {
+    static ManagedProcess startJava(String service, Map<String, String> env) throws IOException {
         Path root = repoRoot();
         Path jar = root.resolve("java").resolve(service).resolve("target").resolve(service + ".jar");
         if (!Files.isRegularFile(jar)) {
@@ -186,13 +186,13 @@ class LoadgenGatewayIT {
         throw new IllegalStateException("repository root not found");
     }
 
-    private static Map<String, String> env(Map<String, String> common, String key, String value) {
+    static Map<String, String> env(Map<String, String> common, String key, String value) {
         Map<String, String> env = new LinkedHashMap<>(common);
         env.put(key, value);
         return env;
     }
 
-    private static String address(Set<Integer> used) throws IOException {
+    static String address(Set<Integer> used) throws IOException {
         for (int i = 0; i < 64; i++) {
             int port = FreePort.ephemeral();
             if (used.add(port)) {
@@ -202,7 +202,7 @@ class LoadgenGatewayIT {
         throw new IOException("no free port");
     }
 
-    private static void awaitReady(String name, String url, Deque<ManagedProcess> processes) throws Exception {
+    static void awaitReady(String name, String url, Deque<ManagedProcess> processes) throws Exception {
         Instant deadline = Instant.now().plus(EVENTUALLY);
         HttpClient client = HttpClient.newHttpClient();
         while (Instant.now().isBefore(deadline)) {

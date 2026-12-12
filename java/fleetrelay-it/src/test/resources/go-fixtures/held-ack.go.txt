@@ -1,0 +1,135 @@
+// Test device controlled over stdin. Only RELEASE can send the held command's ACK.
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	pb "github.com/fleetrelay/fleetrelay/gen/fleetrelay/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+)
+
+type inbound struct {
+	message *pb.ConnectResponse
+	err     error
+}
+
+func run(address, device, key, detail string) error {
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := pb.NewDeviceRelayServiceClient(conn).Connect(ctx)
+	if err != nil {
+		return err
+	}
+	hello := &pb.DeviceHello{DeviceId: device, Adapter: "vacuum-sim", ClientVersion: "1.0.0", Capabilities: []string{"PAUSE_TASK"}}
+	if err := stream.Send(&pb.ConnectRequest{Message: &pb.ConnectRequest_Hello{Hello: hello}}); err != nil {
+		return err
+	}
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	session := first.GetHello()
+	if session == nil || session.SessionGeneration == 0 || session.HeartbeatIntervalSeconds == 0 {
+		return fmt.Errorf("invalid server hello")
+	}
+	fmt.Printf("READY %d\n", session.SessionGeneration)
+	received := make(chan inbound)
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			select {
+			case received <- inbound{msg, err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	control := make(chan string)
+	go func() {
+		defer close(control)
+		input := bufio.NewScanner(os.Stdin)
+		for input.Scan() {
+			select {
+			case control <- input.Text():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	tick := time.NewTicker(time.Duration(session.HeartbeatIntervalSeconds) * time.Second)
+	defer tick.Stop()
+	var held *pb.Command
+	sent := false
+	for {
+		select {
+		case incoming := <-received:
+			if incoming.err != nil {
+				return incoming.err
+			}
+			if disconnect := incoming.message.GetDisconnect(); disconnect != nil {
+				return fmt.Errorf("gateway disconnected: %s", disconnect.Reason)
+			}
+			command := incoming.message.GetCommand()
+			if command == nil {
+				continue
+			}
+			if held != nil || command.CommandId == "" || command.IdempotencyKey != key ||
+				command.CommandType != "PAUSE_TASK" || command.SessionGeneration != session.SessionGeneration ||
+				command.DeviceSequence == 0 || command.LeaseEpoch == 0 {
+				return fmt.Errorf("duplicate or unexpected command %q", command.CommandId)
+			}
+			held = command
+			fmt.Printf("HELD %s %d %d %d\n", held.CommandId, held.LeaseEpoch, held.DeviceSequence, held.SessionGeneration)
+		case line, ok := <-control:
+			if !ok {
+				return fmt.Errorf("control pipe closed before FINISH")
+			}
+			if held == nil {
+				return fmt.Errorf("control before command: %q", line)
+			}
+			if sent && line == "FINISH "+held.CommandId {
+				return nil
+			}
+			if sent || line != "RELEASE "+held.CommandId {
+				return fmt.Errorf("unexpected control: %q", line)
+			}
+			ack := &pb.CommandAck{CommandId: held.CommandId, Result: pb.AckResult_ACK_RESULT_SUCCEEDED,
+				Detail: detail, DeviceId: device, LeaseEpoch: held.LeaseEpoch,
+				DeviceSequence: held.DeviceSequence, SessionGeneration: session.SessionGeneration}
+			if err := stream.Send(&pb.ConnectRequest{Message: &pb.ConnectRequest_CommandAck{CommandAck: ack}}); err != nil {
+				return err
+			}
+			sent = true
+			fmt.Println("SENT", held.CommandId)
+		case <-tick.C:
+			beat := &pb.Heartbeat{SessionGeneration: session.SessionGeneration}
+			if err := stream.Send(&pb.ConnectRequest{Message: &pb.ConnectRequest_Heartbeat{Heartbeat: beat}}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func main() {
+	if len(os.Args) != 5 {
+		fmt.Fprintln(os.Stderr, "expected address, device, idempotency key and detail")
+		os.Exit(2)
+	}
+	if err := run(os.Args[1], os.Args[2], os.Args[3], os.Args[4]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

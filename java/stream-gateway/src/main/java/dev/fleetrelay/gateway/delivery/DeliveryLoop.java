@@ -25,7 +25,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-/** {@code XREADGROUP} / {@code XAUTOCLAIM} loop. Consumer name is the gateway id. */
+/**
+ * {@code XREADGROUP} / {@code XAUTOCLAIM} loop. Consumer name is the gateway id. By default the loop claims after every
+ * read, as Go does. With {@link ReclaimSchedule#PROPERTY} on, the claims leave this loop for a thread of their own.
+ */
 @Component
 public class DeliveryLoop {
 
@@ -48,7 +51,7 @@ public class DeliveryLoop {
         Thread.ofVirtual().name("delivery-" + env.gatewayId).start(() -> run(root));
     }
 
-    private void run(Ctx root) {
+    void run(Ctx root) {
         String stream = RedisKeys.gatewayCommands(env.gatewayId);
         try {
             redis.createGroup(stream);
@@ -58,11 +61,21 @@ public class DeliveryLoop {
                 return;
             }
         }
+        ReclaimSchedule schedule = null;
+        if (Boolean.getBoolean(ReclaimSchedule.PROPERTY)) {
+            schedule = new ReclaimSchedule(registry, () -> scheduledRead(stream), () -> scheduledClaim(stream),
+                    (message, offer, afterwards) -> route(root, stream, message, offer, afterwards));
+            schedule.start(root, "delivery-reclaim-" + env.gatewayId);
+        }
         long backoffMs = 100;
         while (root.err() == null) {
             boolean readFailed = false;
             try {
-                routeEach(redis.readGroup(stream, env.gatewayId), message -> route(root, stream, message));
+                if (schedule == null) {
+                    routeEach(redis.readGroup(stream, env.gatewayId), message -> route(root, stream, message));
+                } else {
+                    schedule.read();
+                }
                 backoffMs = 100;
             } catch (RuntimeException failure) {
                 if (root.err() != null) {
@@ -84,12 +97,25 @@ public class DeliveryLoop {
             if (root.err() != null) {
                 return;
             }
+            if (schedule != null) {
+                continue;
+            }
             try {
                 routeEach(redis.autoClaim(stream, env.gatewayId), message -> route(root, stream, message));
             } catch (RuntimeException ignored) {
                 // Claim errors are ignored. The next pass starts again at 0-0.
             }
         }
+    }
+
+    /** The reads of {@link ReclaimSchedule}. A test overrides this to hold a reply. */
+    List<StreamMessage<String, String>> scheduledRead(String stream) {
+        return redis.readGroup(stream, env.gatewayId);
+    }
+
+    /** The claims of {@link ReclaimSchedule}. A test overrides this to hold a reply. */
+    List<StreamMessage<String, String>> scheduledClaim(String stream) {
+        return redis.scheduledClaim(stream, env.gatewayId);
     }
 
     /**
@@ -108,6 +134,15 @@ public class DeliveryLoop {
     }
 
     private void route(Ctx root, String stream, StreamMessage<String, String> message) {
+        route(root, stream, message, registry::route, Runnable::run);
+    }
+
+    /**
+     * Hands one entry to {@code offer}. The calls to Redis and control-api that an entry needs when it cannot be
+     * delivered go to {@code afterwards}. The default loop runs them in place.
+     */
+    private void route(Ctx root, String stream, StreamMessage<String, String> message, Offer offer,
+            Consumer<Runnable> afterwards) {
         Map<String, String> values = message.getBody();
         String raw = sprint(values == null ? null : values.get("command"));
         Command command;
@@ -115,11 +150,7 @@ public class DeliveryLoop {
             command = GoJson.read(raw, Command.class);
         } catch (RuntimeException malformed) {
             log.error("discard malformed delivery {}", message.getId());
-            try {
-                redis.ackDelivery(stream, message.getId());
-            } catch (RuntimeException ack) {
-                log.warn("discard malformed delivery {}", message.getId());
-            }
+            afterwards.accept(() -> discard(stream, message.getId()));
             return;
         }
         // encoding/json unmarshals JSON null into a struct as the zero value and returns no error
@@ -139,10 +170,25 @@ public class DeliveryLoop {
                 .setExpiresAt(timestamp(command.expiresAt()))
                 .build();
         try {
-            registry.route(command.deviceId(), generation, new RoutedCommand(proto, message.getId()));
+            offer.route(command.deviceId(), generation, new RoutedCommand(proto, message.getId()));
         } catch (NoConnectionException | GenerationException | SlowConsumerException pending) {
             log.debug("delivery remains pending {}", command.deviceId());
-            retireIfTerminal(root, stream, command.id(), message.getId());
+            String commandId = command.id();
+            afterwards.accept(() -> retireIfTerminal(root, stream, commandId, message.getId()));
+        }
+    }
+
+    /** {@link Registry#route}, or a check in front of it. */
+    @FunctionalInterface
+    interface Offer {
+        void route(String deviceId, long generation, RoutedCommand command);
+    }
+
+    private void discard(String stream, String messageId) {
+        try {
+            redis.ackDelivery(stream, messageId);
+        } catch (RuntimeException ack) {
+            log.warn("discard malformed delivery {}", messageId);
         }
     }
 
@@ -235,7 +281,7 @@ public class DeliveryLoop {
                 .build();
     }
 
-    private static boolean pause(Ctx root, Duration duration) {
+    static boolean pause(Ctx root, Duration duration) {
         try {
             return !root.awaitDone(duration);
         } catch (InterruptedException interrupted) {

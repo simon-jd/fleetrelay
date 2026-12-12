@@ -5,7 +5,6 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import dev.fleetrelay.core.ControlException;
 import dev.fleetrelay.core.ControlService;
 import dev.fleetrelay.core.ErrorKind;
-import dev.fleetrelay.core.Store;
 import dev.fleetrelay.core.json.GoJson;
 import dev.fleetrelay.core.model.Ack;
 import dev.fleetrelay.core.model.Command;
@@ -32,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * {@code controlhttp.Server}: auth wrappers, handlers and {@code writeErr}. Handlers call the frozen service and
@@ -63,7 +63,8 @@ final class ControlRouter {
     static volatile Consumer<Boolean> writeObserver;
 
     private final ControlService service;
-    private final Store store;
+    private final CommandReader commandReader;
+    private final Supplier<List<Device>> deviceList;
     private final Wiring.ReadyCheck ready;
     private final Wiring.Tokens tokens;
     private final GoMux mux;
@@ -72,8 +73,13 @@ final class ControlRouter {
     private final Duration storeBound;
 
     ControlRouter(Wiring wiring) {
+        this(wiring, wiring.store()::getCommand);
+    }
+
+    ControlRouter(Wiring wiring, CommandReader commandReader) {
         this.service = new ControlService(wiring.store(), wiring.presenceOrNull(), wiring.leaseTtl(), wiring.clock());
-        this.store = wiring.store();
+        this.commandReader = commandReader;
+        this.deviceList = DeviceListCache.wrap(service::listDevices, System.getProperty(DeviceListCache.TTL_PROPERTY));
         this.ready = wiring.ready();
         this.tokens = wiring.tokens();
         this.mux = ControlHttp.mux();
@@ -443,7 +449,7 @@ final class ControlRouter {
      * both durable services the same way.
      */
     private void devices(HttpServletResponse response) throws IOException {
-        List<Device> devices = service.listDevices();
+        List<Device> devices = deviceList.get();
         if (!durable) {
             devices = new java.util.ArrayList<>(devices);
             devices.sort((a, b) -> compareCodePoints(a.id(), b.id()));
@@ -496,7 +502,7 @@ final class ControlRouter {
     }
 
     private void getCommand(HttpServletResponse response, String path) throws IOException {
-        write(response, 200, store.getCommand(ControlHttp.pathId(path)));
+        write(response, 200, commandReader.getCommand(ControlHttp.pathId(path)));
     }
 
     private void dispatched(HttpServletRequest request, HttpServletResponse response, String path)

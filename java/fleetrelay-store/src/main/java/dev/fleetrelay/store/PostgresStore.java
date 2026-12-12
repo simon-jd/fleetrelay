@@ -84,6 +84,8 @@ public final class PostgresStore implements Store, AutoCloseable {
             + "c.lease_id,c.lease_epoch,c.command_type,c.payload,c.delivery_policy,c.expires_at,c.status,"
             + "c.result_detail,c.created_at,c.updated_at";
 
+    static final String COMMAND_CREATED_CHANNEL = "fleetrelay_command_created";
+
     private static final String LOCK_DEVICE = "SELECT pg_advisory_xact_lock(hashtext($1))";
 
     /** How long {@link #close} waits for the sockets of calls it expires to close. */
@@ -250,6 +252,7 @@ public final class PostgresStore implements Store, AutoCloseable {
     private final JdbcClient jdbc;
     private final TransactionTemplate readCommitted;
     private final TransactionTemplate serializable;
+    private final boolean notifyOnCreate = Boolean.getBoolean("fleetrelay.store.notify-on-create");
 
     /**
      * Wrap an existing data source (which must set {@code stringtype=unspecified}); not closed by {@link #close}. No
@@ -409,6 +412,15 @@ public final class PostgresStore implements Store, AutoCloseable {
             throw new IllegalStateException("leadership needs a store opened from a URL");
         }
         return DispatcherLeadership.tryAcquire(url, bounds != null ? bounds : PgBounds.fromSystemProperties());
+    }
+
+    /** Opens an independent subscription using this store's endpoint and dedicated login bounds. */
+    public CommandListener openCommandListener() throws SQLException {
+        OperationCancelledException.check();
+        if (url == null) {
+            throw new IllegalStateException("LISTEN needs a store opened from a URL");
+        }
+        return PgCommandListener.open(url, bounds != null ? bounds : PgBounds.fromSystemProperties());
     }
 
     // ---------------------------------------------------------------- helpers
@@ -676,6 +688,9 @@ public final class PostgresStore implements Store, AutoCloseable {
             putOutbox("command.created", c.id(), c, "command:" + c.id() + ":created", now);
             exec("INSERT INTO audit_records(actor_id,action,target_id,result) "
                     + "VALUES($1,'command.create',$2,'ACCEPTED')", c.operatorId(), c.id());
+            if (notifyOnCreate) {
+                execSelect("SELECT pg_notify($1, '')", COMMAND_CREATED_CHANNEL);
+            }
             return new CreateResult(c, false);
         });
     }

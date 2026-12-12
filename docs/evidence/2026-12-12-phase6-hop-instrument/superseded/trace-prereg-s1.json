@@ -1,0 +1,139 @@
+{
+  "cells": {
+    "trace-off": {
+      "diagnostic": true,
+      "kind": "java-only",
+      "overrides": {},
+      "parameters": {
+        "hop_readout": true,
+        "mode": "open",
+        "per_command_records": true,
+        "rate": 4,
+        "sessions": 4,
+        "steady_seconds": 15,
+        "warmup_seconds": 5
+      }
+    },
+    "trace-on": {
+      "diagnostic": true,
+      "kind": "java-only",
+      "overrides": {
+        "java_opts_append": {
+          "gateway-a": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.MethodTrace#enabled=true,+jdk.MethodTrace#filter=dev.fleetrelay.gateway.redis.GatewayRedis::readGroup;dev.fleetrelay.gateway.delivery.DeliveryLoop::route;dev.fleetrelay.relay.DeviceConnection::pollCommand;dev.fleetrelay.gateway.connect.ServerOutbound::onNext;dev.fleetrelay.gateway.connect.ControlClient::ack;dev.fleetrelay.gateway.connect.ControlClient::markDispatched,+jdk.MethodTrace#threshold=0ms,+jdk.MethodTrace#stackTrace=false,+jdk.MethodTiming#enabled=true,+jdk.MethodTiming#filter=dev.fleetrelay.gateway.redis.GatewayRedis::readGroup;dev.fleetrelay.gateway.delivery.DeliveryLoop::route;dev.fleetrelay.relay.DeviceConnection::pollCommand;dev.fleetrelay.gateway.connect.ServerOutbound::onNext;dev.fleetrelay.gateway.connect.ControlClient::ack;dev.fleetrelay.gateway.connect.ControlClient::markDispatched,+jdk.MethodTiming#period=1s",
+          "gateway-b": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.MethodTrace#enabled=true,+jdk.MethodTrace#filter=dev.fleetrelay.gateway.redis.GatewayRedis::readGroup;dev.fleetrelay.gateway.delivery.DeliveryLoop::route;dev.fleetrelay.relay.DeviceConnection::pollCommand;dev.fleetrelay.gateway.connect.ServerOutbound::onNext;dev.fleetrelay.gateway.connect.ControlClient::ack;dev.fleetrelay.gateway.connect.ControlClient::markDispatched,+jdk.MethodTrace#threshold=0ms,+jdk.MethodTrace#stackTrace=false,+jdk.MethodTiming#enabled=true,+jdk.MethodTiming#filter=dev.fleetrelay.gateway.redis.GatewayRedis::readGroup;dev.fleetrelay.gateway.delivery.DeliveryLoop::route;dev.fleetrelay.relay.DeviceConnection::pollCommand;dev.fleetrelay.gateway.connect.ServerOutbound::onNext;dev.fleetrelay.gateway.connect.ControlClient::ack;dev.fleetrelay.gateway.connect.ControlClient::markDispatched,+jdk.MethodTiming#period=1s"
+        },
+        "jvm_settings": {
+          "gateway-a": {
+            "path": "java/perf/method-trace.jfc",
+            "sha256": "170bc3e49753ffbf12044e67049c530a94bb6100cdf8b8a35f01ca955379d7cb"
+          },
+          "gateway-b": {
+            "path": "java/perf/method-trace.jfc",
+            "sha256": "170bc3e49753ffbf12044e67049c530a94bb6100cdf8b8a35f01ca955379d7cb"
+          }
+        }
+      },
+      "parameters": {
+        "hop_readout": true,
+        "mode": "open",
+        "per_command_records": true,
+        "rate": 4,
+        "sessions": 4,
+        "steady_seconds": 15,
+        "warmup_seconds": 5
+      }
+    }
+  },
+  "cpusets": {
+    "control-api": "0-1",
+    "device-1": "16",
+    "device-2": "17",
+    "device-3": "18",
+    "device-4": "19",
+    "dispatcher": "2-3",
+    "gateway-a": "4-5",
+    "gateway-b": "6-7",
+    "migrate": "8-11",
+    "postgres": "8-11",
+    "redis": "12-13"
+  },
+  "fingerprint": "ba0c2dac42ac9e5e9f348eda2e937c087f2f5868ec8397170cfa3f3f5e0b1682",
+  "image_ids": {
+    "fleetrelay-perf-control-api:go-ba0c2dac42ac": "sha256:b95662269a34c6c593869fef725feae2e4703f117d2de0c63453a29e7d2f3ede",
+    "fleetrelay-perf-control-api:java-ba0c2dac42ac": "sha256:5129f9aef5964a8028738d5ce6f00781ffca07a04dfbeb773c9607b1a0ebc717",
+    "fleetrelay-perf-device-sim:go-ba0c2dac42ac": "sha256:d7ceac9f3e094b58d34b4215f1754c30c0907c539764080d0e291ee01aa8c1c0",
+    "fleetrelay-perf-device-sim:java-ba0c2dac42ac": "sha256:3568c9cb728b50012d333511fdcaa353d71c2e949e2ef956e40dd2e25dff4624",
+    "fleetrelay-perf-dispatcher:go-ba0c2dac42ac": "sha256:e40099bd1b61a516dc54006e223d1af75678812eeaec2c95208f21ebb30fe164",
+    "fleetrelay-perf-dispatcher:java-ba0c2dac42ac": "sha256:de4060ff60b91b7e06b59c92a1739d20682ff34dd4e72816a7c512c127e9c26f",
+    "fleetrelay-perf-stream-gateway:go-ba0c2dac42ac": "sha256:80f8a3f70b8cf9b2c99e41eb5791cb19e35a21b0cf02590276ca345ad9db9bcb",
+    "fleetrelay-perf-stream-gateway:java-ba0c2dac42ac": "sha256:d18b905288f374c7d5c1edc454be285e7274f730810f460977027e466aecf49d"
+  },
+  "limits": {
+    "control-api": {
+      "cpuset": "0-1",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-1": {
+      "cpuset": "16",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-2": {
+      "cpuset": "17",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-3": {
+      "cpuset": "18",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-4": {
+      "cpuset": "19",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "dispatcher": {
+      "cpuset": "2-3",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-a": {
+      "cpuset": "4-5",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-b": {
+      "cpuset": "6-7",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "migrate": {
+      "cpuset": "8-11",
+      "memory": 0,
+      "nano_cpus": 0,
+      "pids_limit": 0
+    },
+    "postgres": {
+      "cpuset": "8-11",
+      "memory": 536870912,
+      "nano_cpus": 2000000000,
+      "pids_limit": 0
+    },
+    "redis": {
+      "cpuset": "12-13",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 0
+    }
+  }
+}

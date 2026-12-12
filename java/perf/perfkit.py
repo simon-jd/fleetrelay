@@ -1266,9 +1266,13 @@ def cell_view(prereg, cell):
     if not isinstance(entry, dict):
         raise CheckFailed(f"prereg_cell differs: prereg.json has no cell {cell}")
     view = dict(prereg)
-    for field in CELL_FIELDS + CELL_VARIANT_FIELDS:
+    for field in CELL_FIELDS + CELL_VARIANT_FIELDS + ("two_commits",):
         if field in entry:
             view[field] = copy.deepcopy(entry[field])
+    # A diagnostic flag belongs to this cell, with no inheritance from another cell or the document.
+    view.pop("diagnostic", None)
+    if "diagnostic" in entry:
+        view["diagnostic"] = entry["diagnostic"]
     return view
 
 
@@ -2880,6 +2884,9 @@ def collect_jvm_records(attempt, plan, records, code=0, collect=None, images=Non
             for service, entry in ((attempt.record.get("overrides") or {}).get("jvm_settings") or {}).items():
                 if service in attempt.record["jvm_records"]:
                     attempt.record["jvm_records"][service]["settings"] = copy.deepcopy(entry)
+            if attempt.record.get("diagnostic"):
+                import methodtrace
+                methodtrace.collect(attempt.out / "jvm", attempt.record["jvm_records"], appended or {})
             attempt.record["jvm_records_dir"] = "jvm"
         except jvmrec.RecordError as exc:
             if code != 0:
@@ -2984,6 +2991,16 @@ def run_measurement(label, *, side, root=None, kind="go-vs-java", device_side="g
                     raise SetupError(str(exc)) from exc
             experiment_parameters = _experiment_parameters(prereg, experiment_parameters)
             pin_runner(current, **pin_kwargs)
+        options = (override_kwargs or {}).get("java_opts_append") or {}
+        if options or prereg is not None:
+            _jvmrec()  # make the checkout's perf modules available
+            import methodtrace
+            view = cell_view(prereg, prereg_cell) if prereg is not None else {}
+            try:
+                if methodtrace.diagnostic_cell(view, options):
+                    current.record["diagnostic"] = True
+            except ValueError as exc:
+                raise SetupError(str(exc)) from exc
         if n is not None and first is not None:
             current.record["order"] = [[k, letter] for k, letter in pairs(n, first)]
         if pair is not None:

@@ -70,6 +70,11 @@ final class Probe implements AutoCloseable {
         commands().flushdb();
     }
 
+    List<String> streamKeys() {
+        var commands = commands();
+        return commands.keys("*").stream().filter(key -> "stream".equals(commands.type(key))).toList();
+    }
+
     long xlen(String stream) {
         return commands().xlen(stream);
     }

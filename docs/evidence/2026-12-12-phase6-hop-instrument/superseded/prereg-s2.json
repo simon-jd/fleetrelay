@@ -1,0 +1,183 @@
+{
+  "cells": {
+    "closed-aa": {
+      "kind": "java-aa",
+      "overrides": {},
+      "parameters": {
+        "command_timeout_seconds": 60,
+        "command_type": "PAUSE_TASK",
+        "counted_commands_per_device": 25,
+        "delivery_policy": "REQUIRE_ONLINE",
+        "devices": [
+          "lab-device-1",
+          "lab-device-2",
+          "lab-device-3",
+          "lab-device-4"
+        ],
+        "expires_in_seconds": 120,
+        "first": "A",
+        "hop_readout": true,
+        "pairs": 1,
+        "payload": {
+          "fixture": "docker-lab"
+        },
+        "poll_interval_seconds": 0.02,
+        "warmup_commands_per_device": 4,
+        "warmup_seconds": 60
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher]",
+      "variants": {
+        "A": "-Dfleetrelay.probe=a",
+        "B": "-Dfleetrelay.probe=a"
+      }
+    },
+    "closed-ab": {
+      "kind": "java-only",
+      "overrides": {},
+      "parameters": {
+        "command_timeout_seconds": 60,
+        "command_type": "PAUSE_TASK",
+        "counted_commands_per_device": 25,
+        "delivery_policy": "REQUIRE_ONLINE",
+        "devices": [
+          "lab-device-1",
+          "lab-device-2",
+          "lab-device-3",
+          "lab-device-4"
+        ],
+        "expires_in_seconds": 120,
+        "first": "A",
+        "hop_readout": true,
+        "pairs": 1,
+        "payload": {
+          "fixture": "docker-lab"
+        },
+        "poll_interval_seconds": 0.02,
+        "warmup_commands_per_device": 4,
+        "warmup_seconds": 60
+      },
+      "variant_key": "java_opts_append[control-api,dispatcher]",
+      "variants": {
+        "A": "-Dfleetrelay.probe=a",
+        "B": "-Dfleetrelay.probe=b"
+      }
+    },
+    "open-off": {
+      "kind": "java-only",
+      "overrides": {},
+      "parameters": {
+        "hop_readout": true,
+        "mode": "open",
+        "rate": 4,
+        "sessions": 4,
+        "steady_seconds": 15,
+        "warmup_seconds": 5
+      }
+    },
+    "open-on": {
+      "kind": "java-only",
+      "overrides": {},
+      "parameters": {
+        "hop_readout": true,
+        "mode": "open",
+        "per_command_records": true,
+        "rate": 4,
+        "sessions": 4,
+        "steady_seconds": 15,
+        "warmup_seconds": 5
+      }
+    }
+  },
+  "cpusets": {
+    "control-api": "0-1",
+    "device-1": "16",
+    "device-2": "17",
+    "device-3": "18",
+    "device-4": "19",
+    "dispatcher": "2-3",
+    "gateway-a": "4-5",
+    "gateway-b": "6-7",
+    "migrate": "8-11",
+    "postgres": "8-11",
+    "redis": "12-13"
+  },
+  "fingerprint": "0da86aa1da8f2cf0db5570e354b3df96f549a678fa766727c5b34e3f67d2909b",
+  "image_ids": {
+    "fleetrelay-perf-control-api:go-0da86aa1da8f": "sha256:647431386c95b46907190f554754021be57d1e6c08e6e78713deff9a1dd68213",
+    "fleetrelay-perf-control-api:java-0da86aa1da8f": "sha256:8df9b37e99f71aa47b12f056278fe899f1a2e267db1bbc75fb8ea876def20986",
+    "fleetrelay-perf-device-sim:go-0da86aa1da8f": "sha256:877f2d18ed7252ca9498f5f48ab66b278e30defe56a5421f7dc18782e0d815ce",
+    "fleetrelay-perf-device-sim:java-0da86aa1da8f": "sha256:720c9a3f730724c57d1d38567ad329986e40ad46898186a9aafbb473e1fc1ebd",
+    "fleetrelay-perf-dispatcher:go-0da86aa1da8f": "sha256:f275ac8bcbbe4d506c90b57209c8bc867991ecb91aaa0f59ba5ee36384372d18",
+    "fleetrelay-perf-dispatcher:java-0da86aa1da8f": "sha256:7d985203a34517d95256e5aafa5e41d251a3b8af9b8a03aaa58ffc63453bfb8f",
+    "fleetrelay-perf-stream-gateway:go-0da86aa1da8f": "sha256:1b88497bdf6b29311b0d8df49726a9c86b23c21653faa35872860e58bac5bf54",
+    "fleetrelay-perf-stream-gateway:java-0da86aa1da8f": "sha256:a9528ff1c7bf87272f5498b78a792bbd4ef0bd614d8c13fbe7eac6c52ebcc5d9"
+  },
+  "limits": {
+    "control-api": {
+      "cpuset": "0-1",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-1": {
+      "cpuset": "16",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-2": {
+      "cpuset": "17",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-3": {
+      "cpuset": "18",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-4": {
+      "cpuset": "19",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "dispatcher": {
+      "cpuset": "2-3",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-a": {
+      "cpuset": "4-5",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-b": {
+      "cpuset": "6-7",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "migrate": {
+      "cpuset": "8-11",
+      "memory": 0,
+      "nano_cpus": 0,
+      "pids_limit": 0
+    },
+    "postgres": {
+      "cpuset": "8-11",
+      "memory": 536870912,
+      "nano_cpus": 2000000000,
+      "pids_limit": 0
+    },
+    "redis": {
+      "cpuset": "12-13",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 0
+    }
+  }
+}

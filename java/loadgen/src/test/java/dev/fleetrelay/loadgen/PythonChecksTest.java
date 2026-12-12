@@ -64,4 +64,9 @@ class PythonChecksTest {
     void p417RunnerOptionTests() throws Exception {
         unittest(MODULE.resolve("selftest").resolve("tests"), "test_p417");
     }
+
+    @Test
+    void readsModeRunnerTests() throws Exception {
+        unittest(MODULE.resolve("selftest").resolve("tests"), "test_p7_runner");
+    }
 }

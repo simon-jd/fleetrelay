@@ -17,6 +17,9 @@ final class ThreadDumpHarness {
 
     public static void main(String[] args) throws Exception {
         Path dir = Path.of(System.getProperty("fleetrelay.test.dump-dir"));
+        if (Boolean.getBoolean("fleetrelay.dispatcher.listen-notify")) {
+            ChildListenerWitness.install();
+        }
         Thread.ofPlatform().daemon().name(POLLER).start(() -> poll(dir));
         DispatcherApplication.main(args);
     }

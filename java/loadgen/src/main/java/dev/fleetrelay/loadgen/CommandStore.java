@@ -78,6 +78,30 @@ final class CommandStore implements AutoCloseable {
         }
     }
 
+    /**
+     * PostgreSQL's cumulative counters for this schema as one JSON object: transactions and tuples of the database,
+     * scans and row changes per table, scans per index.
+     */
+    static final String COUNTERS_SQL = """
+            SELECT json_build_object(
+                'database', (SELECT row_to_json(d) FROM (SELECT xact_commit, xact_rollback, tup_returned, tup_fetched,
+                    blks_hit, blks_read FROM pg_stat_database WHERE datname = current_database()) d),
+                'tables', (SELECT json_object_agg(relname, json_build_object('seq_scan', seq_scan, 'idx_scan', idx_scan,
+                    'n_tup_ins', n_tup_ins, 'n_tup_upd', n_tup_upd))
+                    FROM pg_stat_user_tables WHERE schemaname = current_schema()),
+                'indexes', (SELECT json_object_agg(indexrelname, idx_scan)
+                    FROM pg_stat_user_indexes WHERE schemaname = current_schema()))::text""";
+
+    String databaseCounters() {
+        try (Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery(COUNTERS_SQL)) {
+            rows.next();
+            return rows.getString(1);
+        } catch (SQLException e) {
+            throw new IllegalStateException("counter read failed", e);
+        }
+    }
+
     Row readOne(String commandId) {
         List<Row> rows = read(List.of(commandId));
         return rows.isEmpty() ? null : rows.get(0);

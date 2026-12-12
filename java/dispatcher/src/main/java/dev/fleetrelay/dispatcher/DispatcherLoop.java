@@ -5,7 +5,10 @@ import dev.fleetrelay.runtime.GoClock;
 import dev.fleetrelay.runtime.GoSelect;
 import dev.fleetrelay.runtime.GoTicker;
 import dev.fleetrelay.runtime.WorkerGroup;
+import dev.fleetrelay.store.CommandListener;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,6 +27,11 @@ public final class DispatcherLoop {
 
     public static void run(Ctx signal, DispatchStore store, Leadership lead, RedisOps redis, GoClock clock,
             int maxAttempts, Runnable beforeShutdown) {
+        run(signal, store, lead, redis, clock, maxAttempts, beforeShutdown, null);
+    }
+
+    static void run(Ctx signal, DispatchStore store, Leadership lead, RedisOps redis, GoClock clock,
+            int maxAttempts, Runnable beforeShutdown, CommandListener.Factory listener) {
         WorkerGroup group = WorkerGroup.start(signal, () -> {
             try {
                 redis.close();
@@ -34,7 +42,17 @@ public final class DispatcherLoop {
         current = group;
         try {
             group.worker("leadership", () -> leadership(group, signal, lead, clock));
-            group.worker("dispatch", () -> dispatch(group, store, redis, clock, maxAttempts));
+            Runnable outbox = () -> outboxArm(group, store, redis);
+            Runnable retry = () -> retryArm(group, store, redis, maxAttempts);
+            if (listener == null) {
+                group.worker("dispatch", () -> dispatch(group, clock, outbox, retry));
+            } else {
+                ReentrantLock lock = new ReentrantLock(true);
+                Runnable wake = serialized(lock, group.ctx(), outbox);
+                Runnable retryScan = serialized(lock, group.ctx(), retry);
+                group.worker("dispatch", () -> dispatch(group, clock, wake, retryScan));
+                group.worker("dispatcher-listen", () -> listen(group.ctx(), listener, wake));
+            }
             while (!group.ctx().isDone()) {
                 try {
                     group.ctx().awaitDone(Duration.ofDays(1));
@@ -83,14 +101,67 @@ public final class DispatcherLoop {
         }
     }
 
-    private static void dispatch(WorkerGroup group, DispatchStore store, RedisOps redis, GoClock clock,
-            int maxAttempts) {
+    private static Runnable serialized(ReentrantLock lock, Ctx ctx, Runnable arm) {
+        return () -> {
+            try {
+                lock.lockInterruptibly();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            try {
+                if (!ctx.isDone()) {
+                    arm.run();
+                }
+            } finally {
+                lock.unlock();
+            }
+        };
+    }
+
+    private static void listen(Ctx ctx, CommandListener.Factory factory, Runnable wake) {
+        final long heartbeatNanos = Duration.ofSeconds(5).toNanos();
+        long backoffMillis = 100;
+        try {
+            while (!ctx.isDone()) {
+                try (CommandListener session = factory.open()) {
+                    long nextHeartbeat = System.nanoTime() + heartbeatNanos;
+                    while (!ctx.isDone()) {
+                        boolean notified = session.poll();
+                        if (ctx.isDone()) {
+                            return;
+                        }
+                        if (notified) {
+                            wake.run();
+                        } else if (System.nanoTime() - nextHeartbeat >= 0) {
+                            session.heartbeat();
+                            nextHeartbeat = System.nanoTime() + heartbeatNanos;
+                        }
+                        backoffMillis = 100;
+                    }
+                } catch (SQLException | RuntimeException failure) {
+                    if (ctx.isDone()) {
+                        return;
+                    }
+                    LOG.debug("dispatcher listener disconnected", failure);
+                    if (ctx.awaitDone(Duration.ofMillis(backoffMillis))) {
+                        return;
+                    }
+                    backoffMillis = Math.min(2_000, 2 * backoffMillis);
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void dispatch(WorkerGroup group, GoClock clock, Runnable scanOutbox, Runnable scanRetry) {
         GoTicker outbox = GoTicker.start(clock, Duration.ofMillis(250));
         GoTicker retry = GoTicker.start(clock, Duration.ofSeconds(1));
         try {
             GoSelect.loop(group.ctx(),
-                    GoSelect.tick(outbox, () -> outboxArm(group, store, redis)),
-                    GoSelect.tick(retry, () -> retryArm(group, store, redis, maxAttempts)));
+                    GoSelect.tick(outbox, scanOutbox),
+                    GoSelect.tick(retry, scanRetry));
         } finally {
             outbox.stop();
             retry.stop();

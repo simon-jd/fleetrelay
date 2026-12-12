@@ -39,6 +39,14 @@
       <artifactId>spring-boot-starter-webmvc</artifactId>
     </dependency>
     <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-cache</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.github.ben-manes.caffeine</groupId>
+      <artifactId>caffeine</artifactId>
+    </dependency>
+    <dependency>
       <groupId>io.lettuce</groupId>
       <artifactId>lettuce-core</artifactId>
     </dependency>
@@ -82,6 +90,16 @@
           <mainClass>dev.fleetrelay.controlapi.ControlApiMain</mainClass>
         </configuration>
       </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludes>
+            <exclude>**/*$*</exclude>
+            <exclude>**/TerminalRowImmutabilityTest.java</exclude>
+          </excludes>
+        </configuration>
+      </plugin>
       <!-- Goals and fleetrelay.migrations.dir come from the parent pluginManagement. -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -95,6 +113,12 @@
           <execution>
             <id>default</id>
             <configuration>
+              <includes>
+                <include>**/IT*.java</include>
+                <include>**/*IT.java</include>
+                <include>**/*ITCase.java</include>
+                <include>**/TerminalRowImmutabilityTest.java</include>
+              </includes>
               <excludes>
                 <exclude>**/*$*</exclude>
                 <exclude>**/*PlatformIT.java</exclude>

@@ -61,7 +61,7 @@ final class OpenLoopDriver {
                 noteHttp(tracker, result, intended);
                 return;
             }
-            tracker.track(result.commandId(), intended, sentAt, false);
+            tracker.track(result.commandId(), intended, sentAt, false, tracker.records == null ? null : clock.instant());
             recorder.noteSubmitted(intended);
             submitted.incrementAndGet();
         } finally {

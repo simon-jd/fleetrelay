@@ -51,7 +51,14 @@ def main(argv=None, *, run_side=None, drive=None, pin=None, load_perfkit=None, m
         '--root', type=Path, default=None,
         help='repository root (default: the directory that contains java/)',
     )
+    parser.add_argument('--kind', choices=('java-only', 'java-aa'), help='preregistered Java pair')
+    parser.add_argument('--cell', help='cell name in --prereg')
+    parser.add_argument('--hop-readout', action='store_true', help='collect stored hop rows before teardown')
     args = parser.parse_args(argv)
+    if args.kind and (args.aa or args.aa_image_set or not args.prereg):
+        parser.error('--kind requires --prereg and selects its own Java images')
+    if args.cell and not args.prereg:
+        parser.error('--cell requires --prereg')
     if args.pairs < 1:
         parser.error('--pairs must be >= 1')
     try:
@@ -69,7 +76,7 @@ def main(argv=None, *, run_side=None, drive=None, pin=None, load_perfkit=None, m
     except ValueError as error:
         parser.error(str(error))
     try:
-        closedloop.validate_first(args.first, args.aa)
+        closedloop.validate_first(args.first, args.aa or args.kind is not None)
     except ValueError as error:
         parser.error(str(error))
     root = args.root if args.root is not None else perfstack.default_root()
@@ -85,6 +92,15 @@ def main(argv=None, *, run_side=None, drive=None, pin=None, load_perfkit=None, m
         extra_side['prereg'] = args.prereg
         extra_side['parameters'] = closedloop.measurement_parameters(args.warmup_seconds)
         extra_attempt['prereg'] = args.prereg
+    if args.kind:
+        extra_side.update(java_kind=args.kind, pair_count=args.pairs, first=args.first)
+        extra_attempt['java_kind'] = args.kind
+    if args.cell:
+        extra_side['cell'] = args.cell
+    if args.hop_readout:
+        extra_side['hop_readout'] = True
+        if args.prereg:
+            extra_side['parameters']['hop_readout'] = True
     if args.aa_image_set is not None:
         extra_side['aa_image_set'] = args.aa_image_set
         extra_attempt['aa_image_set'] = args.aa_image_set

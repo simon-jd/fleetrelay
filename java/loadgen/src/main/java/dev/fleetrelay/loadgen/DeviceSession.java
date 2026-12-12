@@ -49,6 +49,8 @@ final class DeviceSession implements AutoCloseable {
     interface Events {
         void commandReceived(String commandId, Instant received);
 
+        default PerCommandRecords perCommandRecords() { return null; }
+
         /** The status that ended an attempt (code, description and cause as the client saw them). */
         void grpcStatus(Status status);
 
@@ -182,7 +184,8 @@ final class DeviceSession implements AutoCloseable {
                 if (execution.failure() != null) {
                     return execution.failure();
                 }
-                stream.send(Relay.ConnectRequest.newBuilder().setCommandAck(execution.ack()).build());
+                stream.send(Relay.ConnectRequest.newBuilder().setCommandAck(execution.ack()).build(),
+                        events == null ? null : events.perCommandRecords());
             }
             return null;
         } catch (InterruptedException e) {
@@ -357,6 +360,10 @@ final class DeviceSession implements AutoCloseable {
         }
 
         void send(Relay.ConnectRequest message) {
+            send(message, null);
+        }
+
+        void send(Relay.ConnectRequest message, PerCommandRecords records) {
             synchronized (sendLock) {
                 RuntimeException end = ended;
                 if (end != null) {
@@ -366,7 +373,11 @@ final class DeviceSession implements AutoCloseable {
                 if (r == null) {
                     throw new IllegalStateException("stream not started");
                 }
+                Instant sent = records == null ? null : Instant.now();
                 r.onNext(message);
+                if (records != null) {
+                    records.ack(message.getCommandAck().getCommandId(), sent);
+                }
             }
         }
 

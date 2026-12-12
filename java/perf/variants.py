@@ -285,12 +285,27 @@ def _check_group(a, b, key, group, values=None):
                 raise VariantError(f"{service} does not carry variant {letter}'s value of {key}")
 
 
-def check_images_variants(a, b, services):
+def check_images_variants(a, b, services=(), *, two_commits=False):
     """For two images.json documents (java/perf/images writes a list of entries with service, side, tag, image_id,
     git_sha and fingerprint; a mapping with an "images" list is read the same way): every entry of both was built
     from one commit and one fingerprint, both name the same service/side entries, and only the named services'
     entries differ. Returns the changed service/side keys."""
     entries_a, entries_b = _entries(a), _entries(b)
+    if two_commits:
+        proof = {}
+        for letter, entries in (("A", entries_a), ("B", entries_b)):
+            origins = {(e.get("git_sha"), e.get("fingerprint")) for e in entries}
+            if len(origins) != 1:
+                raise VariantError(f"{letter}: entries must have one commit and fingerprint")
+            sha, fingerprint = origins.pop()
+            if not all(isinstance(v, str) and v.strip() for v in (sha, fingerprint)):
+                raise VariantError(f"{letter}: missing commit or fingerprint")
+            proof[letter] = {"git_sha": sha, "fingerprint": fingerprint}
+        if proof["A"]["git_sha"] == proof["B"]["git_sha"]:
+            raise VariantError("confirming comparison requires different commits")
+        if _by_service(entries_a).keys() != _by_service(entries_b).keys():
+            raise VariantError("the two image sets name different services")
+        return proof
     origins = {(e.get("git_sha"), e.get("fingerprint")) for e in entries_a + entries_b}
     if len(origins) != 1 or None in next(iter(origins)):
         raise VariantError("the two image sets were not built from one commit and fingerprint: "

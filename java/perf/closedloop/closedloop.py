@@ -1345,6 +1345,7 @@ def run_attempt(
     runner_cpus: Sequence[int] | None = None,
     prereg=None,
     aa_image_set: str | None = None,
+    java_kind: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run pairs of sides. ``run_side(side, run_label, body)`` returns what ``body`` returned.
 
@@ -1372,7 +1373,7 @@ def run_attempt(
     """
     require_rules_on()
     validate_warmup_seconds(warmup_seconds)
-    validate_first(first, aa)
+    validate_first(first, aa or java_kind is not None)
     aa_set = validate_aa_image_set(aa_image_set, aa)
     if pairs < 1:
         raise ValueError('pairs must be >= 1')
@@ -1392,15 +1393,18 @@ def run_attempt(
 
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    kind = attempt_kind(aa)
+    kind = java_kind or attempt_kind(aa)
     written: list[dict[str, Any]] = []
     for k in range(pairs):
         order = pair_order(k, first)
         images: dict[str, Mapping[str, str]] = {}
         for position, side in enumerate(order):
             run_label = make_run_label(label, k, side)
-            image_set = image_set_for(side, aa, aa_set)
+            image_set = "java" if java_kind else image_set_for(side, aa, aa_set)
             captured: dict[str, Any] = {}
+
+            if java_kind:
+                side_kwargs['pair'] = k
 
             def body(stack, captured=captured):
                 captured['stack'] = stack

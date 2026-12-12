@@ -1,0 +1,32 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/fleetrelay/fleetrelay/internal/control"
+)
+
+func main() {
+	statuses := []control.CommandStatus{
+		control.StatusRejected, control.StatusAccepted, control.StatusPendingTransport,
+		control.StatusDispatched, control.StatusSucceeded, control.StatusFailed,
+		control.StatusAckTimeout, control.StatusExpired, control.StatusCancelled,
+	}
+	names := make([]string, len(statuses))
+	for i, status := range statuses {
+		names[i] = string(status)
+	}
+	fmt.Println(strings.Join(names, " "))
+	for _, from := range statuses {
+		var bits strings.Builder
+		for _, to := range statuses {
+			if control.CanTransition(from, to) {
+				bits.WriteByte('1')
+			} else {
+				bits.WriteByte('0')
+			}
+		}
+		fmt.Printf("%s %s\n", from, bits.String())
+	}
+}

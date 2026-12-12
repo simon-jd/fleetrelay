@@ -5,6 +5,7 @@ import dev.fleetrelay.config.ListenAddress;
 import dev.fleetrelay.runtime.Ctx;
 import dev.fleetrelay.runtime.GoDns;
 import dev.fleetrelay.runtime.GoSignal;
+import dev.fleetrelay.store.CommandListener;
 import dev.fleetrelay.store.DispatcherLeadership;
 import dev.fleetrelay.store.PostgresStore;
 import dev.fleetrelay.store.StartupHandoff;
@@ -40,6 +41,10 @@ public class DispatcherApplication {
     /** {@code uint32(envInt("MAX_DELIVERY_ATTEMPTS", 3))} in a Java {@code int} bit pattern. */
     static int maxAttempts(GoConfig config) {
         return (int) config.dispatcherInt("MAX_DELIVERY_ATTEMPTS", 3);
+    }
+
+    static CommandListener.Factory configuredListener(PostgresStore store) {
+        return Boolean.getBoolean("fleetrelay.dispatcher.listen-notify") ? store::openCommandListener : null;
     }
 
     static int run(GoConfig config) {
@@ -116,7 +121,7 @@ public class DispatcherApplication {
                             if (server != null) {
                                 server.shutdown();
                             }
-                        });
+                        }, configuredListener(opened));
                 return 0;
             } catch (Throwable thrown) {
                 return 2;

@@ -10,6 +10,7 @@ import dev.fleetrelay.gateway.support.RawWs;
 import dev.fleetrelay.gateway.support.ThreadModelOpts;
 import dev.fleetrelay.testsupport.FreePort;
 import dev.fleetrelay.testsupport.RedisFixture;
+import fleetrelay.v1.Relay;
 import io.grpc.ManagedChannel;
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -83,6 +85,9 @@ class GatewayThreadModelIT {
     /** Names of switched sites (design §2: G1–G5) and Boot's virtual Tomcat executor. */
     static final List<String> SWITCHED_PREFIXES = List.of("grpc-", "connect-", "ws-", "tomcat-handler-");
 
+    /** Forwarded to the child gateway when the test JVM has it. */
+    private static final String RECLAIM_OFF_READ_PATH = "fleetrelay.gateway.reclaim-off-read-path";
+
     private static RedisFixture redis;
 
     @BeforeAll
@@ -99,9 +104,19 @@ class GatewayThreadModelIT {
 
     @Test
     void inventoryUnderLabLoad() throws Exception {
+        inventory(false);
+    }
+
+    @Test
+    void inventoryWithPooledDeviceCallbacks() throws Exception {
+        inventory(true);
+    }
+
+    private void inventory(boolean pooled) throws Exception {
         boolean platform = GatewayThreads.mode() == ThreadModel.PLATFORM;
         String mode = platform ? "platform" : "virtual";
-        Path dir = Files.createDirectories(Path.of("target", "thread-model-it", "gateway-" + mode)).toAbsolutePath();
+        String label = "gateway-" + mode + (pooled ? "-callback" : "");
+        Path dir = Files.createDirectories(Path.of("target", "thread-model-it", label)).toAbsolutePath();
         Path trigger = dir.resolve("gateway.trigger");
         Path dump = dir.resolve("gateway-threads.json");
         Path done = Path.of(dump + ".done");
@@ -118,14 +133,18 @@ class GatewayThreadModelIT {
         ManagedChannel channel = null;
         RawWs ws = null;
         TaskSampler sampler = null;
+        var callbacks = new CallbackLoad();
         try (HttpStub control = new HttpStub()) {
+            if (pooled) control.callbacks = callbacks::received;
             control.console = console;
             control.start();
             try (FreezingTcpProxy proxy = new FreezingTcpProxy("127.0.0.1", control.port())) {
                 proxy.start();
-                child = startChild(dir, trigger, dump, id, http, grpc, "http://127.0.0.1:" + proxy.port());
+                child = startChild(dir, trigger, dump, id, http, grpc, "http://127.0.0.1:" + proxy.port(), pooled);
                 long pid = child.pid();
                 awaitStatus(child, http, "/readyz", 200, Duration.ofSeconds(90), dir);
+
+                if (pooled) callbacks.warmUp(grpc, id + "-warm");
 
                 // Idle: the gateway is ready and nothing is connected. Settle, then take the largest count of 1 s.
                 Thread.sleep(3000);
@@ -138,10 +157,13 @@ class GatewayThreadModelIT {
                 sampler.start();
 
                 channel = DeviceStream.netty(grpc);
+                long firstGeneration = 0;
                 for (int i = 0; i < STREAMS; i++) {
                     DeviceStream stream = DeviceStream.open(channel);
                     stream.hello(id + "-dev" + i);
-                    assertThat(stream.awaitHello(20)).as("hello on stream " + i).isNotNull();
+                    var hello = stream.awaitHello(20);
+                    assertThat(hello).as("hello on stream " + i).isNotNull();
+                    if (i == 0) firstGeneration = hello.getSessionGeneration();
                     streams.add(stream);
                 }
 
@@ -199,18 +221,36 @@ class GatewayThreadModelIT {
                     assertThat(httpStatus(http, "/metrics")).as("/metrics").isEqualTo(200);
                 }
 
+                if (pooled) {
+                    callbacks.send(streams.getFirst(), "held", id + "-dev0", firstGeneration);
+                    callbacks.receipt("held").get(3, TimeUnit.SECONDS);
+                }
                 List<Map<String, Object>> threads = dumpThreads(trigger, dump, done);
                 Thread.sleep(200);
                 sampler.stop();
                 long peak = sampler.peak();
+                if (pooled) {
+                    assertThat(threads).as("G6 waiting for the held device callback").anyMatch(t ->
+                            isVirtual(t) && name(t).equals("ctx-call")
+                                    && String.valueOf(t.get("stack")).contains("gateway.connect.CallbackPool"));
+                    assertThat(named(threads, "callback-io")).as("gateway HTTP/1.1 event loop")
+                            .hasSize(1).noneMatch(GatewayThreadModelIT::isVirtual);
+                    callbacks.release.complete(null);
+                    callbacks.send(streams.getFirst(), "after", id + "-dev0", firstGeneration);
+                    callbacks.receipt("after").get(3, TimeUnit.SECONDS);
+                }
                 String summary = summarize(mode, threads, idle, peak) + "readyz_held_after_ms=" + heldMs
-                        + " progress=" + progress + "\nhost_tcp_table_lines=" + tcpTableLines() + "\n";
+                        + " progress=" + progress + "\nhost_tcp_table_lines=" + tcpTableLines() + "\n"
+                        + (pooled ? callbacks.summary() : "");
                 Files.writeString(dir.resolve("gateway-inventory.txt"), summary);
                 System.out.print(summary);
 
                 assertThat(console.watched()).as("watched commands").isGreaterThanOrEqualTo(WATCHED);
                 assertThat(threads).as("format check: the dump marks the delivery loop virtual")
                         .anyMatch(t -> name(t).startsWith("delivery-") && isVirtual(t));
+                assertThat(named(threads, "delivery-reclaim-" + id)).as("one claim thread, with its property only")
+                        .hasSize(Boolean.getBoolean(RECLAIM_OFF_READ_PATH) ? 1 : 0)
+                        .allMatch(GatewayThreadModelIT::isVirtual);
                 if (platform) {
                     assertPlatform(threads, idle, peak);
                 } else {
@@ -218,6 +258,7 @@ class GatewayThreadModelIT {
                 }
             }
         } finally {
+            callbacks.release.complete(null);
             for (Socket socket : held) {
                 closeQuietly(socket);
             }
@@ -245,6 +286,59 @@ class GatewayThreadModelIT {
                     child.waitFor(10, TimeUnit.SECONDS);
                 }
             }
+        }
+    }
+
+    private static final class CallbackLoad {
+        private final Map<String, CompletableFuture<Socket>> received = new ConcurrentHashMap<>();
+        final CompletableFuture<Void> release = new CompletableFuture<>();
+
+        CompletableFuture<Socket> receipt(String id) {
+            return received.computeIfAbsent("/v1/commands/" + id + "/ack", key -> new CompletableFuture<>());
+        }
+
+        void received(String path, Socket peer) throws IOException {
+            if (!received.computeIfAbsent(path, key -> new CompletableFuture<>()).complete(peer)) {
+                throw new IOException("duplicate callback: " + path);
+            }
+            if (path.equals("/v1/commands/held/ack")) {
+                try {
+                    release.get(5, TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new IOException("held callback was not released", failure);
+                }
+            }
+        }
+
+        void send(DeviceStream stream, String id, String device, long generation) {
+            stream.send(DeviceStream.ack(id, device, Relay.AckResult.ACK_RESULT_SUCCEEDED, generation));
+        }
+
+        void warmUp(int grpc, String device) throws Exception {
+            ManagedChannel channel = DeviceStream.netty(grpc);
+            DeviceStream stream = DeviceStream.open(channel);
+            try {
+                stream.hello(device);
+                long generation = stream.awaitHello(20).getSessionGeneration();
+                send(stream, "warm-a", device, generation);
+                Socket first = receipt("warm-a").get(3, TimeUnit.SECONDS);
+                send(stream, "warm-b", device, generation);
+                assertThat(receipt("warm-b").get(3, TimeUnit.SECONDS)).isSameAs(first);
+                stream.halfClose();
+                var status = stream.awaitStatus(5);
+                assertThat(status).isNotNull();
+                assertThat(status.getCode()).isEqualTo(io.grpc.Status.Code.UNKNOWN);
+                assertThat(status.getDescription()).isEqualTo("EOF");
+            } finally {
+                stream.cancel();
+                channel.shutdownNow();
+                channel.awaitTermination(5, TimeUnit.SECONDS);
+            }
+        }
+
+        String summary() {
+            return "warm_callbacks=2 warm_peer=" + receipt("warm-a").join().getRemoteSocketAddress()
+                    + " held_callback_in_dump=true held_callback_followed_by_ack=true\n";
         }
     }
 
@@ -330,15 +424,35 @@ class GatewayThreadModelIT {
                 + "virtual_by_name=" + virtualByName + "\n";
     }
 
+    /** The same load and budgets with the claims on their own thread. */
+    @Test
+    void inventoryWithClaimsOffTheReadPath() throws Exception {
+        String previous = System.getProperty(RECLAIM_OFF_READ_PATH);
+        System.setProperty(RECLAIM_OFF_READ_PATH, "true");
+        try {
+            inventoryUnderLabLoad();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(RECLAIM_OFF_READ_PATH);
+            } else {
+                System.setProperty(RECLAIM_OFF_READ_PATH, previous);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ child JVM
 
     private static Process startChild(Path dir, Path trigger, Path dump, String id, int http, int grpc,
-            String controlUrl) throws IOException {
+            String controlUrl, boolean pooled) throws IOException {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
         List<String> command = new ArrayList<>(List.of(java, "-XX:ActiveProcessorCount=1", "-XX:MaxRAM=256m"));
+        if (pooled) command.add("-Dfleetrelay.gateway.callback-keepalive=true");
         String option = ThreadModelOpts.option();
         if (!option.isEmpty()) {
             command.add(option);
+        }
+        if (Boolean.getBoolean(RECLAIM_OFF_READ_PATH)) {
+            command.add("-D" + RECLAIM_OFF_READ_PATH + "=true");
         }
         command.addAll(List.of("-Dharness.trigger=" + trigger, "-Dharness.dump=" + dump,
                 "-cp", System.getProperty("java.class.path"), GatewayThreadDumpHarness.class.getName()));

@@ -2,6 +2,7 @@ package dev.fleetrelay.controlapi;
 
 import dev.fleetrelay.config.ListenAddress;
 import dev.fleetrelay.core.json.GoJson;
+import dev.fleetrelay.store.PostgresStore;
 import dev.fleetrelay.store.StoreThreads;
 import dev.fleetrelay.store.ThreadModel;
 import jakarta.servlet.DispatcherType;
@@ -17,6 +18,8 @@ import java.util.concurrent.TimeUnit;
 import org.apache.catalina.connector.ClientAbortException;
 import org.apache.coyote.ProtocolHandler;
 import org.apache.coyote.http11.AbstractHttp11Protocol;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.Banner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
@@ -27,6 +30,7 @@ import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.boot.webmvc.autoconfigure.error.ErrorMvcAutoConfiguration;
+import org.springframework.cache.caffeine.CaffeineCacheManager;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.support.GenericApplicationContext;
@@ -82,11 +86,24 @@ public class ControlApiApplication {
      * {@link PlatformTomcatThreads}, which gives Tomcat an external pool of platform threads.
      */
     static Running start(Wiring wiring, ThreadModel mode) {
+        return start(wiring, mode, null);
+    }
+
+    /** {@code commandSource} replaces the store's {@code getCommand} in a test that counts reads; null in the service. */
+    static Running start(Wiring wiring, ThreadModel mode, CommandReader commandSource) {
         SpringApplication app = new SpringApplication(ControlApiApplication.class);
         app.setRegisterShutdownHook(false);
         app.setBannerMode(Banner.Mode.OFF);
         app.setLogStartupInfo(false);
         app.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("wiring", wiring));
+        if (commandSource != null) {
+            app.addInitializers(ctx -> ctx.getBeanFactory().registerSingleton("commandSource", commandSource));
+        }
+        if (wiring.store() instanceof PostgresStore && Boolean.getBoolean(TerminalCommandCache.ENABLE_PROPERTY)) {
+            app.addInitializers(ctx -> ((GenericApplicationContext) ctx).registerBean(
+                    TerminalCommandCache.MANAGER_BEAN, CaffeineCacheManager.class,
+                    () -> TerminalCommandCache.manager(System.getProperty(TerminalCommandCache.SIZE_PROPERTY))));
+        }
         if (!mode.isVirtual()) {
             app.addInitializers(ControlApiApplication::platformThreads);
         }
@@ -144,8 +161,11 @@ public class ControlApiApplication {
     }
 
     @Bean
-    ControlRouter controlRouter(Wiring wiring) {
-        return new ControlRouter(wiring);
+    ControlRouter controlRouter(Wiring wiring, ObjectProvider<CommandReader> sources,
+            @Qualifier(TerminalCommandCache.MANAGER_BEAN) ObjectProvider<CaffeineCacheManager> managers) {
+        CommandReader source = sources.getIfAvailable(() -> wiring.store()::getCommand);
+        CaffeineCacheManager manager = managers.getIfAvailable();
+        return new ControlRouter(wiring, manager == null ? source : new TerminalCommandCache(source, manager));
     }
 
     // Routes and Advice are member classes of this configuration, so Spring registers them itself.

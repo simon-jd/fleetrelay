@@ -21,6 +21,7 @@ final class Config {
     int adapterDelayMs = 25;
     String runId;
     Path output;
+    Path perCommandOut;
     Path gcLog;
     boolean idle;
     boolean restThroughput;
@@ -85,6 +86,7 @@ final class Config {
                 case "--timeout-ms" -> c.timeoutMs = parseLong(name, value);
                 case "--adapter-delay-ms" -> c.adapterDelayMs = parseInt(name, value);
                 case "--run" -> c.runId = value;
+                case "--per-command-out" -> c.perCommandOut = Path.of(value);
                 case "--output" -> c.output = Path.of(value);
                 case "--gc-log" -> c.gcLog = Path.of(value);
                 case "--clients" -> c.clients = parseInt(name, value);
@@ -106,6 +108,9 @@ final class Config {
         }
         if (output == null) {
             throw new IllegalArgumentException("missing --output");
+        }
+        if (perCommandOut != null && (idle || restThroughput)) {
+            throw new IllegalArgumentException("--per-command-out requires open-loop command submissions");
         }
         if (idle && restThroughput) {
             throw new IllegalArgumentException("choose one of --idle and --rest-throughput");

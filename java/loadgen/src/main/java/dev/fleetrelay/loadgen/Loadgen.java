@@ -63,6 +63,7 @@ public final class Loadgen {
               --adapter-delay-ms MS                 simulator delay (default 25)
               --run ID                              run id, [A-Za-z0-9_-]+ (default random)
               --output DIR                          summary and histogram logs (required)
+              --per-command-out FILE                write accepted open-loop submissions as gzip CSV
               --gc-log PATH                         requires -Xlog:gc*:file=PATH or -Xlog:gc:file=PATH
               --submit-threads N                    fixed HTTP pool size (default 0: one virtual thread per command)
               --connect-rate N                      sessions dialled per second at start (default 250, 0 = all at once)
@@ -358,7 +359,8 @@ public final class Loadgen {
             Instant t0 = Instant.now().plusNanos(T0_LEAD_NANOS);
             openLoopT0 = t0;
             LatencyRecorder runRecorder = new LatencyRecorder(t0, Duration.ofSeconds((long) config.warmupSeconds));
-            CommandTracker runTracker = new CommandTracker(runRecorder, config.timeoutMs);
+            CommandTracker runTracker = new CommandTracker(runRecorder, config.timeoutMs,
+                    config.perCommandOut == null ? null : new PerCommandRecords());
             recorder = runRecorder;
             tracker = runTracker;
             grpc.openMeasured(runTracker, runRecorder);
@@ -510,6 +512,11 @@ public final class Loadgen {
         private void startSessions(boolean trackCommands) {
             DeviceSession.Events events = new DeviceSession.Events() {
                 @Override
+                public PerCommandRecords perCommandRecords() {
+                    return trackCommands && tracker != null ? tracker.records : null;
+                }
+
+                @Override
                 public void commandReceived(String commandId, Instant received) {
                     if (trackCommands && tracker != null) {
                         tracker.onDeviceCommand(commandId, received);
@@ -609,6 +616,9 @@ public final class Loadgen {
             summary.measuredWindow(grpc.measuredOpen());
             summary.capture(recorder, tracker, driver == null ? 0 : driver.submitted(), reconnects.get(), cpuReport,
                     restLatency, restSuccesses, restElapsedSeconds, intervalLogs);
+            if (tracker != null && tracker.records != null) {
+                tracker.records.write(config.perCommandOut, tracker);
+            }
         }
 
         private Long connectedNanos() {

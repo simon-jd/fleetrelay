@@ -369,7 +369,8 @@ def build_stack(records, attempt, root, run_process):
 
 def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, getaffinity=None,
                   setaffinity=None, sleep=None, inspect_container=None, read_text=None, prereg=None,
-                  parameters=None, aa_image_set=None):
+                  parameters=None, aa_image_set=None, java_kind=None, cell=None, hop_readout=False,
+                  pair_count=None, first=None):
     """Return ``run_side(side, run_label, body, planned_digest=None) -> WorkloadResult``.
 
     The callback calls ``perfkit.run_measurement`` and nothing that brings the
@@ -402,7 +403,9 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
     root = Path(root)
     aa_set = closedloop.validate_aa_image_set(aa_image_set, aa)
 
-    def run_side(side, run_label, body, planned_digest=None):
+    halves = {}
+
+    def run_side(side, run_label, body, planned_digest=None, pair=None):
         state = {}
 
         def measure(attempt, records):
@@ -420,8 +423,25 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
                     )
                     for name, value in config.items():
                         setattr(stack, name, value)
+                if java_kind and image_proof:
+                    attempt.record["comparison_images"] = image_proof
                 state['stack'] = stack
                 state['result'] = body(stack)
+                if hop_readout:
+                    import sys
+                    sys.path.insert(0, str(root / "java" / "perf"))
+                    import hops
+                    clients = {r.command_id: {
+                        "window": "steady", "outcome": r.failure_kind or r.final_status,
+                        "sent_us": None if r.wall_submit_start_ns is None else r.wall_submit_start_ns // 1000,
+                        "answered_us": None if r.wall_submit_response_ns is None else r.wall_submit_response_ns // 1000,
+                    } for r in state['result'].counted if r.command_id}
+                    hops.collect(attempt.out, stack.sql, clients)
+                if java_kind:
+                    halves[side] = {**attempt.record, "image_set": "java"}
+                    if len(halves) == 2:
+                        perfkit.check_pair(halves["A"], halves["B"], view)
+                        halves.clear()
                 if closedloop.RULES['sampler_tail']:
                     sleep(SAMPLER_TAIL_SECONDS)
                 return 0
@@ -445,6 +465,43 @@ def make_run_side(perfkit, *, root, images, aa, run_process=None, pin=None, geta
             parameters=parameters,
             planned_digest=planned_digest,
         )
+        image_proof = None
+        if cell is not None:
+            kwargs["prereg_cell"] = cell
+        if java_kind:
+            document, digest = perfkit.read_prereg(prereg)
+            if digest != planned_digest:
+                raise closedloop.RunFailed("preregistration changed before the pair")
+            view = perfkit.cell_view(document, cell)
+            if view.get("kind") != java_kind:
+                raise closedloop.RunFailed("preregistered kind differs")
+            key, values = view["variant_key"], view["variants"]
+            perfkit.check_variant_key(key)
+            if java_kind == "java-only":
+                perfkit.check_group_variants(key, values)
+            if key != "image_set" and not perfkit._key_services(key):
+                raise closedloop.RunFailed("closed-loop Java variant needs Java options or image_set")
+            if view.get("two_commits", False) is not False:
+                if view["two_commits"] is not True or key != "image_set" or java_kind != "java-only":
+                    raise closedloop.RunFailed("two_commits requires a Java image_set comparison")
+                import json
+                docs = []
+                for letter in ("A", "B"):
+                    name = Path(values[letter]["images"])
+                    if name.is_absolute() or ".." in name.parts:
+                        raise closedloop.RunFailed("images must be repository relative")
+                    docs.append(json.loads((root / name).read_bytes()))
+                image_proof = perfkit._variants().check_images_variants(*docs, two_commits=True)
+            if key == "image_set":
+                source = Path(values[side]["images"])
+                if source.is_absolute() or ".." in source.parts:
+                    raise closedloop.RunFailed("images must be repository relative")
+            else:
+                source = Path(images)
+            kwargs.update(side="java", images=str(source), kind=java_kind, variant=side, pair=pair,
+                          n=pair_count, first=first,
+                          parameters=dict(parameters, pairs=pair_count, first=first),
+                          override_kwargs=perfkit._with_variant(view, {"variant": side}, "overrides"))
         try:
             code = perfkit.run_measurement(*args, **kwargs)
         except BaseException as error:

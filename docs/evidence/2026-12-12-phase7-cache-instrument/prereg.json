@@ -1,0 +1,288 @@
+{
+  "cells": {
+    "observers": {
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 402653184,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 536870912,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "control_api_mem_limit_mib": 384,
+        "gateway_mem_limit_mib": 512,
+        "jvm_settings": {
+          "control-api": {
+            "path": "java/perf/heap.jfc",
+            "sha256": "442834740e42c6122c5289cb0063a0e6be3d3593a92daa525267f7339abca510"
+          }
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "reads",
+        "observer_rate": 0.02,
+        "observers": 1000,
+        "pairs": 1,
+        "rate": 200,
+        "read_ids": 1000,
+        "sessions": 1000,
+        "steady_seconds": 30,
+        "warmup_seconds": 10
+      },
+      "variant_key": "java_opts_append.control-api",
+      "variants": {
+        "A": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCHeapSummary#enabled=true -Dfleetrelay.control-api.terminal-cache=false",
+        "B": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCHeapSummary#enabled=true -Dfleetrelay.control-api.terminal-cache=true"
+      }
+    },
+    "reads": {
+      "kind": "java-only",
+      "limits": {
+        "control-api": {
+          "cpuset": "0-1",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-1": {
+          "cpuset": "16",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-2": {
+          "cpuset": "17",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-3": {
+          "cpuset": "18",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "device-4": {
+          "cpuset": "19",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "dispatcher": {
+          "cpuset": "2-3",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-a": {
+          "cpuset": "4-5",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "gateway-b": {
+          "cpuset": "6-7",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 128
+        },
+        "migrate": {
+          "cpuset": "8-11",
+          "memory": 0,
+          "nano_cpus": 0,
+          "pids_limit": 0
+        },
+        "postgres": {
+          "cpuset": "8-11",
+          "memory": 536870912,
+          "nano_cpus": 2000000000,
+          "pids_limit": 0
+        },
+        "redis": {
+          "cpuset": "12-13",
+          "memory": 268435456,
+          "nano_cpus": 1000000000,
+          "pids_limit": 0
+        }
+      },
+      "overrides": {
+        "jvm_settings": {
+          "control-api": {
+            "path": "java/perf/heap.jfc",
+            "sha256": "442834740e42c6122c5289cb0063a0e6be3d3593a92daa525267f7339abca510"
+          }
+        }
+      },
+      "parameters": {
+        "first": "A",
+        "mode": "reads",
+        "pairs": 1,
+        "rate": 200,
+        "read_ids": 1000,
+        "sessions": 100,
+        "steady_seconds": 30,
+        "warmup_seconds": 10
+      },
+      "variant_key": "java_opts_append.control-api",
+      "variants": {
+        "A": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCHeapSummary#enabled=true -Dfleetrelay.control-api.terminal-cache=false",
+        "B": "-XX:FlightRecorderOptions:repository=/tmp/frj-jfr -XX:StartFlightRecording:name=frj,settings=none,maxsize=16m,+jdk.GCHeapSummary#enabled=true -Dfleetrelay.control-api.terminal-cache=true"
+      }
+    }
+  },
+  "cpusets": {
+    "control-api": "0-1",
+    "device-1": "16",
+    "device-2": "17",
+    "device-3": "18",
+    "device-4": "19",
+    "dispatcher": "2-3",
+    "gateway-a": "4-5",
+    "gateway-b": "6-7",
+    "migrate": "8-11",
+    "postgres": "8-11",
+    "redis": "12-13"
+  },
+  "fingerprint": "e4674dc385795ba97d4457cd8fbaf993e5480f31a81f06af95225534d786d7e6",
+  "image_ids": {
+    "fleetrelay-perf-control-api:go-e4674dc38579": "sha256:28dd164da132d63f8c48bc4a1d62c4f444c47f5f72e6fa2debed5b7316990c36",
+    "fleetrelay-perf-control-api:java-e4674dc38579": "sha256:df487347d893cfbbe56e2394606b212cbb9a3376cf99fcb6ee0816fce95dbc40",
+    "fleetrelay-perf-device-sim:go-e4674dc38579": "sha256:3724d28d7e54c2621a348534b29e0fc7658fae084daeafeb1045d862c8800f43",
+    "fleetrelay-perf-device-sim:java-e4674dc38579": "sha256:4cd1a7d5fdb8c764ec08b19e7200901492253372f74056da9d07bd07fb91b249",
+    "fleetrelay-perf-dispatcher:go-e4674dc38579": "sha256:86a9be905ed69be4def8d2d3115f77446afdc5c2a8107e508acfaabb2a024cb5",
+    "fleetrelay-perf-dispatcher:java-e4674dc38579": "sha256:e9a9e15b0fccadf177b6054bb1609dd91bc384bddb64aaa29ddfa88e3cba62a8",
+    "fleetrelay-perf-stream-gateway:go-e4674dc38579": "sha256:a0a3f99a133e243930c981a96cf20736e03d778306be38db435a7230b8d0ac86",
+    "fleetrelay-perf-stream-gateway:java-e4674dc38579": "sha256:c36971cb8ffc58e124bdc783077e39d88f51aa2246eb0065060881ad894d19f3"
+  },
+  "limits": {
+    "control-api": {
+      "cpuset": "0-1",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-1": {
+      "cpuset": "16",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-2": {
+      "cpuset": "17",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-3": {
+      "cpuset": "18",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "device-4": {
+      "cpuset": "19",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "dispatcher": {
+      "cpuset": "2-3",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-a": {
+      "cpuset": "4-5",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "gateway-b": {
+      "cpuset": "6-7",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 128
+    },
+    "migrate": {
+      "cpuset": "8-11",
+      "memory": 0,
+      "nano_cpus": 0,
+      "pids_limit": 0
+    },
+    "postgres": {
+      "cpuset": "8-11",
+      "memory": 536870912,
+      "nano_cpus": 2000000000,
+      "pids_limit": 0
+    },
+    "redis": {
+      "cpuset": "12-13",
+      "memory": 268435456,
+      "nano_cpus": 1000000000,
+      "pids_limit": 0
+    }
+  }
+}

@@ -27,6 +27,7 @@ final class CommandTracker {
         final Instant actualSend;
         final boolean probe;
         volatile Instant received;
+        boolean receiptRecorded;
         volatile boolean timedOut;
         volatile boolean ackDone;
 
@@ -44,6 +45,7 @@ final class CommandTracker {
      */
     boolean acceptLateReceipt;
 
+    final PerCommandRecords records;
     private final LatencyRecorder recorder;
     private final long timeoutMs;
     private volatile boolean frozen;
@@ -54,6 +56,11 @@ final class CommandTracker {
     private final List<String> ackIds = new ArrayList<>();
 
     CommandTracker(LatencyRecorder recorder, long timeoutMs) {
+        this(recorder, timeoutMs, null);
+    }
+
+    CommandTracker(LatencyRecorder recorder, long timeoutMs, PerCommandRecords records) {
+        this.records = records;
         this.recorder = recorder;
         this.timeoutMs = timeoutMs;
         for (int i = 0; i < stripes.length; i++) {
@@ -62,9 +69,16 @@ final class CommandTracker {
     }
 
     Sample track(String id, Instant intended, Instant actualSend, boolean probe) {
+        return track(id, intended, actualSend, probe, null);
+    }
+
+    Sample track(String id, Instant intended, Instant actualSend, boolean probe, Instant answered) {
         Sample sample = new Sample(id, intended, actualSend, probe);
         synchronized (stripe(id)) {
             Sample prior = byId.putIfAbsent(id, sample);
+            if (records != null && !probe) {
+                records.accepted(id, intended, actualSend, answered, recorder.warmup(intended), prior != null);
+            }
             if (prior != null) {
                 recorder.noteError("duplicate_command", intended);
                 if (!probe) {
@@ -85,6 +99,9 @@ final class CommandTracker {
             return;
         }
         synchronized (stripe(id)) {
+            if (records != null) {
+                records.receipt(id, received);
+            }
             Sample sample = byId.get(id);
             if (sample == null) {
                 early.putIfAbsent(id, received);
@@ -240,10 +257,23 @@ final class CommandTracker {
         }
         sample.received = received;
         if (recorder.recordReceipt(sample.id, sample.intended, sample.actualSend, received)) {
+            sample.receiptRecorded = true;
             synchronized (receiptIds) {
                 receiptIds.add(sample.id);
             }
         }
+    }
+
+    /** Called after freeze. "unresolved" is left only by a run that stopped early; it breaks the count identity. */
+    String outcome(String id) {
+        Sample s = byId.get(id);
+        if (s.timedOut) {
+            return "timeout";
+        }
+        if (s.received == null) {
+            return "unresolved";
+        }
+        return s.receiptRecorded ? "received" : "receipt_less_failure";
     }
 
     private Object stripe(String id) {

@@ -12,6 +12,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -47,14 +48,26 @@ class DispatcherThreadModelPlatformIT {
 
     @Test
     void heldProbesRunOnThePlatformPoolsAndOnlyHelpersStayVirtual(@TempDir Path dir) throws Exception {
+        checkThreadModel(dir, false);
+    }
+
+    @Test
+    void enabledListenerStaysVirtualWithPlatformRequestWorkers(@TempDir Path dir) throws Exception {
+        checkThreadModel(dir, true);
+    }
+
+    private void checkThreadModel(Path dir, boolean listen) throws Exception {
         try (PrivateDb db = PrivateDb.open(); PrivateRedis redis = PrivateRedis.start();
                 FreezingTcpProxy proxy = FreezingTcpProxy.open(upstream(db.dsn))) {
             int port = FreePort.ephemeral();
             String via = Support.retarget(db.dsn, "127.0.0.1", proxy.listenAddress().getPort());
-            Process child = start(dir, via, redis.address, port);
+            Process child = start(dir, via, redis.address, port, listen);
             ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor();
             try {
                 awaitHealthy(child, dir, port);
+                if (listen) {
+                    awaitSubscription(db);
+                }
                 proxy.freeze();
                 List<CompletableFuture<HttpResponse<String>>> held = new ArrayList<>();
                 for (int i = 0; i < HELD_READYZ; i++) {
@@ -80,9 +93,11 @@ class DispatcherThreadModelPlatformIT {
                 assertThat(dump.matching(t -> t.virtual() && t.name().equals("ctx-call")))
                         .as("each held store call's I/O stays on a virtual Ctx.call worker (AM1)")
                         .hasSizeGreaterThanOrEqualTo(HELD_READYZ);
+                assertThat(dump.matching(t -> t.name().equals("dispatcher-listen")))
+                        .hasSize(listen ? 1 : 0).allMatch(ThreadInventory.Entry::virtual);
                 assertThat(dump.virtualThreads().stream().map(ThreadInventory.Entry::name)
                         .filter(name -> !VIRTUAL_ALLOWED.contains(name) && !name.startsWith("pg-connect-")
-                                && !jdkPoller(name))
+                                && !(listen && name.equals("dispatcher-listen")) && !jdkPoller(name))
                         .toList())
                         .as("virtual threads that are not helper or lifecycle threads").isEmpty();
                 assertThat(dump.matching(t -> t.virtual() && t.name().isEmpty()))
@@ -98,19 +113,52 @@ class DispatcherThreadModelPlatformIT {
         }
     }
 
+    private static void awaitSubscription(PrivateDb db) throws InterruptedException {
+        // Start the challenge only after the real worker has overwritten its LISTEN with a heartbeat.
+        int listenerPid = awaitListenerHeartbeat(db);
+        int senderPid = db.jdbc.sql("SELECT pg_backend_pid() FROM pg_notify(?, '')")
+                .param(ChildListenerWitness.CHANNEL).query(Integer.class).single();
+        assertThat(HalfOpenRig.await(Instant.now().plusSeconds(10), () -> db.jdbc.sql("""
+                SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname=current_database() AND pid=? AND application_name=?)
+                """).param(listenerPid).param(ChildListenerWitness.receipt(senderPid)).query(Boolean.class).single()))
+                .as("listener backend %d received the notification from backend %d", listenerPid, senderPid)
+                .isPresent();
+    }
+
+    private static int awaitListenerHeartbeat(PrivateDb db) throws InterruptedException {
+        long until = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        do {
+            List<Integer> listeners = db.jdbc.sql("""
+                    SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND application_name=?
+                    AND state='idle' AND query='SELECT 1'
+                    """).param(ChildListenerWitness.APPLICATION).query(Integer.class).list();
+            if (!listeners.isEmpty()) {
+                assertThat(listeners).as("one child listener after its heartbeat").hasSize(1);
+                return listeners.getFirst();
+            }
+            Thread.sleep(50);
+        } while (System.nanoTime() - until < 0);
+        throw new AssertionError("child listener never completed its heartbeat");
+    }
+
     /** The JDK's own pollers for virtual-thread socket I/O (they exist whenever a virtual thread does I/O). */
     private static boolean jdkPoller(String name) {
         return name.startsWith("SubPoller-") || name.endsWith("-Poller") || name.startsWith("Read-Poller")
                 || name.startsWith("Write-Poller");
     }
 
-    private static Process start(Path dir, String dsn, String redis, int port) throws Exception {
+    private static Process start(Path dir, String dsn, String redis, int port, boolean listen) throws Exception {
         String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
         List<String> command = new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         String threads = Support.threadOpts();
         if (!threads.isEmpty()) {
             command.add(threads);
+        }
+        if (listen) {
+            command.add("-Dfleetrelay.dispatcher.listen-notify=true");
+            command.add("-Dfleetrelay.store.notify-on-create=true");
         }
         command.add("-Dfleetrelay.test.dump-dir=" + dir.toAbsolutePath());
         command.add("-Djava.io.tmpdir=" + dir.toAbsolutePath());
