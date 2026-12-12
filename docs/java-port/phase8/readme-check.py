@@ -4,8 +4,10 @@
 Run from anywhere with `python3 -B docs/java-port/phase8/readme-check.py --base <commit>`.
 
 The two sections are bounded by rendered top-level headings. Check their tracked links, the
-inventory row and source fingerprint of each deviation, the module list, and the pending
-measurement matrix. Compare the original bytes outside those sections to the base README.
+inventory row and source fingerprint of each deviation, the module list, and the measurement
+matrix: a phase-4 cell quotes the phase-4 report under the report's figure markers, a later cell
+links to its phase's documents, and --final accepts no pending cell and no open place. Compare
+the original bytes outside those sections to the base README.
 
 --print-table writes a draft with TODO summaries for new or changed inventory text and exits
 1 until each TODO is replaced. It preserves summaries whose source fingerprints still match.
@@ -30,8 +32,9 @@ MARKDOWN = MarkdownIt("commonmark", {"linkify": True}).enable(["table", "linkify
 SECTIONS = ("## Java implementation and harness", "## Java service image")
 INVENTORY = "docs/java-port/contract-inventory.md"
 RESULTS_NOTE = (
-    "The performance phases fill this table; every cell stays pending until its phase's report is committed. "
-    "The Go results earlier in this README stay where they are and are not repeated here."
+    "Each filled cell links to the document its figures come from. The first eleven rows compare Go with Java (phase 4). "
+    "The other rows compare variants of the Java services with each other (phases 5 to 7). "
+    "The Go results earlier in this README come from other runs and are not repeated here."
 )
 RESULTS_BY_PHASE = {
     4: (
@@ -51,24 +54,38 @@ RESULTS_BY_PHASE = {
         "Garbage collector: G1 against generational ZGC (p99/p99.9, pauses)",
         "Threads: virtual against platform threads (memory per session, sessions before the p99 limit)",
         "Virtual-thread pinning: Java 21 against Java 25",
-        "Container memory: smallest configuration that passes the lab in 256 MiB",
+        "Container memory at 1,000 device sessions: smallest limits, and a heap that fits 256 MiB",
         "Startup: plain JVM, CDS and AOT cache (start to `/readyz`, first command)",
         "JMH micro-benchmarks: Struct/JSON conversion, command fingerprint, outbound queue under contention",
     ),
     6: (
         "Per-hop latency breakdown, accept to acknowledgement commit",
         "Candidate A: PostgreSQL LISTEN/NOTIFY wakes the dispatcher",
-        "Candidate B: acknowledgement callbacks over pooled HTTP/1.1 keep-alive against HTTP/2",
-        "Candidate C: XREADGROUP block time, batch size and one reader per stream",
+        "Candidate B: gateway callbacks over pooled HTTP/1.1 keep-alive connections",
+        "Candidate C: XAUTOCLAIM on its own schedule, off the stream read path",
     ),
     7: (
         "Terminal-command cache in control-api (hit rate, database queries per second, read p99)",
         "Gateway status polling with 1,000 observers, before and after the cache",
-        "Status push over Redis pub/sub instead of polling (a design change, recorded separately)",
-        "Short-TTL cache for `GET /v1/devices`",
     ),
 }
-STATUS_CLASSES = ("accepted", "documented", "closed", "open")
+STATUS_CLASSES = ("accepted", "documented", "option", "closed", "open")
+# Reports whose figure markers a filled Results cell must quote, by phase: the report and the figure sources its cells
+# may cite. Phase 4: the Go-against-Java sources of the report's check (docs/evidence/2026-12-07-phase4-report/check.py,
+# `SOURCES` of class GJ); its Java-only StoreBound source (p4-7) never fills a Go-and-Java row. A filled cell of a
+# phase that is not listed needs only a link to its phase's documents.
+REPORTS = {
+    4: ("docs/java-port/phase4/report.md", ("p4-2", "p4-4", "p4-5")),
+}
+# The figure-marker grammar of the report checks, copied from docs/evidence/2026-12-07-phase4-report/check.py
+# (test_readme_check.py keeps the copies equal): a number followed by the marker naming its source figure, and a
+# verdict text between a text marker and its end.
+F_MARK = re.compile(r"(?P<num>[−+-]?\d[\d,]*(?:\.\d+)?)<!--f (?P<src>\S+) (?P<path>\S+?) (?P<unit>\S+?)-->")
+T_MARK = re.compile(r"<!--t (?P<src>\S+) (?P<path>\S+?)-->(?P<text>.*?)<!--/t-->")
+ANY_MARK = re.compile(r"<!--[ft] ")
+LINK_TARGET = re.compile(r"\]\(([^)\s]*)\)")
+# A marked place for a figure whose measurement has not finished, for example `__P5-9 CDS saving__`.
+OPEN_PLACE = re.compile(r"__[^_|]+__")
 
 
 class UsageError(Exception):
@@ -249,7 +266,7 @@ def status_class(status):
     # parenthesis that follows the status word wins over the status word.
     if re.match(r"\w+ \(open\b", s):
         return "open"
-    for c in ("closed", "accepted", "documented"):
+    for c in ("closed", "accepted", "documented", "option"):
         if s.startswith(c):
             return c
     if s.startswith("open") or re.search(r"\bopen\b", s):
@@ -461,31 +478,108 @@ def check_links(repo, readme, sections):
     return errors, count
 
 
-def check_results(java):
+def report_marks(repo, report, cache):
+    """{("f", source, path, unit) or ("t", source, path): the strings the report prints there}, or None."""
+    if report not in cache:
+        source = repo / report
+        marks = None
+        if source.is_file():
+            marks = {}
+            for line in source.read_text(encoding="utf-8").split("\n"):
+                for m in F_MARK.finditer(line):
+                    marks.setdefault(("f", m["src"], m["path"], m["unit"]), set()).add(m["num"])
+                for m in T_MARK.finditer(line):
+                    marks.setdefault(("t", m["src"], m["path"]), set()).add(m["text"])
+        cache[report] = marks
+    return cache[report]
+
+
+def check_filled(repo, label, phase, cell, cache):
+    """Failures of a filled Results cell. A cell of a phase in REPORTS quotes that report: every number in it is
+    followed by the report's figure marker and is a string the report prints under that marker (the report's own
+    check recomputes the report's numbers from the raw files; this check does not), every verdict is a text marker
+    with the report's text, every marker names a source the phase may cite, and the cell links to the report or to
+    evidence. A cell of another phase links to that phase's documents or to evidence."""
+    where = f"results: {label!r}"
+    targets = [t.partition("#")[0].partition("?")[0] for t in LINK_TARGET.findall(cell)]
+    if phase not in REPORTS:
+        own = f"docs/java-port/phase{phase}/"
+        if any(t.startswith((own, "docs/evidence/")) for t in targets):
+            return []
+        return [f"{where}: a filled cell links to a file under {own} or docs/evidence/"]
+    report, sources = REPORTS[phase]
+    marks = report_marks(repo, report, cache)
+    if marks is None:
+        return [f"{where}: {report} is missing or not a file in the working tree"]
+    errors = []
+    found = [("f", m) for m in F_MARK.finditer(cell)] + [("t", m) for m in T_MARK.finditer(cell)]
+    if len(ANY_MARK.findall(cell)) != len(found):
+        errors.append(f"{where}: a figure marker does not parse "
+                      f"(want <number><!--f source path unit--> or <!--t source path-->text<!--/t-->)")
+    if not any(kind == "f" for kind, _ in found):
+        errors.append(f"{where}: a filled cell quotes at least one marked number from {report}")
+    for kind, m in found:
+        if m["src"] not in sources:
+            errors.append(f"{where}: marker source {m['src']} is not one phase {phase} may cite "
+                          f"({', '.join(sources)})")
+            continue
+        key = ("f", m["src"], m["path"], m["unit"]) if kind == "f" else ("t", m["src"], m["path"])
+        value = m["num"] if kind == "f" else m["text"]
+        printed = marks.get(key)
+        if printed is None:
+            errors.append(f"{where}: {report} has no marker {' '.join(key[1:])}")
+        elif value not in printed:
+            errors.append(f"{where}: {value!r} under {' '.join(key[1:])}, but {report} prints "
+                          f"{' or '.join(repr(p) for p in sorted(printed))} there")
+    rest = LINK_TARGET.sub("]", T_MARK.sub(" ", F_MARK.sub(" ", cell)))
+    if re.search(r"\d", rest):
+        errors.append(f"{where}: a number without a figure marker")
+    if not any(t == report or t.startswith("docs/evidence/") for t in targets):
+        errors.append(f"{where}: a filled cell links to {report} or to a file under docs/evidence/")
+    return errors
+
+
+def check_results(repo, java, final=False):
+    """Each Results cell is 'pending (phase N)' or filled (check_filled). A filled cell with an open place counts as
+    pending. --final: none pending."""
+    counts = {"rows": 0, "filled": 0, "pending": 0}
     sub, n = subsection(java, "Results")
     if sub is None:
-        return [f"results: {n} '### Results' subsections in the Java sections (want 1)"], 0
+        return [f"results: {n} '### Results' subsections in the Java sections (want 1)"], counts
     ts = tables(sub)
     if len(ts) != 1:
-        return [f"results: {len(ts)} tables under '### Results' (want 1)"], 0
+        return [f"results: {len(ts)} tables under '### Results' (want 1)"], counts
     header, body, at = ts[0]
-    expected = {label: f"pending (phase {phase})" for phase, labels in RESULTS_BY_PHASE.items()
-                for label in labels}
-    errors = []
+    counts["rows"] = len(body)
+    expected = {label: phase for phase, labels in RESULTS_BY_PHASE.items() for label in labels}
+    errors, cache = [], {}
     if header != ["measurement", "result"]:
         errors.append(f"results: unexpected header {header}")
     for cells in body:
-        value = expected.pop(cells[0], None)
-        if value is None:
+        phase = expected.pop(cells[0], None)
+        if phase is None:
             errors.append(f"results: duplicate or unexpected measurement {cells[0]!r}")
-        elif cells[1:] != [value]:
-            errors.append(f"results: {cells[0]!r} requires exactly one value, {value!r}")
+            continue
+        pending = f"pending (phase {phase})"
+        if len(cells) != 2 or not cells[1] or (cells[1] != pending and cells[1].startswith("pending")):
+            errors.append(f"results: {cells[0]!r} requires exactly one value, {pending!r} "
+                          f"or figures with a link to their source")
+        elif cells[1] == pending:
+            counts["pending"] += 1
+            if final:
+                errors.append(f"results: {cells[0]!r} is pending (phase {phase}); --final requires every cell filled")
+        else:
+            places = OPEN_PLACE.findall(cells[1])
+            counts["pending" if places else "filled"] += 1
+            if places and final:
+                errors.append(f"results: {cells[0]!r} has open places: {', '.join(places)}")
+            errors += check_filled(repo, cells[0], phase, cells[1], cache)
     for label in expected:
         errors.append(f"results: missing measurement {label!r}")
     prose = sub[:at] + sub[at + 2 + len(body):]
     if " ".join(" ".join(prose).split()) != RESULTS_NOTE:
-        errors.append("results: only the pending-results note and the planned measurements belong here")
-    return errors, len(body)
+        errors.append("results: only the results note and the planned measurements belong here")
+    return errors, counts
 
 
 def check_modules(repo, java):
@@ -551,6 +645,8 @@ def main():
     ap.add_argument("--repo", help="repository root (default: the checkout holding this script)")
     ap.add_argument("--print-table", action="store_true",
                     help="print the Behaviour differences table generated from the inventory and exit")
+    ap.add_argument("--final", action="store_true",
+                    help="also require every Results cell to be filled (for the package that fills the last rows)")
     args = ap.parse_args()
     repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parents[3]
     try:
@@ -567,7 +663,7 @@ def main():
             errors += check_differences(repo, java)
             link_errors, counts["links"] = check_links(repo, readme, sections)
             errors += link_errors
-            result_errors, counts["results rows"] = check_results(java)
+            result_errors, counts["results"] = check_results(repo, java, args.final)
             errors += result_errors
             errors += check_modules(repo, java)
     except UsageError as e:
@@ -579,8 +675,10 @@ def main():
         print(f"readme-check: {len(errors)} failure(s)")
         return 1
     _, rows = inventory_rows(repo)
+    r = counts["results"]
     print(f"readme-check: ok (outside the Java sections equal to {args.base}; {len(rows)} section-16 ids, "
-          f"{counts['links']} links, {counts['results rows']} results rows, modules match java/pom.xml)")
+          f"{counts['links']} links, {r['rows']} results rows ({r['filled']} filled, {r['pending']} pending), "
+          f"modules match java/pom.xml)")
     return 0
 
 
