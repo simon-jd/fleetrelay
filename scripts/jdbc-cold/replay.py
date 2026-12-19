@@ -33,21 +33,25 @@ def main():
     parser.add_argument("revision")
     parser.add_argument("mode", choices=["default", "platform"])
     parser.add_argument("--rounds", type=int, default=200)
+    parser.add_argument("--warmup", type=int, default=8)
+    parser.add_argument("--cooldown", type=int, default=4)
     args = parser.parse_args()
-    if args.rounds < 1:
-        parser.error("--rounds must be positive")
+    if args.rounds < 1 or args.warmup < 0 or args.cooldown < 0:
+        parser.error("use positive measured counts and nonnegative warmup/cooldown counts")
+    total = args.warmup + args.rounds + args.cooldown
     repo = Path(__file__).resolve().parents[2]
     revision = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", args.revision + "^{commit}"], cwd=repo, text=True
     ).strip()
-    print("JDBC_REPLAY", revision, args.mode, args.rounds, platform.system(), platform.release(), platform.machine(),
+    print("JDBC_REPLAY", revision, args.mode, args.rounds, args.warmup, args.cooldown,
+          platform.system(), platform.release(), platform.machine(),
           flush=True)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         sources = subprocess.check_output(["git", "archive", revision, "api", "java", "migrations"], cwd=repo)
         subprocess.run(["tar", "-xf", "-"], input=sources, cwd=root, check=True)
         module = root / "java/fleetrelay-store"
-        instrument(module / "src/test/java/dev/fleetrelay/store/StoreHalfOpenIT.java", args.rounds)
+        instrument(module / "src/test/java/dev/fleetrelay/store/StoreHalfOpenIT.java", total)
         klass = "StoreHalfOpenPlatformIT" if args.mode == "platform" else "StoreHalfOpenIT"
         command = ["java/scripts/mvn", "-B", "-pl", "fleetrelay-store", "-am",
                    "-Dtest=" + klass + "#twoStoresConnectingAtOnceTrackTheirOwnSockets",
@@ -63,9 +67,9 @@ def main():
                 rows.append(line)
             if line.startswith(("JDBC_", "[ERROR]")) or "Tests run:" in line or "Connection is not available" in line:
                 print(line)
-        if len(rows) != args.rounds:
+        if len(rows) != total:
             print(result.stdout[-1800:])
-            raise SystemExit(f"expected {args.rounds} measured rounds, got {len(rows)}")
+            raise SystemExit(f"expected {total} total rounds, got {len(rows)}")
         raise SystemExit(result.returncode)
 
 

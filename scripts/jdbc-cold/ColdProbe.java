@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 /** Observe the real two-store test only in a disposable copy. Never mutate pool fields. */
 final class ColdProbe {
     private final long[] nanos = new long[8];
+    private final long[] finished = new long[8];
     private long start;
 
     Connection borrow(PostgresStore store, int index) throws SQLException {
@@ -18,7 +19,9 @@ final class ColdProbe {
         try {
             return store.dataSource().getConnection();
         } finally {
-            nanos[index] = System.nanoTime() - before;
+            long end = System.nanoTime();
+            nanos[index] = end - before;
+            finished[index] = end - start;
         }
     }
 
@@ -56,6 +59,7 @@ final class ColdProbe {
     }
 
     void report(int failures) {
+        System.out.println("JDBC_BATCH " + Arrays.stream(finished).max().orElseThrow());
         System.out.println("JDBC_ROUND " + failures + " " + Arrays.toString(nanos));
     }
 }
