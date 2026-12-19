@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 )
 
 const maxJournalEntries = 10000
+const maxJournalBytes = 16 << 20
 
 type cachedResult struct {
 	Result      fleetrelayv1.AckResult `json:"result"`
@@ -44,6 +46,7 @@ type deviceState struct {
 	path     string
 	lock     *os.File
 	failed   bool
+	members  []byte // append-only JSON object members, protected by mu
 }
 
 func newDeviceState() *deviceState {
@@ -74,7 +77,8 @@ func openDeviceState(path, device string) (*deviceState, error) {
 		return nil, err
 	}
 	defer f.Close()
-	decoder := json.NewDecoder(io.LimitReader(f, 16<<20))
+	limited := &io.LimitedReader{R: f, N: maxJournalBytes + 1}
+	decoder := json.NewDecoder(limited)
 	decoder.DisallowUnknownFields()
 	err = decoder.Decode(&s.snapshot)
 	if err == nil {
@@ -84,7 +88,11 @@ func openDeviceState(path, device string) (*deviceState, error) {
 		}
 	}
 	if err == nil {
-		err = validateSnapshot(s.snapshot, device)
+		if limited.N == 0 {
+			err = errors.New("journal exceeds size limit")
+		} else {
+			err = validateSnapshot(s.snapshot, device)
+		}
 	}
 	if err != nil {
 		s.Close()
@@ -185,27 +193,60 @@ func (s *deviceState) execute(ctx context.Context, device string, generation uin
 	ack.Result, ack.Detail = fleetrelayv1.AckResult_ACK_RESULT_SUCCEEDED, "executed by deterministic simulator"
 	next := s.snapshot
 	next.LastSeq, next.LeaseEpoch, next.Effects = c.DeviceSequence, c.LeaseEpoch, next.Effects+1
-	next.Executed = make(map[string]cachedResult, len(s.snapshot.Executed)+1)
-	for id, result := range s.snapshot.Executed {
-		next.Executed[id] = result
-	}
-	next.Executed[c.CommandId] = cachedResult{Result: ack.Result, Detail: ack.Detail, Fingerprint: fingerprint, Sequence: c.DeviceSequence, LeaseEpoch: c.LeaseEpoch}
+	result := cachedResult{Result: ack.Result, Detail: ack.Detail, Fingerprint: fingerprint, Sequence: c.DeviceSequence, LeaseEpoch: c.LeaseEpoch}
 	if s.path != "" {
-		if err := persistSnapshot(s.path, next); err != nil {
-			// Rename may have succeeded before a later sync failed. Never execute
-			// again from stale in-memory state after an ambiguous disk outcome.
+		members, err := s.appendMember(c.CommandId, result)
+		if err == nil {
+			err = persistSnapshot(s.path, next, members)
+		}
+		if err != nil {
+			// Rename may already have committed. Reopen before another execution.
 			s.failed = true
 			return nil, false, err
 		}
+		s.members = members
 	}
+	// All readers hold mu. No map mutation is visible before durable commit.
+	next.Executed[c.CommandId] = result
 	s.snapshot = next
 	return ack, true, nil
 }
 
-func persistSnapshot(path string, snapshot journalSnapshot) error {
-	b, err := json.Marshal(snapshot)
+// Values in Executed never change. Encode the existing map once on the
+// first new write after opening, then append just the new key and result.
+// Returned bytes may share spare capacity but never change the committed
+// prefix. The next snapshot is still a complete version-1 JSON document.
+func (s *deviceState) appendMember(id string, result cachedResult) ([]byte, error) {
+	members := s.members
+	if members == nil && len(s.snapshot.Executed) > 0 {
+		raw, err := json.Marshal(s.snapshot.Executed)
+		if err != nil {
+			return nil, err
+		}
+		members = raw[1 : len(raw)-1]
+	}
+	item, err := json.Marshal(map[string]cachedResult{id: result})
+	if err != nil {
+		return nil, err
+	}
+	if len(members) > 0 {
+		members = append(members, ',')
+	}
+	return append(members, item[1:len(item)-1]...), nil
+}
+
+func persistSnapshot(path string, snapshot journalSnapshot, members []byte) error {
+	snapshot.Executed = map[string]cachedResult{}
+	header, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
+	}
+	// Fail closed if a schema change moves the last field.
+	if !bytes.HasSuffix(header, []byte(`"executed":{}}`)) {
+		return errors.New("unexpected journal header")
+	}
+	if len(header)+len(members) > maxJournalBytes {
+		return errors.New("journal exceeds size limit")
 	}
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".fleetrelay-journal-*")
@@ -213,7 +254,12 @@ func persistSnapshot(path string, snapshot journalSnapshot) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(b); err == nil {
+	for _, part := range [][]byte{header[:len(header)-2], members, header[len(header)-2:]} {
+		if _, err = f.Write(part); err != nil {
+			break
+		}
+	}
+	if err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
