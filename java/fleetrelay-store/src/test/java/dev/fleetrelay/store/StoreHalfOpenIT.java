@@ -34,9 +34,13 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -272,6 +276,47 @@ class StoreHalfOpenIT {
         }
         for (Connection c : conns) {
             c.close();
+        }
+    }
+
+    // A cold pool occasionally left one borrower waiting at three live sockets with a limit of four.
+    // Each repetition has its own test instance, database schema and pair of new pools.
+    @RepeatedTest(24)
+    void coldPoolHandoffsCannotStrandTheLastBorrower() throws Exception {
+        twoStoresConnectingAtOnceTrackTheirOwnSockets();
+    }
+
+    @Test
+    void aFullPoolReusesItsSingleSocketAcrossWaitingBorrowers() throws Exception {
+        PostgresTestSupport pg = keep(PostgresTestSupport.create());
+        PostgresStore store = keep(PostgresStore.open(pg.dsn + "&pool_max_conns=1", bounds(BOUND, BOUND)));
+        HikariDataSource ds = (HikariDataSource) store.dataSource();
+        var pool = ds.getHikariPoolMXBean();
+        List<Future<Socket>> waiting = new ArrayList<>();
+        try (var workers = Executors.newFixedThreadPool(4)) {
+            Socket original;
+            try (Connection holder = ds.getConnection()) {
+                original = liveSocket(holder);
+                for (int i = 0; i < 4; i++) {
+                    waiting.add(workers.submit(() -> {
+                        try (Connection borrowed = ds.getConnection()) {
+                            assertThat(selectOne(borrowed)).isEqualTo(1);
+                            return liveSocket(borrowed);
+                        }
+                    }));
+                }
+                long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ds.getConnectionTimeout()) / 2;
+                while (pool.getThreadsAwaitingConnection() < 4 && System.nanoTime() < until) {
+                    Thread.sleep(1);
+                }
+                assertThat(pool.getThreadsAwaitingConnection()).isEqualTo(4);
+                assertThat(pool.getTotalConnections()).isEqualTo(1);
+            }
+            for (var result : waiting) {
+                assertThat(result.get(3, TimeUnit.SECONDS)).isSameAs(original);
+            }
+            assertThat(pool.getTotalConnections()).isEqualTo(1);
+            assertThat(pool.getThreadsAwaitingConnection()).isZero();
         }
     }
 
