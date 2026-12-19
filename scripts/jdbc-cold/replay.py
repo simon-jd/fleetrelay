@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 
-def instrument(path, count):
+def instrument(path, count, reorder):
     source = path.read_text()
     start = source.index("@Test\n    void twoStoresConnectingAtOnceTrackTheirOwnSockets()")
     end = source.index("\n    }", start)
@@ -24,6 +24,10 @@ def instrument(path, count):
         if body.count(before) != 1:
             raise RuntimeError(f"review test change before instrumenting {before}")
         body = body.replace(before, after)
+    if reorder:
+        body = body.replace("ColdProbe probe =", "ReorderProbe gate = new ReorderProbe(a);\n        ColdProbe probe =")
+        body = body.replace("probe.report(", "gate.report();\n        probe.report(")
+        (path.parent / "ReorderProbe.java").write_bytes(Path(__file__).with_name("ReorderProbe.java").read_bytes())
     path.write_text(source[:start] + body + source[end:])
     (path.parent / "ColdProbe.java").write_bytes(Path(__file__).with_name("ColdProbe.java").read_bytes())
 
@@ -35,6 +39,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=200)
     parser.add_argument("--warmup", type=int, default=8)
     parser.add_argument("--cooldown", type=int, default=4)
+    parser.add_argument("--reorder", action="store_true", help="inject out-of-order Hikari callbacks in pool A")
     args = parser.parse_args()
     if args.rounds < 1 or args.warmup < 0 or args.cooldown < 0:
         parser.error("use positive measured counts and nonnegative warmup/cooldown counts")
@@ -51,7 +56,7 @@ def main():
         sources = subprocess.check_output(["git", "archive", revision, "api", "java", "migrations"], cwd=repo)
         subprocess.run(["tar", "-xf", "-"], input=sources, cwd=root, check=True)
         module = root / "java/fleetrelay-store"
-        instrument(module / "src/test/java/dev/fleetrelay/store/StoreHalfOpenIT.java", total)
+        instrument(module / "src/test/java/dev/fleetrelay/store/StoreHalfOpenIT.java", total, args.reorder)
         klass = "StoreHalfOpenPlatformIT" if args.mode == "platform" else "StoreHalfOpenIT"
         command = ["java/scripts/mvn", "-B", "-pl", "fleetrelay-store", "-am",
                    "-Dtest=" + klass + "#twoStoresConnectingAtOnceTrackTheirOwnSockets",

@@ -10,6 +10,12 @@ esac
 cd "$(dirname "$0")/../.."
 baseline=af0c2bc2a5e62e0ddc203b9f867b6b7f5769346f
 candidate=b3db71445fd9ecb6cc1075699de0ca70808c0ac1
+phases=(--rounds 200 --warmup 8 --cooldown 4)
+case "${2:-}" in
+  "") ;;
+  --reorder) phases=(--rounds 16 --warmup 2 --cooldown 2 --reorder) ;;
+  *) exit 2 ;;
+esac
 failed=0
 for mode in default platform; do
   for arm in "${order[@]}"; do
@@ -17,7 +23,7 @@ for mode in default platform; do
     if [[ "$arm" = B ]]; then revision=$candidate; fi
     echo "JDBC_ARM $pair $mode $arm"
     status=0
-    python3 scripts/jdbc-cold/replay.py "$revision" "$mode" --rounds 200 --warmup 8 --cooldown 4 || status=$?
+    python3 scripts/jdbc-cold/replay.py "$revision" "$mode" "${phases[@]}" || status=$?
     echo "JDBC_STATUS $status"
     if ((status)); then failed=1; fi
   done
