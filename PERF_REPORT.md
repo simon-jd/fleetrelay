@@ -59,3 +59,9 @@ The Go/Java comparison requires Linux amd64 for the simulator's POSIX file locks
 go test -race -count=1 ./cmd/device-sim
 FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -pl device-sim,loadgen,fleetrelay-it -am '-Dtest=Journal*Test,PythonChecksTest,TestMappingTest' -Dsurefire.failIfNoSpecifiedTests=false test
 ~~~
+
+## Java PostgreSQL connection ownership
+
+A separate [cold-pool study](docs/evidence/jdbc-cold/REPORT.md) investigated a CI timeout with idle creator threads and an unserved borrower. The Java store now rechecks pending demand on successful checkout when the pool has spare capacity. The original 1,500 ms borrow deadline, pool limits and shutdown behavior remain in force.
+
+In six paired runs across both store thread models, 5 of 19,200 natural checkouts timed out before the change and 0 of 19,200 after it. Only two machines observed a failure. Natural timing differences were mixed. In a separate test that delayed Hikari notifications, timeouts fell from 179 to 0 in 1,536 attempts per arm, with fewer misses on all six runners. The [full store test run](https://github.com/simon-jd/fleetrelay/actions/runs/50553493553/job/155987606322) passed all 284 store cases.
