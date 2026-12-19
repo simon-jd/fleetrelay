@@ -224,7 +224,17 @@ public final class PostgresStore implements Store, AutoCloseable {
         @Override
         public Connection getConnection() throws SQLException {
             wake();
-            return super.getConnection();
+            Connection connection = super.getConnection();
+            // ConcurrentBag can notify creators out of order with an earlier waiter count.
+            // Recheck demand after a successful handoff so an underfilled pool cannot strand
+            // the last waiter. Hikari compares demand with its queue and rechecks before dialing.
+            if (getHikariPoolMXBean() instanceof HikariPool pool) {
+                int waiting = pool.getThreadsAwaitingConnection();
+                if (waiting > 0 && pool.getTotalConnections() < getMaximumPoolSize() && !isClosed()) {
+                    pool.addBagItem(waiting);
+                }
+            }
+            return connection;
         }
 
         private void wake() {
