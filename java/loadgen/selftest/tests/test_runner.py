@@ -161,8 +161,31 @@ def _records():
     }
 
 
+def fixture_pin(available):
+    """Use the lab pin where possible and reserve a negative-control CPU on small runners."""
+    if set(runner.PIN_CPUS) <= available:
+        return list(runner.PIN_CPUS)
+    count = min(len(runner.PIN_CPUS), max(1, len(available) - 1))
+    return sorted(available)[:count]
+
+
+class FixturePinTest(unittest.TestCase):
+    def test_fixtures_respect_sparse_and_small_cpu_sets(self):
+        # Real benchmark plans are fixed. Only fake child processes adapt.
+        self.assertEqual(runner.PIN_CPUS, list(range(20, 28)))
+        self.assertEqual(fixture_pin(set(range(32))), list(range(20, 28)))
+        self.assertEqual(fixture_pin({1, 7, 9, 16}), [1, 7, 9])
+        self.assertEqual(fixture_pin({2, 4}), [2])
+        self.assertEqual(fixture_pin({3}), [3])
+
+
 class RunnerTest(unittest.TestCase):
     def setUp(self):
+        # These tests launch a fake loadgen and real loopback scraper. Linux
+        # rejects preexec_fn if the runner cannot access any of CPUs 20..27.
+        if hasattr(os, "sched_getaffinity"):
+            self.addCleanup(setattr, runner, "PIN_CPUS", runner.PIN_CPUS)
+            runner.PIN_CPUS = fixture_pin(os.sched_getaffinity(0))
         self._spawn = runner.spawn_loadgen
         self._sample = runner.sample_established
         self._grace = runner.WALL_GRACE_S
@@ -357,14 +380,14 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(classpath.startswith("java/loadgen/target/loadgen.jar:"))
         self.assertIn(":java/loadgen/target/dependency/*", classpath)
         self.assertNotIn("127.0.0.1", " ".join(argv))
-        self.assertEqual(attempt.record["pin"]["sched_setaffinity"], list(range(20, 28)))
+        self.assertEqual(attempt.record["pin"]["sched_setaffinity"], runner.PIN_CPUS)
         self.assertEqual(attempt.record["pin"]["rlimit_nofile"], "soft=hard")
         self.assertEqual(attempt.record["addresses"]["gateways"], "10.0.0.1:9090,10.0.0.2:9090")
         self.assertTrue(attempt.record["addresses"]["database_url"].startswith("jdbc:postgresql://10.0.0.4:5432/"))
         self.assertIn("lab-only", attempt.record["addresses"]["database_url"])
         self.assertEqual(attempt.record["instrument_verdict"], "within")
         probe = json.loads((attempt.out / "loadgen" / "probe.json").read_text(encoding="utf-8"))
-        self.assertEqual(probe["affinity"], list(range(20, 28)))
+        self.assertEqual(probe["affinity"], runner.PIN_CPUS)
         self.assertEqual(probe["soft"], probe["hard"])
         conn = (attempt.out / "loadgen" / "conn.csv").read_text(encoding="utf-8").splitlines()
         self.assertEqual(conn[0], "t_ns,gateway,count,end_ns")

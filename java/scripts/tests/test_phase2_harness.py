@@ -258,6 +258,37 @@ class JcstressClassifyTest(unittest.TestCase):
         self.assertEqual(jcstress.classify(passed, 1), 1)
 
 
+class JcstressTimeoutTest(unittest.TestCase):
+    def test_timeout_keeps_both_partial_streams_and_fails(self):
+        # TimeoutExpired may carry bytes even with text=True. The last chunk
+        # can end inside a UTF-8 character when jcstress is interrupted.
+        for stdout, stderr in [
+            (b"[OK] dev.fleetrelay.A\n", b"partial stderr\xe2"),
+            ("[OK] dev.fleetrelay.A\n", "partial stderr"),
+            (None, None),
+        ]:
+            with self.subTest(stderr=stderr), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                build = subprocess.CompletedProcess(["mvn"], 0)
+                timeout = subprocess.TimeoutExpired(["java"], 1, output=stdout, stderr=stderr)
+                with (mock.patch.object(jcstress.harness, "REPO", root),
+                      mock.patch.object(jcstress.harness, "resolve_java", return_value="java"),
+                      mock.patch.object(jcstress, "find_jar", return_value=root / "jcstress.jar"),
+                      mock.patch.object(jcstress.subprocess, "run", side_effect=[build, timeout]) as run,
+                      mock.patch.object(sys, "stdout"), mock.patch.object(sys, "stderr")):
+                    result = jcstress.main(["relay", "--mode", "quick"])
+                self.assertNotEqual(result, 0)
+                log = root / "build" / "jcstress" / "relay"
+                self.assertEqual((log / "stdout.txt").read_text(), "[OK] dev.fleetrelay.A\n" if stdout else "")
+                err = (log / "stderr.txt").read_text()
+                if stderr:
+                    self.assertIn("partial stderr", err)
+                self.assertIn("jcstress-check: timed out", err)
+                call = run.call_args_list[-1]
+                self.assertEqual(call.args[0][-5:], ["-t", "relay", "-m", "quick", "-v"])
+                self.assertEqual(call.kwargs["timeout"], 55 * 60)
+
+
 class RuntimeMatrixTest(unittest.TestCase):
     def test_classify_requires_the_pass_line(self):
         self.assertEqual(matrix.classify("--- PASS: TestRealServicesDeliverCommandToSimulator\n", 0, True), 0)

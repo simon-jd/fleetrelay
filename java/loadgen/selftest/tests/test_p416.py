@@ -650,7 +650,13 @@ class ScrapeTest(_Base):
         windows = json.loads((attempt.out / "scrape" / "windows.json").read_text())
         self.assertEqual(windows["cpu_affinity"], sorted(runner.PIN_CPUS))
         self.assertEqual(attempt.record["scrape_summary"]["cpu_affinity"], sorted(runner.PIN_CPUS))
-        other = sorted(set(range(os.cpu_count() or 1)) - set(runner.PIN_CPUS))[:2] or [0]
+        allowed = os.sched_getaffinity(0)
+        other = sorted(allowed - set(runner.PIN_CPUS))[:2] or runner.PIN_CPUS[:1]
+        if len(allowed) == 1:
+            # One legal affinity mask. Inject the mismatch on the expected
+            # side and still verify the actual child mask was rejected.
+            self.addCleanup(setattr, runner, "PIN_CPUS", runner.PIN_CPUS)
+            runner.PIN_CPUS = [other[0] + 1]
 
         def elsewhere(argv, **kwargs):
             return runner.spawn_loadgen(argv, **dict(kwargs, preexec_fn=lambda: os.sched_setaffinity(0, other)))

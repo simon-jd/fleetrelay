@@ -16,6 +16,10 @@ import zipfile
 
 import harness
 
+# java.yml budgets 60 minutes for the quick job. Reserve five minutes for
+# checkout, Maven packaging and artifact upload without changing the test plan.
+JCSTRESS_TIMEOUT_SECONDS = 55 * 60
+
 # jcstress 0.16 prints one line per test result, dot-padded to a fixed width:
 #   ".......... [OK] dev.fleetrelay.jcstress.selftest.PassSanityStress"
 #   "...... [FAILED] dev.fleetrelay.jcstress.selftest.ForbiddenSanityStress"
@@ -117,16 +121,17 @@ def main(argv=None):
     command = [java, "-jar", str(jar), "-t", args.regex, "-m", args.mode, "-v"]
     (log_dir / "command.txt").write_text(" ".join(command) + "\n")
     try:
-        proc = subprocess.run(command, cwd=log_dir, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(command, cwd=log_dir, capture_output=True, text=True, timeout=JCSTRESS_TIMEOUT_SECONDS)
         stdout, stderr, returncode = proc.stdout, proc.stderr, proc.returncode
     except subprocess.TimeoutExpired as exc:
         stdout = exc.stdout or ""
-        stderr = (exc.stderr or "") + "\njcstress-check: timed out\n"
+        stderr = exc.stderr or ""
         returncode = 1
         if isinstance(stdout, bytes):
             stdout = stdout.decode("utf-8", "replace")
         if isinstance(stderr, bytes):
             stderr = stderr.decode("utf-8", "replace")
+        stderr += "\njcstress-check: timed out\n"
     (log_dir / "stdout.txt").write_text(stdout)
     (log_dir / "stderr.txt").write_text(stderr)
     sys.stdout.write(stdout)
