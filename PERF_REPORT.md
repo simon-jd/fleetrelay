@@ -4,7 +4,7 @@ Across eight concurrent devices, encoding each immutable result once cut heap al
 
 ## Scope and method
 
-The Go simulator commits the effect counter and idempotency result before returning an ACK. Review of the command benchmarks, recovery tests and Git history found that the older control-plane timings included the dispatcher, while this component rewrote the complete JSON map for each new command. The repository issue query returned no items. This experiment isolates simulator execution from gRPC, PostgreSQL and Redis. The Java migration and physical hardware are outside the measurement.
+The Go simulator commits the effect counter and idempotency result before returning an ACK. Review of the command benchmarks, recovery tests and Git history found that the older control-plane timings included the dispatcher, while this component rewrote the complete JSON map for each new command. The repository issue query returned no items. This experiment isolates simulator execution from gRPC, PostgreSQL and Redis. The Java checks below verify journal compatibility. The throughput figures apply only to the Go simulator.
 
 | Arm | Source |
 | --- | --- |
@@ -38,6 +38,10 @@ Both allocation volume and replay p99 fell in all six pairs. Each gives a two-si
 
 The [ordered trace](docs/evidence/journal-perf/mac/trace.txt) covers 96 rounds and 768 responses with unusual IDs, rerouting, conflicts, invalid and expired commands, stale sessions, sequence and lease fences, and ten restarts. It matched across revisions. A separate regression showed a valid prefix with trailing data beyond the old 16 MiB reader could be accepted. The reader now checks one extra byte and the writer enforces the same bound.
 
+The [first cross-runtime run](https://github.com/simon-jd/fleetrelay/actions/runs/50544764379/job/155960439676) exposed three mismatches. Java still accepted garbage or a NUL byte beyond the 16 MiB boundary. Revision `8c49141f8e82f8838adc0a2b26c1efe86d60abf4` checks for one excess byte before the Java JSON parser can truncate input. It also rejects oversized writes before creating a temporary file. A [targeted Linux run](https://github.com/simon-jd/fleetrelay/actions/runs/50550765584) checked all 165 original inputs and three new cases covering exact-length payloads, whitespace and overflow. The comparison retains canonical re-encoding checks on accepted rows, ownership release on failure and the documented stricter Java Unicode checks. Two additional regressions cover bounded reads and preservation of a prior snapshot on write refusal.
+
+The [Java parity tests](java/device-sim/src/test/java/dev/fleetrelay/devicesim/JournalParityTest.java) at `4282afe1bbb4b59f8654b94845af649b88e179b5` independently replayed all eight devices, including 2,048 initial entries per device, 25 ms of work, duplicate delivery, durable restart and full replay. Their combined canonical snapshot digest matched every Go run. The [Linux check](https://github.com/simon-jd/fleetrelay/actions/runs/50551265827) also covered the 96-round rejection trace, 70 escaped IDs, and the [Go-to-Java mappings](docs/java-port/test-mapping.md). These are correctness checks. All performance comparisons above use Go.
+
 The [Go race suite](docs/evidence/journal-perf/checks.txt), vet and command builds passed on Linux. The simulator package also passed three race runs on macOS with Go 1.26.8. Fifteen integration tests passed against disposable PostgreSQL 17.6 and Redis 8.2, including real service delivery to the simulator. The test suite includes cancellation, concurrent duplicates, corruption and persistence failure.
 
 Use a full clone, Go, Git, tar and Python 3. The first command runs the paired workload and trace into a new directory. The final integration check requires Docker Compose, psql and unused loopback ports 15439 and 16389.
@@ -47,4 +51,11 @@ bash scripts/journal-perf.sh 1fcc93ef6ffc876baf00567f48d921bb06c4a256 journal-re
 python3 scripts/summarize-journal.py docs/evidence/journal-perf/mac/runs.jsonl
 go vet ./... && go test -race -count=1 ./... && go build ./cmd/...
 COMPOSE_PROJECT_NAME=fleetrelay-journal-check sh scripts/test-integration.sh
+~~~
+
+The Go/Java comparison requires Linux amd64 for the simulator's POSIX file locks, JDK 25, Go and the Maven wrapper. The targeted command uses both implementations and the full differential table.
+
+~~~bash
+go test -race -count=1 ./cmd/device-sim
+FLEETRELAY_REQUIRE_INTEGRATION=1 java/scripts/mvn -B -pl device-sim,loadgen,fleetrelay-it -am '-Dtest=Journal*Test,PythonChecksTest,TestMappingTest' -Dsurefire.failIfNoSpecifiedTests=false test
 ~~~
