@@ -48,6 +48,10 @@ results for its Java and Go invocations. Each service set requires exactly one r
 | cmd/dispatcher/outbox_metrics_integration_test.go | TestOutboxItemTimeoutDoesNotCancelNextRow | dev.fleetrelay.dispatcher.OutboxMetricsIntegrationIT | itemTimeoutDoesNotCancelNextRow | P2-4 | pass |
 | cmd/dispatcher/outbox_progress_integration_test.go | TestOutboxBatchPublishesNewCommittedIntentWithoutAnotherTick | dev.fleetrelay.dispatcher.OutboxProgressIntegrationIT | oneBatchPublishesTheNewDelivery | P2-4 | pass |
 | cmd/dispatcher/outbox_progress_integration_test.go | TestOutboxBatchMakesProgressPastPoisonRows | dev.fleetrelay.dispatcher.OutboxProgressIntegrationIT | progressPastPoisonRows | P2-4 | pass |
+| cmd/device-sim/journal_perf_test.go | TestJournalWorkload | dev.fleetrelay.devicesim.JournalParityTest | durableWorkloadMatchesGoSnapshots | Journal | pass |
+| cmd/device-sim/journal_serialization_test.go | TestJournalSnapshotCompatibilityAndBound | dev.fleetrelay.devicesim.JournalParityTest | snapshotSurvivesEscapedIdsAndReopen | Journal | pass |
+| cmd/device-sim/journal_serialization_test.go | TestJournalRejectsTrailingDataBeyondReadLimit | dev.fleetrelay.devicesim.JournalSizeTest | oneLookaheadByteRejectsEvenWhitespaceBeyondAValidPrefix | Journal | pass |
+| cmd/device-sim/journal_trace_test.go | TestJournalTrace | dev.fleetrelay.devicesim.JournalParityTest | rejectedDeliveriesCannotChangeTheJournal | Journal | pass |
 | cmd/device-sim/journal_test.go | TestJournalReplayAfterReopenAndFingerprintConflict | dev.fleetrelay.devicesim.JournalTest | replayAfterReopenAndFingerprintConflict | P2-8 | pass |
 | cmd/device-sim/journal_test.go | TestJournalRejectsCorruptionWrongDeviceAndConcurrentOwner | dev.fleetrelay.devicesim.JournalTest | rejectsCorruptionWrongDeviceAndConcurrentOwner | P2-8 | pass |
 | cmd/device-sim/journal_test.go | TestJournalPersistenceFailureRequiresRestart | dev.fleetrelay.devicesim.JournalTest | persistenceFailureRequiresRestart | P2-8 | pass |
@@ -89,6 +93,7 @@ they check:
   GatewayProcessExitIT, PresenceGenerationIT, GatewayHttpTest, GoStructTextTest. (P2-7): EnvelopeReplayTest,
   WithDeviceGoldenTest, WsEncoderGoldenTest, WsOriginTest, GoUnicodeTablesTest, WatchLoopTest, ConsoleUnitTest,
   ConsoleProtocolIT, WsBackpressureIT, WsLifecycleIT, WsConcurrencyIT, TomcatCloseProbeIT.
+- `device-sim` (Journal): JournalSizeTest.oversizedSnapshotCannotReplaceTheCommittedFile.
 - `device-sim` (P2-8): FingerprintGoldenTest, JournalGoInteropTest, JournalPersistFaultTest, OwnerLockInteropTest,
   JournalExecuteOrderTest, SimulatorProtocolIT, JournalLoadDifferentialTest, JournalSyscallOrderIT, FixtureHashTest,
   JournalFingerprintPinTest, JournalOpenEdgeTest, ProcessEnvTest, SlogTest, PosixIoTest.
