@@ -1,5 +1,7 @@
 # FleetRelay
 
+[Durable simulator journal performance and recovery tests](PERF_REPORT.md)
+
 ## Experience Bank results
 
 The results below are the owner-confirmed results from a separate cloud-hosted test environment, synchronized from the Experience Bank. The experiments retain the local, synthetic, simulator, CPU, Docker and single-host boundaries stated in each result; cloud hosting does not imply production deployment. This repository refresh does not represent a rerun of those measurements. Earlier dated evidence below remains tied to its own source, configuration and denominator.

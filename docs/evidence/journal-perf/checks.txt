@@ -1,0 +1,31 @@
+Linux amd64  Go 1.27.3
+$ go test -race -count=1 ./...
+ok  	github.com/fleetrelay/fleetrelay/cmd/device-sim	1.582s
+ok  	github.com/fleetrelay/fleetrelay/cmd/dispatcher	1.011s
+ok  	github.com/fleetrelay/fleetrelay/internal/control	1.012s
+ok  	github.com/fleetrelay/fleetrelay/internal/control/postgres	1.008s
+ok  	github.com/fleetrelay/fleetrelay/internal/controlhttp	1.009s
+ok  	github.com/fleetrelay/fleetrelay/internal/relay	1.037s
+ok  	github.com/fleetrelay/fleetrelay/tests/integration	1.020s
+$ sh scripts/test-integration.sh
+--- PASS: TestAttemptAndDeliveryCommitTogether (0.12s)
+--- PASS: TestUnpublishedAttemptSurvivesReopenWithoutBudgetConsumption (0.15s)
+--- PASS: TestConcurrentAttemptCreatorsHaveOneDurableIntent (0.22s)
+--- PASS: TestDeliveryFencesAndExpiry (0.38s)
+--- PASS: TestOutboxRetrySurvivesReopenAndRejectsStaleFailure (0.11s)
+--- PASS: TestOutboxRetryMigrationPreservesExistingRows (0.09s)
+--- PASS: TestOutboxDeferralCancellationAndBounds (0.09s)
+ok  	github.com/fleetrelay/fleetrelay/internal/control/postgres	2.162s
+--- PASS: TestRedisPublicationFailureReusesDurableDelivery (0.30s)
+--- PASS: TestConfirmationFailureDefersSameDelivery (0.11s)
+--- PASS: TestOutboxMetricsIncludeDelayedRowsAndFailClosed (0.08s)
+--- PASS: TestOutboxItemTimeoutDoesNotCancelNextRow (2.07s)
+--- PASS: TestOutboxBatchPublishesNewCommittedIntentWithoutAnotherTick (0.09s)
+--- PASS: TestOutboxBatchMakesProgressPastPoisonRows (0.10s)
+--- PASS: TestPublicationBackoffBounds (0.00s)
+ok  	github.com/fleetrelay/fleetrelay/cmd/dispatcher	3.758s
+--- PASS: TestRealServicesDeliverCommandToSimulator (3.74s)
+ok  	github.com/fleetrelay/fleetrelay/tests/integration	4.748s
+macOS arm64  Go 1.26.8
+$ go test -race -count=3 ./cmd/device-sim
+ok  	github.com/fleetrelay/fleetrelay/cmd/device-sim	8.608s
