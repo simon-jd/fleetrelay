@@ -22,8 +22,8 @@ import tools.jackson.databind.exc.UnrecognizedPropertyException;
  * Journal bytes to {@link JournalFile} and back, with Go's acceptance rules (inventory §11.1, amendments A4, A6, A11,
  * A12).
  *
- * <p>Load order: read at most {@link GoJson#JOURNAL_LIMIT} bytes ({@code io.LimitReader}); run the byte gate on that
- * prefix before any parser exists; require the first token to be an object or {@code null}; bind the object onto a
+ * <p>Read one byte beyond {@link GoJson#JOURNAL_LIMIT} to distinguish an exact fit from an oversized file.
+ * Check size and encoding before parsing. Require an object or {@code null} and bind the object onto a
  * prefilled {@link JournalFile} with {@link GoJson#strictReader()}, which rejects unknown fields and a second value;
  * validate. Java never accepts a file Go rejects. Go accepts ill-formed UTF-8 inside a string (replacing it with
  * U+FFFD) and a lone-surrogate escape; Java rejects both, which are recorded fail-closed deviations.
@@ -41,9 +41,15 @@ final class JournalCodec {
         }
     }
 
-    /** The first {@code JOURNAL_LIMIT} bytes of an open journal, as {@code io.LimitReader(f, 16<<20)} lets the decoder see them. */
+    /** Retain at most one excess byte, even for a file with an arbitrarily long tail. */
     static byte[] readCapped(InputStream in) throws IOException {
-        return in.readNBytes(GoJson.JOURNAL_LIMIT);
+        return in.readNBytes(GoJson.JOURNAL_LIMIT + 1);
+    }
+
+    static void requireSize(byte[] bytes) throws InvalidJournal {
+        if (bytes.length > GoJson.JOURNAL_LIMIT) {
+            throw new InvalidJournal("journal exceeds size limit");
+        }
     }
 
     /** The JDK appends this to {@code strerror(ELOOP)}; Go's text has no suffix. */
@@ -83,6 +89,7 @@ final class JournalCodec {
      * {@code 0x00} (every UTF-16 or UTF-32 encoding of a journal has one), and ill-formed UTF-8 anywhere in the prefix.
      */
     static void byteGate(byte[] prefix) throws InvalidJournal {
+        requireSize(prefix);
         rejectBom(prefix);
         int bad = firstBadByte(prefix);
         if (bad >= 0) {
@@ -147,6 +154,7 @@ final class JournalCodec {
 
     /** Decodes {@code prefix} onto the prefilled state for {@code device}. Does not validate. */
     static JournalFile decode(byte[] prefix, String device) throws InvalidJournal {
+        requireSize(prefix);
         rejectBom(prefix);
         int bad = firstBadByte(prefix);
         if (bad >= 0) {

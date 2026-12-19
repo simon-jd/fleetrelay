@@ -23,6 +23,7 @@ final class JournalPersist {
     }
 
     static void write(JournalDisk disk, Path path, byte[] bytes) throws Exception {
+        JournalCodec.requireSize(bytes);
         Path dir = directoryOf(path);
         JournalDisk.Temp temp = disk.create(dir);
         try {

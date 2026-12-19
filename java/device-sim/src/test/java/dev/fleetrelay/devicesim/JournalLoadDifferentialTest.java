@@ -300,10 +300,15 @@ class JournalLoadDifferentialTest {
         r.add(reject("trailing garbage", one.text() + "x"));
         r.add(reject("trailing close bracket", one.text() + "]"));
         r.add(acceptAs("trailing whitespace", one.text() + " \n\t\r\n", one.text()));
-        r.add(lazyAccept("closing brace is the last byte inside the cap, garbage after the cap",
-                () -> closingBraceAt(CAP - 1, "garbage}{".getBytes(UTF_8)), one.text()));
-        r.add(lazyAccept("whitespace padding to the cap, garbage after the cap",
-                () -> padToCap(one.text(), "not json at all".getBytes(UTF_8)), one.text()));
+        r.add(lazyReject("closing brace is the last byte inside the cap, garbage after the cap",
+                () -> closingBraceAt(CAP - 1, "garbage}{".getBytes(UTF_8))));
+        r.add(lazyReject("whitespace padding to the cap, garbage after the cap",
+                () -> padToCap(one.text(), "not json at all".getBytes(UTF_8))));
+        r.add(lazyAccept("closing brace at the exact size limit",
+                () -> closingBraceAt(CAP - 1, new byte[0]), one.text()));
+        r.add(lazyAccept("trailing whitespace to the exact size limit",
+                () -> padToCap(one.text(), new byte[0]), one.text()));
+        r.add(lazyReject("one extra space beyond the size limit", () -> padToCap(one.text(), bytes(' '))));
         r.add(lazyReject("closing brace is the first byte after the cap (value cut by the cap)",
                 () -> closingBraceAt(CAP, new byte[0])));
 
@@ -397,7 +402,7 @@ class JournalLoadDifferentialTest {
         r.add(lazyReject("valid journal, whitespace, then 0x00 inside the cap",
                 () -> concat(valid.getBytes(UTF_8), bytes(' ', '\n', 0x00))));
         r.add(lazyReject("0x00 before the value", () -> concat(bytes(0x00), valid.getBytes(UTF_8))));
-        r.add(lazyAccept("valid journal with 0x00 only after the cap", () -> padToCap(valid, bytes(0x00)), valid));
+        r.add(lazyReject("valid journal with 0x00 only after the cap", () -> padToCap(valid, bytes(0x00))));
 
         // Type rows, each with an otherwise valid header (A11).
         r.add(reject("\"executed\":[]", J.empty().executed("[]").text()));
@@ -710,7 +715,7 @@ class JournalLoadDifferentialTest {
 
     /**
      * The one-entry journal with spaces before its final {@code '}'}, which lands at index {@code braceIndex}, then
-     * {@code after}. Index {@code CAP - 1} is the last byte Go's LimitReader delivers; index {@code CAP} is cut off.
+     * {@code after}. Index {@code CAP - 1} is the last permitted byte. Index {@code CAP} is the overflow sentinel.
      */
     private static byte[] closingBraceAt(int braceIndex, byte[] after) {
         byte[] value = J.one().text().getBytes(UTF_8);
